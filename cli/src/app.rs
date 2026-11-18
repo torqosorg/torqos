@@ -645,7 +645,7 @@ pub fn terminal_script(mode: Mode, edit: &[String], line: &str) -> (String, bool
 
 // ── The Secrets page: the list, and a value typed in the window (ADR-052 step 5) ──────────────────
 
-pub use torq_wire::secrets::{Approve, Kind};
+pub use torq_wire::secrets::{Approve, Kind, Provider};
 
 /// A secret as the Secrets page lists it: `show system secrets`' own reading (`secrets::listed`). Never its
 /// value: nothing that makes one of these has read it.
@@ -663,6 +663,8 @@ pub struct Secret {
     pub https: Vec<String>,
     /// The hosts it may sign for over SSH.
     pub ssh: Vec<String>,
+    /// Whose models it is the API key of, which TorqOS adds to the agent's requests to them (ADR-059).
+    pub model: Option<torq_wire::secrets::Provider>,
     /// Whose agents may use it, by person: a person's own secret, that person's alone (`torq-agent` in their
     /// rules); a system secret, each person whose agent's account it names (`torq-agent-<person>`).
     pub agents: Vec<String>,
@@ -686,6 +688,7 @@ fn secret_of(l: crate::secrets::Listed) -> Secret {
         kind: r.as_ref().map(|r| r.kind),
         https: r.as_ref().and_then(|r| r.https.as_ref()).map(|h| h.hosts.clone()).unwrap_or_default(),
         ssh: r.as_ref().and_then(|r| r.ssh.as_ref()).map(|s| s.hosts.clone()).unwrap_or_default(),
+        model: r.as_ref().and_then(|r| r.model).map(|m| m.provider),
         agents,
         approve: r.map(|r| r.approve).unwrap_or_default(),
     }
@@ -3000,6 +3003,23 @@ pub fn host_uses_offered(kind: Option<Kind>) -> (bool, bool) {
     (kind != Some(Kind::SshKey), kind != Some(Kind::Token))
 }
 
+/// Whether the Secrets page offers to make a secret the API key of a model's service (ADR-059): a token, or one with
+/// no rule yet, that has no use already (a model's key has no other, and is one only).
+pub fn model_use_offered(x: Option<&Secret>) -> bool {
+    x.is_none_or(|x| x.kind != Some(Kind::SshKey) && x.https.is_empty() && x.ssh.is_empty() && x.model.is_none())
+}
+
+/// What a model's key is for, as the Secrets page says it to `me` (ADR-059): whose it is (`user`, None: the
+/// machine's) and what TorqOS does with it.
+pub fn model_key_said(p: torq_wire::secrets::Provider, user: Option<&str>, me: Option<&str>) -> String {
+    let (name, host) = (p.name(), p.host());
+    match user {
+        Some(u) if Some(u) == me => format!("Your {name} API key, for your agent's model: TorqOS adds it to your agent's requests to {name} ({host}); your agent never sees it."),
+        Some(u) => format!("{u}'s {name} API key, for {u}'s agent's model: TorqOS adds it to that agent's requests to {name} ({host}); the agent never sees it."),
+        None => format!("The machine's {name} API key, for the model of each agent named below: TorqOS adds it to their requests to {name} ({host}), unless a person keeps a key of their own; no agent ever sees it."),
+    }
+}
+
 /// What the person allowed of their own, for the top of the Secrets page.
 pub fn own_allowed<'a>(allowed: &'a [Allowed], me: Option<&str>) -> Vec<&'a Allowed> {
     allowed.iter().filter(|g| me.is_some() && me == Some(g.person.as_str())).collect()
@@ -3029,7 +3049,7 @@ pub fn allowance_line(name: &str, user: Option<&str>, minutes: u32) -> String {
 pub fn allowance_offered(x: &Secret, me: Option<&str>, allowed: &[Allowed]) -> bool {
     me.is_some_and(|me| {
         let agent_may = x.agents.iter().any(|p| p == me);
-        agent_may && x.approve == Approve::EachUse && !allowed.iter().any(|g| g.person == me && g.covers(x.user.as_deref(), &x.name))
+        agent_may && x.model.is_none() && x.approve == Approve::EachUse && !allowed.iter().any(|g| g.person == me && g.covers(x.user.as_deref(), &x.name))
     })
 }
 
@@ -4596,7 +4616,7 @@ mod moved_decisions {
     }
 
     fn listed(user: Option<&str>, name: &str) -> Secret {
-        Secret { name: name.into(), user: user.map(String::from), said: String::new(), has_value: false, kind: None, https: vec![], ssh: vec![], agents: vec![], approve: Approve::default() }
+        Secret { name: name.into(), user: user.map(String::from), said: String::new(), has_value: false, kind: None, https: vec![], ssh: vec![], model: None, agents: vec![], approve: Approve::default() }
     }
 
     /// A value typed in a masked field is never printed, whatever carries it: not by `Debug` (the page's messages
@@ -4657,6 +4677,22 @@ mod moved_decisions {
         assert_eq!((host_uses_offered(None), host_uses_offered(Some(Kind::Token)), host_uses_offered(Some(Kind::SshKey))), ((true, true), (true, false), (false, true)));
         assert!(without_asking_offered(Some("me"), Some("me")));
         assert!(!without_asking_offered(None, Some("me")) && !without_asking_offered(Some("sam"), Some("me")) && !without_asking_offered(Some("me"), None));
+    }
+
+    /// A model's key (ADR-059) on the Secrets page: offered for a token with no use yet, said in the person's words,
+    /// and never offered a while without asking (it asks no one).
+    #[test]
+    fn a_models_key_is_offered_and_said_plainly() {
+        let none = listed(Some("me"), "k");
+        assert!(model_use_offered(None) && model_use_offered(Some(&none)));
+        for used in [Secret { https: vec!["api.github.com".into()], ..listed(Some("me"), "k") }, Secret { kind: Some(Kind::SshKey), ..listed(Some("me"), "k") }, Secret { model: Some(Provider::Anthropic), ..listed(Some("me"), "k") }] {
+            assert!(!model_use_offered(Some(&used)), "{used:?}");
+        }
+        assert_eq!(model_key_said(Provider::Anthropic, Some("me"), Some("me")), "Your Anthropic API key, for your agent's model: TorqOS adds it to your agent's requests to Anthropic (api.anthropic.com); your agent never sees it.");
+        assert!(model_key_said(Provider::Anthropic, Some("sam"), Some("me")).starts_with("sam's Anthropic API key, for sam's agent's model"));
+        assert!(model_key_said(Provider::Anthropic, None, Some("me")).starts_with("The machine's Anthropic API key"));
+        let key = Secret { model: Some(Provider::Anthropic), kind: Some(Kind::Token), agents: vec!["me".into()], ..listed(Some("me"), "k") };
+        assert!(!allowance_offered(&key, Some("me"), &[]), "asks no one: nothing to allow for a while");
     }
 
     /// The page offers an allowance for a while only where the broker would give one and it would change

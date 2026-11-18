@@ -444,6 +444,8 @@ mod tests {
             (Mode::Operational, Op::Request(Request::Secret { name: "gh".into(), user: Some("sam".into()), act: crate::secrets::Act::Delete })),
             (Mode::Operational, Op::Request(Request::Secret { name: "gh".into(), user: None, act: crate::secrets::Act::Allow(crate::secrets::Grant::Https("api.github.com".into())) })),
             (Mode::Operational, Op::Request(Request::Secret { name: "k".into(), user: Some("dev".into()), act: crate::secrets::Act::Disallow(crate::secrets::Grant::Ssh("github.com".into())) })),
+            (Mode::Operational, Op::Request(Request::Secret { name: "anthropic".into(), user: Some("dev".into()), act: crate::secrets::Act::Allow(crate::secrets::Grant::Model(torq_wire::secrets::Provider::Anthropic)) })),
+            (Mode::Operational, Op::Request(Request::Secret { name: "shared".into(), user: None, act: crate::secrets::Act::Disallow(crate::secrets::Grant::Model(torq_wire::secrets::Provider::Anthropic)) })),
             (Mode::Operational, Op::Request(Request::Secret { name: "gh".into(), user: None, act: crate::secrets::Act::Allow(crate::secrets::Grant::Agent(Some("dev".into()))) })),
             (Mode::Operational, Op::Request(Request::Secret { name: "gh".into(), user: Some("dev".into()), act: crate::secrets::Act::Disallow(crate::secrets::Grant::Agent(None)) })),
             (Mode::Operational, Op::Request(Request::Secret { name: "gh".into(), user: Some("dev".into()), act: crate::secrets::Act::Approve(torq_wire::secrets::Approve::EachUse) })),

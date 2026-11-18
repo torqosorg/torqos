@@ -12,7 +12,7 @@ use super::{blocking, failed, waiting, Loaded, Message, Settings};
 use cosmic::iced::Length;
 use cosmic::prelude::*;
 use cosmic::widget::{self, settings};
-use torq::app::{self, Allowed, Approve, At, Masked, Secret};
+use torq::app::{self, Allowed, Approve, At, Masked, Provider, Secret};
 
 /// A secret on the list: whose it is (None: the system's), and its name.
 type Which = app::Which;
@@ -277,24 +277,36 @@ impl Settings {
 
         // What it may be used for now, each with the line that takes it back; then a host to add.
         let mut uses = settings::section().title(format!("What {whose} may be used for"));
+        // A model's key (ADR-059): for that model alone, so no host is offered beside it.
+        let model = listed.and_then(|x| x.model);
+        if let Some(p) = model {
+            uses = uses.add(run(format!("{} Stop using it so", app::model_key_said(p, user, me)), &["disallow", name, "model", p.word()], named));
+        }
         for h in listed.iter().flat_map(|x| &x.https) {
             uses = uses.add(run(format!("Sent to {h} in an HTTPS header. Stop sending it there"), &["disallow", name, "https", h.as_str()], named));
         }
         for h in listed.iter().flat_map(|x| &x.ssh) {
             uses = uses.add(run(format!("Signs for SSH to {h}. Stop signing for it"), &["disallow", name, "ssh", h.as_str()], named));
         }
-        if listed.is_some_and(|x| x.https.is_empty() && x.ssh.is_empty()) {
+        if listed.is_some_and(|x| x.https.is_empty() && x.ssh.is_empty() && x.model.is_none()) {
             uses = uses.add(widget::text::caption("Nothing yet."));
         }
-        uses = uses.add(settings::item::builder("Another host").description("A DNS name").control(widget::text_input("api.github.com", &s.host).on_input(|h| Message::Secrets(Msg::Host(h))).width(Length::Fixed(280.0))));
-        // A token is sent, an SSH key signs: one that is already the one is not offered the other.
-        let kind = listed.and_then(|x| x.kind);
-        let (https_offered, ssh_offered) = app::host_uses_offered(kind);
-        if https_offered {
-            uses = uses.add(run("Send it to this host, in an HTTPS header (a token)".into(), &["allow", name, "https", host], hosted));
+        if model.is_none() {
+            uses = uses.add(settings::item::builder("Another host").description("A DNS name").control(widget::text_input("api.github.com", &s.host).on_input(|h| Message::Secrets(Msg::Host(h))).width(Length::Fixed(280.0))));
+            // A token is sent, an SSH key signs: one that is already the one is not offered the other.
+            let kind = listed.and_then(|x| x.kind);
+            let (https_offered, ssh_offered) = app::host_uses_offered(kind);
+            if https_offered {
+                uses = uses.add(run("Send it to this host, in an HTTPS header (a token)".into(), &["allow", name, "https", host], hosted));
+            }
+            if ssh_offered {
+                uses = uses.add(run("Sign for SSH to this host (an SSH key)".into(), &["allow", name, "ssh", host], hosted));
+            }
         }
-        if ssh_offered {
-            uses = uses.add(run("Sign for SSH to this host (an SSH key)".into(), &["allow", name, "ssh", host], hosted));
+        if app::model_use_offered(listed) {
+            for p in Provider::ALL {
+                uses = uses.add(run(format!("Use it as the {} API key for the agent's model (TorqOS adds it to the agent's requests; the agent never sees it)", p.name()), &["allow", name, "model", p.word()], named));
+            }
         }
         page = page.push(uses);
 
@@ -318,6 +330,13 @@ impl Settings {
                         agent = agent.add(run("Let your agent use it, never reading it".into(), &["allow", name, "agent", me.as_str()], named));
                     }
                     agent = agent.add(widget::text::caption(format!("Another person's agent, on the Command Line page: {}", command(&["allow", name, "agent", "<person>"], None))));
+                }
+                // A model's key is never asked about (ADR-059): no choice to offer, only what happens.
+                if x.model.is_some() {
+                    page = page.push(agent).push(widget::text::caption(
+                        "No one is asked before the agent's model is sent it: TorqOS adds it to each request the agent makes of its model, only to that model's service and only in its API key's header, and the agent never sees it. Each request is in the agent's activity (show system agent activity). A Claude Code signed in with its own account uses that instead.",
+                    ));
+                    return self.delete_section(page, name, user, named, &whose);
                 }
                 // The two choices there are. Asked each time: any secret.
                 let mut approve = settings::section().title("Before the agent uses it");
@@ -370,11 +389,18 @@ impl Settings {
                     page = page.push(section);
                 }
             }
-            None => page = page.push(widget::text::caption("Whether the agent may use it, and when a person is asked first, can be said once it has a use (a host, above).")),
+            None => page = page.push(widget::text::caption("Whether the agent may use it, and when a person is asked first, can be said once it has a use (a host, or a model's key, above).")),
         }
 
-        // Delete, in two presses: the first only asks, and anything else done on the page takes the question back.
+        self.delete_section(page, name, user, named, &whose)
+    }
+
+    /// The page's end: Delete, in two presses (the first only asks, and anything else done on the page takes the
+    /// question back), where a secret is chosen.
+    fn delete_section<'a>(&'a self, mut page: widget::Column<'a, Message, cosmic::Theme>, name: &str, user: Option<&str>, named: bool, whose: &str) -> Element<'a, Message> {
+        let s = &self.secrets;
         if s.chosen.is_some() {
+            let spacing = cosmic::theme::spacing();
             let line = command(&["delete", name], user);
             let delete = if s.deleting {
                 settings::item::builder(format!("Really delete {whose}? Its value cannot be brought back")).description(line.clone()).control(

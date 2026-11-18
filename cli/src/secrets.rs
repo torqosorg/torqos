@@ -6,7 +6,7 @@
 use crate::candidate::Repo;
 use crate::session::Machine;
 use anyhow::{bail, Context, Result};
-use torq_wire::secrets::{self as w, Approve, Https, Kind, Rule, Rules, Ssh};
+use torq_wire::secrets::{self as w, Approve, Https, Kind, Model, Provider, Rule, Rules, Ssh};
 
 /// What a rule lets happen, given or taken back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +18,8 @@ pub enum Grant {
     Https(String),
     /// Signs for SSH to this host.
     Ssh(String),
+    /// The API key of this provider's models, which the model proxy adds to the agent's requests to it (ADR-059).
+    Model(Provider),
 }
 
 /// `request system secret <act> <name> … [user <person>]`.
@@ -52,6 +54,7 @@ impl Act {
             Grant::Agent(Some(p)) => format!(" agent {}", crate::syntax::quote(p)),
             Grant::Https(h) => format!(" https {h}"),
             Grant::Ssh(h) => format!(" ssh {h}"),
+            Grant::Model(p) => format!(" model {}", p.word()),
         };
         match self {
             Act::Allow(g) | Act::Disallow(g) => grant(g),
@@ -303,7 +306,7 @@ pub fn edit_with(rules: &mut Rules, name: &str, act: &Act, known: &[String]) -> 
 }
 
 fn edit_unchecked(rules: &mut Rules, name: &str, act: &Act, known: &[String]) -> Result<String> {
-    let first = || anyhow::anyhow!("secret {name} is not used for anything yet: say what it is for first (request system secret allow {name} https <host>, or ssh <host>)");
+    let first = || anyhow::anyhow!("secret {name} is not used for anything yet: say what it is for first (request system secret allow {name} https <host>, ssh <host>, or model anthropic)");
     match act {
         Act::Allow(Grant::Https(h)) | Act::Allow(Grant::Ssh(h)) if !w::host_ok(h) => {
             bail!("'{h}' is not a host name (lowercase, with a dot; no address, no wildcard)")
@@ -346,12 +349,31 @@ fn edit_unchecked(rules: &mut Rules, name: &str, act: &Act, known: &[String]) ->
             r.actors.sort();
             Ok(format!("{} may use it", agent_said(of)))
         }
+        Act::Allow(Grant::Model(p)) => {
+            let r = rules.entry(name.into()).or_insert_with(|| Rule::new(Kind::Token));
+            if r.kind != Kind::Token {
+                bail!("secret {name} is an SSH key: it is never sent, so it is no model's key");
+            }
+            if r.model.is_some_and(|m| m.provider == *p) {
+                bail!("secret {name} is already the key of {}'s models", p.name());
+            }
+            r.model = Some(Model { provider: *p });
+            Ok(format!("is the key of {}'s models, added by TorqOS to the agent's requests to {} (the agent never sees it)", p.name(), p.host()))
+        }
         Act::Disallow(g) => {
             let r = rules.get_mut(name).with_context(|| format!("secret {name} has no rule"))?;
-            let (list, what) = match g {
-                Grant::Agent(of) => (&mut r.actors, agent_word(of)),
-                Grant::Https(h) => (r.https.as_mut().map(|x| &mut x.hosts).with_context(|| format!("secret {name} is sent nowhere"))?, h.clone()),
-                Grant::Ssh(h) => (r.ssh.as_mut().map(|x| &mut x.hosts).with_context(|| format!("secret {name} signs for nothing"))?, h.clone()),
+            let (list, what, said) = match g {
+                Grant::Agent(of) => (&mut r.actors, agent_word(of), format!("{} may no longer use it", agent_said(of))),
+                Grant::Https(h) => (r.https.as_mut().map(|x| &mut x.hosts).with_context(|| format!("secret {name} is sent nowhere"))?, h.clone(), format!("no longer sent to {h}")),
+                Grant::Ssh(h) => (r.ssh.as_mut().map(|x| &mut x.hosts).with_context(|| format!("secret {name} signs for nothing"))?, h.clone(), format!("no longer signs for {h}")),
+                // Not a list: the one model whose key it is.
+                Grant::Model(p) => {
+                    if !r.model.is_some_and(|m| m.provider == *p) {
+                        bail!("secret {name} is not the key of {}'s models", p.name());
+                    }
+                    r.model = None;
+                    return Ok(format!("is no longer the key of {}'s models", p.name()));
+                }
             };
             if !list.contains(&what) {
                 bail!("{what} is not allowed it now");
@@ -368,11 +390,7 @@ fn edit_unchecked(rules: &mut Rules, name: &str, act: &Act, known: &[String]) ->
             if r.ssh.as_ref().is_some_and(|x| x.hosts.is_empty()) {
                 r.ssh = None;
             }
-            Ok(match g {
-                Grant::Agent(of) => format!("{} may no longer use it", agent_said(of)),
-                Grant::Https(h) => format!("no longer sent to {h}"),
-                Grant::Ssh(h) => format!("no longer signs for {h}"),
-            })
+            Ok(said)
         }
         Act::Approve(a) => {
             let r = rules.get_mut(name).ok_or_else(first)?;
@@ -390,6 +408,17 @@ fn edit_unchecked(rules: &mut Rules, name: &str, act: &Act, known: &[String]) ->
     }
 }
 
+/// A person's own model key is for their own agent (ADR-059): `allow <name> model <provider> user <you>` says so in
+/// the same change, the agent added to its rule (true where it was not there). A system one names each agent it is
+/// for, as any system secret does (`allow <name> agent <person>`).
+fn own_agents_model_key(rules: &mut Rules, name: &str, user: Option<&str>, act: &Act) -> bool {
+    let (Some(_), Act::Allow(Grant::Model(_))) = (user, act) else { return false };
+    let Some(r) = rules.get_mut(name).filter(|r| !r.actors.iter().any(|a| a == w::AGENT)) else { return false };
+    r.actors.push(w::AGENT.to_string());
+    r.actors.sort();
+    true
+}
+
 /// `act` on `user`'s rules, committed: no question for a person's own, an administrator's approval for the
 /// system's (the broker asks). The change's number.
 pub fn change(machine: &dyn Machine, repo: &Repo, name: &str, user: Option<&str>, act: &Act) -> Result<u64> {
@@ -403,7 +432,10 @@ pub fn change(machine: &dyn Machine, repo: &Repo, name: &str, user: Option<&str>
         _ => Vec::new(),
     };
     agent_fits(name, user, act)?;
-    let what = edit_with(&mut rules, name, act, &known)?;
+    let mut what = edit_with(&mut rules, name, act, &known)?;
+    if own_agents_model_key(&mut rules, name, user, act) {
+        what.push_str(", for your own agent");
+    }
     if let Act::Allow(Grant::Agent(Some(p))) = act {
         let passwd = std::fs::read_to_string("/etc/passwd").context("reading /etc/passwd")?;
         if !agent_here(&passwd, p) {
@@ -486,6 +518,17 @@ impl Listed {
             Kind::Token => "token",
             Kind::SshKey => "SSH key",
         };
+        // A model's key (ADR-059): what it is for, in the person's words, and for whom. Never asked about.
+        if let Some(m) = &r.model {
+            let p = m.provider;
+            let agents: Vec<&str> = r.actors.iter().map(String::as_str).filter(|a| a.starts_with(&format!("{}-", w::AGENT))).collect();
+            let whose = match (&self.owner, agents.as_slice()) {
+                (Some(o), _) if r.actors.iter().any(|a| a == w::AGENT) => format!("{o}'s agent's model"),
+                (Some(_), _) | (None, []) => "no agent's model yet".to_string(),
+                (None, some) => format!("the model of {}", some.join(", ")),
+            };
+            return format!("{} API key, {value}; for {whose}: TorqOS adds it to the agent's requests to {}; the agent never sees it", p.name(), p.host());
+        }
         let mut uses = Vec::new();
         if let Some(h) = &r.https {
             uses.push(format!("https to {}", h.hosts.join(", ")));
@@ -559,6 +602,9 @@ pub fn shown(repo: &Repo, kept: &[Kept]) -> Result<String> {
         for h in l.rule.iter().flat_map(|r| r.https.iter()).flat_map(|x| x.hosts.iter()) {
             let whose = l.owner.as_ref().map_or_else(|| "system".to_string(), |u| format!("user/{u}"));
             out.push_str(&format!("  {:<20} use: http://127.0.0.1:{}/{whose}/{}/{h}/\n", "", w::PORT, l.name));
+        }
+        if l.rule.as_ref().is_some_and(|r| r.model.is_some()) {
+            out.push_str(&format!("  {:<20} used by: an engine TorqOS gives the placeholder key (opencode); one signed in with its own account (Claude Code) uses that instead\n", ""));
         }
     }
     if out.is_empty() {
@@ -717,6 +763,36 @@ mod tests {
         }
         typed_ok("hunter2-token", "hunter2-token").unwrap();
         typed_ok(&long[1..], &long[1..]).unwrap();
+    }
+
+    /// A model's key (ADR-059): said what it is for, and for whom; a person's own for their own agent in the same
+    /// change; no other use beside it; taken back as a use is; said plainly in the list.
+    #[test]
+    fn a_models_key_is_said_for_whose_model() {
+        let mut r = Rules::new();
+        let act = Act::Allow(Grant::Model(Provider::Anthropic));
+        assert_eq!(act.rest(), " model anthropic");
+        assert!(edit(&mut r, "anthropic", &act).unwrap().contains("added by TorqOS to the agent's requests to api.anthropic.com"));
+        assert!(own_agents_model_key(&mut r, "anthropic", Some("dev"), &act), "a person's own: their agent");
+        assert_eq!(r["anthropic"].actors, [w::AGENT]);
+        assert!(!own_agents_model_key(&mut r, "anthropic", Some("dev"), &act), "once");
+        let mut system = Rules::new();
+        edit(&mut system, "shared", &act).unwrap();
+        assert!(!own_agents_model_key(&mut system, "shared", None, &act) && system["shared"].actors.is_empty(), "a system one names each agent");
+        assert!(edit(&mut r, "anthropic", &act).is_err(), "already");
+        let before = r.clone();
+        for other in [Act::Allow(Grant::Https("api.anthropic.com".into())), Act::Allow(Grant::Ssh("github.com".into())), Act::Approve(Approve::WithoutAsking)] {
+            assert!(edit(&mut r, "anthropic", &other).is_err(), "{other:?}");
+            assert_eq!(r, before, "{other:?}");
+        }
+        assert!(edit(&mut r, "second", &act).is_err(), "one key of Anthropic's in a file");
+        let listed = |rule: &Rule, owner: Option<&str>| Listed { owner: owner.map(String::from), name: "anthropic".into(), has_value: true, rule: Some(rule.clone()) }.said();
+        assert_eq!(listed(&r["anthropic"], Some("dev")), "Anthropic API key, has a value; for dev's agent's model: TorqOS adds it to the agent's requests to api.anthropic.com; the agent never sees it");
+        edit(&mut system, "shared", &Act::Allow(Grant::Agent(Some("sam".into())))).unwrap();
+        assert!(listed(&system["shared"], None).contains("for the model of torq-agent-sam:"), "{}", listed(&system["shared"], None));
+        assert_eq!(edit(&mut r, "anthropic", &Act::Disallow(Grant::Model(Provider::Anthropic))).unwrap(), "is no longer the key of Anthropic's models");
+        assert_eq!(r["anthropic"].model, None);
+        assert!(edit(&mut r, "anthropic", &Act::Disallow(Grant::Model(Provider::Anthropic))).is_err(), "not now");
     }
 
     #[test]

@@ -323,11 +323,15 @@ static SECRET_AGENT: &[Node] = &[
     value(Value::User, "A system secret: the person whose agent may use it (theirs, torq-agent-<person>)").whole(secret),
 ];
 
+/// After `model`: whose models the secret is the key of (ADR-059). One service now.
+static SECRET_MODEL: &[Node] = &[fixed("anthropic", "Anthropic's (api.anthropic.com): TorqOS puts it in the x-api-key header of your agent's requests to its model, and sends it nowhere else", In::Op).whole(secret).then(SECRET_OWNER)];
+
 /// What a secret may be used for, or by whom: given (`allow`) or taken back (`disallow`).
 static SECRET_GRANT: &[Node] = &[
     fixed("agent", "An agent: it uses the secret through TorqOS, never reading it (yours, for your own secret; a person's, named, for a system secret)", In::Op).then(SECRET_AGENT),
     fixed("https", "Sent in an HTTPS header to this host, and to no other (a token)", In::Op).then(&[value(Value::Host, "The host: a DNS name (api.github.com)").whole(secret).then(SECRET_OWNER)]),
     fixed("ssh", "Signs for SSH to this host, and for no other (an SSH key)", In::Op).then(&[value(Value::Host, "The host: a DNS name (github.com)").whole(secret).then(SECRET_OWNER)]),
+    fixed("model", "The API key of a model's service, which TorqOS adds to the agent's requests to it: the agent never sees it (ADR-059)", In::Op).then(SECRET_MODEL),
 ];
 
 /// `… user <user>` after a grant of uses: your own secret (no `user`: a system secret your agent is named for).
@@ -340,6 +344,7 @@ static SECRET_ALLOW: &[Node] = &[
     fixed("for", "For <minutes>, your agent uses this one secret without asking you, whatever it reads meanwhile (it asks your password; ledgered; request system secret allow revoke ends it)", In::Op).then(&[value(Value::Minutes, "How many minutes: 1 to 480").whole(approval).then(GRANT_OWNER)]),
     fixed("https", "Sent in an HTTPS header to this host, and to no other (a token)", In::Op).then(&[value(Value::Host, "The host: a DNS name (api.github.com)").whole(secret).then(SECRET_OWNER)]),
     fixed("ssh", "Signs for SSH to this host, and for no other (an SSH key)", In::Op).then(&[value(Value::Host, "The host: a DNS name (github.com)").whole(secret).then(SECRET_OWNER)]),
+    fixed("model", "The API key of a model's service, which TorqOS adds to the agent's requests to it: the agent never sees it (ADR-059)", In::Op).then(SECRET_MODEL),
 ];
 
 /// After `allow revoke`: which grants of yours to end. A secret that is itself named `revoke` keeps the commands it
@@ -349,6 +354,7 @@ static ALLOW_REVOKE: &[Node] = &[
     fixed("all", "Every grant you gave, of each secret", In::Op).whole(approval),
     fixed("https", "The secret named revoke: sent in an HTTPS header to this host", In::Op).then(&[value(Value::Host, "The host: a DNS name (api.github.com)").whole(secret).then(SECRET_OWNER)]),
     fixed("ssh", "The secret named revoke: signs for SSH to this host", In::Op).then(&[value(Value::Host, "The host: a DNS name (github.com)").whole(secret).then(SECRET_OWNER)]),
+    fixed("model", "The secret named revoke: the API key of a model's service", In::Op).then(SECRET_MODEL),
     value(Value::Secret, "The grant of this secret: the system's, or with user <you> after it, your own").whole(approval).then(GRANT_OWNER),
 ];
 
@@ -496,6 +502,8 @@ fn secret(r: &Read) -> Result<Op> {
             Grant::Https(host())
         } else if r.has("ssh") {
             Grant::Ssh(host())
+        } else if r.has("model") {
+            Grant::Model(torq_wire::secrets::Provider::ALL.into_iter().find(|p| r.has(p.word())).unwrap_or(torq_wire::secrets::Provider::Anthropic))
         } else {
             Grant::Agent((!r.has("user")).then(|| r.value(Value::User).map(String::from)).flatten())
         }
