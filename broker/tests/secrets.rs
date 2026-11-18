@@ -13,8 +13,10 @@ use torq_broker::secrets::{Granted, Kept, Owner, Used};
 use torq_broker::Broker;
 
 const VALUE: &str = "ghp_correct-horse-battery-staple";
-/// How long a use waits for its person here: a moment, where a machine waits two minutes.
-const WAIT: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long a use waits for its person here: two seconds, where a machine waits two minutes. Long enough that a
+/// test that answers at once is never timed out by a loaded machine (400 ms was, in the Nix sandbox, under a full
+/// check: its answer came after the wait was over), short enough that ten waits that time out take twenty seconds.
+const WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// systemd-creds' arguments, and a value bound to its `--name`: one moved to another name does not decrypt.
 const CREDS: &str = r#"#!/bin/sh
