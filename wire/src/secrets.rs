@@ -42,7 +42,7 @@ pub const MODEL_KEY_PLACEHOLDER: &str = include_str!("../model-key-placeholder")
 
 /// A model's service whose API key TorqOS keeps as a secret and the model proxy adds (ADR-059). One now; each is
 /// a host, a header and a name of its own, fixed here, never a rule's or a caller's to say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Provider {
     Anthropic,

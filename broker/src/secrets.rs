@@ -559,7 +559,15 @@ impl Broker {
             let Some(name) = model_secret(&rules, &owner, provider, &a, |n| kept.iter().any(|k| k.owner == owner && k.name == n)) else { continue };
             let _lock = self.asks_lock()?;
             let mut seen = Seen::read(&self.state_dir);
-            if seen.first(&format!("model|{}|{account}", owner.key(name))) {
+            // On the ledger once for each value of each secret for each agent: a value replaced is a new one. Which value,
+            // by its file (its inode and when it was written, as `set_secret` writes each value to a file of its own),
+            // never by the value or anything made from it.
+            let value_id = {
+                use std::os::unix::fs::MetadataExt;
+                let m = fs::metadata(self.secret_file(&owner, name)?)?;
+                format!("{}:{}.{}", m.ino(), m.mtime(), m.mtime_nsec())
+            };
+            if seen.first(&format!("model|{}|{account}|{value_id}", owner.key(name))) {
                 let mut data = owner.data(name);
                 data["model"] = json!(provider.word());
                 data["agent"] = json!(account);

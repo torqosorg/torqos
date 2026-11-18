@@ -614,7 +614,7 @@ fn run(mut cli: Cli, via: Option<String>, caller: Option<String>) -> Result<()> 
             };
             println!("{}", json!({ "value": g.value, "header": g.header, "prefix": g.prefix, "known": g.known, "actor": u.actor }));
         }
-        // Always JSON, as secret-use is: the value for the daemon to hand to the model proxy, and nothing else.
+        // Always JSON, as secret-use is: the value for the model proxy, which alone may ask (the socket's gate), and nothing else.
         Cmd::SecretModelKey { agent, provider } => {
             no_core()?;
             let provider = torq_wire::secrets::Provider::from_word(&provider).with_context(|| format!("refused: {provider:?} is not a model's service TorqOS keeps a key for"))?;
