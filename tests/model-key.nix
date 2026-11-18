@@ -104,10 +104,13 @@ pkgs.testers.runNixOSTest {
         return out
 
     def broker(user, request):
-        """One request of the broker's socket, as `user`: its exit code and its JSON."""
-        cmd = f"printf '%s\\n' {shlex.quote(json.dumps(request))} | socat -t 30 - UNIX-CONNECT:/run/torq/broker.sock"
+        """One request of the broker's socket, as `user`: its exit code and its JSON. The request (a value in it) is
+        written by the shell's own printf and read on standard input: it is in no program's arguments, which the
+        journal keeps with each entry (_CMDLINE), and in no file once it is sent."""
+        line = shlex.quote(json.dumps(request))
+        cmd = f"(umask 077; printf '%s\\n' {line} > /root/request; su -s /bin/sh {user} -c 'socat -t 30 - UNIX-CONNECT:/run/torq/broker.sock' < /root/request; rm -f /root/request)"
         code, out = None, ""
-        for l in machine.succeed(f"su -s /bin/sh {user} -c {shlex.quote(cmd)}").splitlines():
+        for l in machine.succeed(cmd).splitlines():
             f = json.loads(l)
             out += f.get("out", "")
             code = f.get("exit", code)
@@ -166,7 +169,7 @@ pkgs.testers.runNixOSTest {
         for v in [alice_key, placeholder]:
             assert v not in machine.succeed(f"cat {record}/*/*.jsonl"), v
         machine.fail(f"grep -rqaF {alice_key} {record}")
-        machine.fail(f"journalctl -b --no-pager | grep -qF {alice_key}")
+        machine.fail(f"journalctl -b --no-pager -o verbose | grep -qF {alice_key}")
         machine.fail(f"torq-broker log --json | grep -qF {alice_key}")
         machine.fail(f"cat /proc/[0-9]*/environ 2>/dev/null | grep -qaF {alice_key}")
         found = machine.succeed(f"grep -rlaF -D skip {alice_key} /home /root /tmp /run /dev/shm /var /etc 2>/dev/null || true")
