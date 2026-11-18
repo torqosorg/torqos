@@ -815,3 +815,17 @@ owner, 2026-11-18, "we do need to think about custom harnesses in the future but
     are agents).
   - *Not run:* `nix flake check`; every other VM test; a real Anthropic key or service; the Secrets page on a desktop;
     the laptop.
+  - *Reworked the same day (the controller's decisions):* the model proxy now asks the broker itself
+    (`secret-model-key`, which the broker's gate answers to the `torq-model-proxy` account alone, by its kernel-read
+    uid, and the proxy may ask nothing else); the secrets daemon is out of it (`secrets/src/model.rs`, its socket
+    folder and `MODEL_SOCKET` removed). The first hand-out's ledger entry says it was asked by the model proxy; the
+    daemon's log of each hand-out is gone, the record and that entry standing in for it. The 2 s wait in the broker's
+    asking tests is kept. Unit tests: broker 339, wire 34, secrets 15, torq-model-proxy 55 (+1 ignored). Mutation:
+    the gate letting the secrets daemon's uid through as well failed `a_secret_is_its_owners` (at uid 989); with that
+    test's list also left without 989, so that the package built, `model-key` failed where the daemon's account was
+    answered alice's key. VM tests, from the commits, one at a time, `--max-jobs 1`: `model-key` passed (6 subtests) on
+    its second run (the first stopped at the test's own words for root, which the socket refuses before any command):
+    the secrets daemon's account, both agents', alice, carol, root, nobody and torq-check refused `secret-model-key` with
+    alice's key set, the proxy's account answered it, refused an account that is no one's agent and refused `log`; each
+    agent's key stopped 30.5 seconds after the deletion (polled every 2 s). `agent-opencode` (12), `secrets` (16) and
+    `model-proxy` (14) passed, and `agent-assertions` built (its case now: the proxy's unit may open a unix socket).

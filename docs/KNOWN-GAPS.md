@@ -2217,16 +2217,16 @@ Its §5 lists claims without a test.
      the record's tokens, not bounded by TorqOS.
    - **A key held is used for up to 30 seconds after it is deleted, replaced or disallowed** (the proxy's memory,
      `MODEL_KEY_SECONDS`). A key just set is used at the next request.
-   - **The broker takes the agent's name from the secrets daemon** for a model key (the daemon from the proxy, the
-     proxy from the kernel); for an HTTPS use it reads the kernel itself. A compromised daemon could ask for any
-     agent's model key; it could already act for anyone connected to it.
-   - **Copies of the value that safe code cannot reach**: the broker's answer in the daemon's pipe buffers, serde's
-     and hyper's own copies (the header made for each request) are freed, not overwritten.
+   - **The broker takes the agent's name from the model proxy** for a model key (the proxy has it from the kernel);
+     for an HTTPS use it reads the kernel itself. A compromised proxy could ask for any agent's model key; it
+     already holds every key it adds, and sees every request the agents make of their model.
+   - **Copies of the value that safe code cannot reach**: the broker's answer in the socket's buffers, serde's and
+     hyper's own copies (the header made for each request) are freed, not overwritten.
    - **Only Anthropic, only for an engine TorqOS gives the placeholder (opencode).** A Claude Code with no sign-in of
      its own is not given the placeholder, so is not given the key (it is signed in with `/login`). Another provider
      is a new `Provider` (its host and header) and a word in the tree.
-   - **The daemon's journal has a line for each hand-out and for each "none"**: at most one hand-out per agent per
-     30 seconds, but an engine retrying without a key writes a "none" line at each request.
+   - **No log of each hand-out but the record and the ledger**: each request names its key in the person's record,
+     and the ledger has each secret's first hand-out to each agent; a "none" is in the record (`no-key`) only.
    - **Not seen with a real key or a real Anthropic**: the VM tests use a stand-in service (`tests/model-key.nix`,
      `tests/agent-opencode.nix`). Not seen on the laptop or a desktop; the Secrets page's model rows are type-checked
      only.

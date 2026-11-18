@@ -4139,35 +4139,37 @@ content at the next), and a proposal must be judged on what it does, not on what
      and it is the placeholder (`MODEL_KEY_PLACEHOLDER`, one file, `wire/model-key-placeholder`, which torq-wire
      includes and `modules/agent.nix` reads into opencode's settings: no second copy). A Claude Code signed in with
      a subscription (its own `Authorization`), or any engine with a key of its own, is passed as it came.
-  4. **How the proxy gets the value.** From the secrets daemon, over a Unix socket (`/run/torq-secrets/model/socket`,
-     no TCP), in a folder only the daemon's account and the proxy's group pass through (0710,
-     `torq-secrets:torq-model-proxy`, made by root before the daemon starts); and the daemon checks every caller
-     by `SO_PEERCRED` against the proxy's uid, so even root, which passes the folder, is answered nothing. The proxy
-     asks "the key of <agent account> for anthropic" and is answered the value and which secret it is, or none and
-     why. The daemon asks the broker (`secret-model-key`, which the broker's gate opens to the daemon alone, as
-     `secret-use`), which judges by the rules at HEAD and the store and decrypts. Here the broker takes the agent's
-     account from the daemon, which takes it from the proxy, which had it from the kernel: the one use whose caller
-     is named by another service, not read by the broker itself (an HTTPS use is read from the kernel by the
-     broker). The daemon could already act for anyone connected to it; it now also names agents for the proxy.
+  4. **How the proxy gets the value: from the broker, asked directly.** The proxy connects to the broker's socket
+     (`/run/torq/broker.sock`, the request framing torqcli and the secrets daemon use) and asks `secret-model-key
+     --agent-account <account> --provider anthropic`. The broker's gate answers that command to the caller whose
+     kernel-read uid (`SO_PEERCRED`) is the `torq-model-proxy` account, a system account and not a person's, and to
+     no one else: not the secrets daemon, not a person or an administrator, not an agent, not root's other services;
+     and the proxy's account may ask nothing else. The broker checks that the account named is a known agent of a
+     person, judges by the rules at HEAD and the store, decrypts, and answers the value and which secret it is, or
+     none and why. The broker takes the agent's account from the proxy, which had it from the kernel (ADR-057's
+     `who`): that adds no trust, since the proxy necessarily receives every key it adds. (Built first with the
+     secrets daemon between them, on a socket of its own; taken out, 2026-11-18, the controller's decision: one
+     party fewer that could name any agent, and 190 lines and a socket folder less.)
   5. **How long it is held.** The proxy keeps a key it was handed for `MODEL_KEY_SECONDS` (30) per agent, in
      memory, then asks again: a key deleted, replaced, or no longer allowed stops being added within 30 seconds
-     (tested: deletion). "None" is not kept: a key set is used at the next request. Neither side writes the value
-     to disk, an argument, the environment, a log, the journal or the record; both overwrite what they held when
-     they let it go, as far as safe code reaches (copies made by serde, hyper's header and the broker's pipe are
-     not reached), and both are undumpable (the daemon as before; the proxy's unit has no core).
+     (tested: deletion). "None" is not kept: a key set is used at the next request. Neither the broker nor the proxy
+     writes the value to disk, an argument, the environment, a log, the journal or the record; the proxy overwrites
+     what it held when it lets it go, as far as safe code reaches (copies made by serde, hyper's header and the
+     socket's buffers are not reached), and its unit writes no core.
   6. **No key: the proxy's own answer.** A request with the placeholder whose agent has no key is not passed on:
      the proxy answers 401 as Anthropic's own error (`{"type":"error","error":{"type":"authentication_error",…}}`),
      its message saying what to type and where (`torq_wire::secrets::no_model_key`), and records it (`outcome:
      no-key`, the words in `error`). opencode does not show it (ADR-058 6); the bridge's words point at the same.
   7. **The record, and the log.** Each request's line names the secret whose key was added (`key`:
-     `user/<person>/<name>` or `system/<name>`), never the value. The proxy's record is the per-request log. The
-     daemon's journal has one line for each hand-out (at most one per agent per 30 seconds) and for each "none"; the
-     ledger has the first hand-out of each secret for each agent (`secret_model_key`), not every one.
+     `user/<person>/<name>` or `system/<name>`), never the value. The proxy's record is the per-request log, and the
+     ledger has the first hand-out of each secret for each agent (`secret_model_key`, "asked by the model proxy"),
+     not every one. Nothing else logs a hand-out: the two stand in for a log of its own.
   8. **Not asked.** No person is asked before a key is added: the value never reaches the agent, each request it
      goes in is on the person's record, and asking at each of a conversation's many requests would make the engine
      unusable. What the agent can do with it is ask the model, on the person's account, as much as it likes: the
      spend is the person's to watch (their provider's limits; the record's tokens).
 - **Consequences:** opencode answers with the person's own key, never seeing it. The key is only as narrow as the
   provider makes it: anything a request to `/v1/messages` can do on that account, the agent can. A key held is
-  used for up to 30 seconds after it is deleted. The broker trusts the daemon's word for which agent a model key is
-  for (decision 4), where for an HTTPS use it reads the kernel itself.
+  used for up to 30 seconds after it is deleted. The broker trusts the model proxy's word for which agent a model key
+  is for (decision 4), where for an HTTPS use it reads the kernel itself; the proxy is the one party that holds the
+  key either way.

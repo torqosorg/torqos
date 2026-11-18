@@ -115,8 +115,8 @@ an agent account:
   something was cut.
 - **No agent can change these settings**: they are `torq.*`, which the broker never lets an agent propose.
 - **A model's API key is the person's secret, and the agent never holds it** (ADR-059, built 2026-11-18 on
-  `work/harness-p4b`): kept by the broker as any secret, handed by the secrets daemon to the model proxy's account
-  alone (a socket only that account reaches, its caller checked by the kernel's word), and put by the proxy in the
+  `work/harness-p4b`): kept by the broker as any secret, handed by the broker to the model proxy's account alone
+  (its socket answers that request to no other account, by the kernel's word of the caller), and put by the proxy in the
   `x-api-key` header of that person's agent's requests for the model's messages, to its one fixed host, only where
   the request carries TorqOS's placeholder (opencode's). A sign-in or key of the engine's own passes untouched. The
   record names which secret was added, never its value. A key deleted stops being added within 30 seconds
