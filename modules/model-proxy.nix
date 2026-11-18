@@ -303,7 +303,7 @@ in
           && u.initialPassword == null && u.initialHashedPassword == null
           && u.shell == noShell && u.home == "/var/empty" && !u.createHome
           && u.openssh.authorizedKeys.keys == [ ] && u.openssh.authorizedKeys.keyFiles == [ ];
-        message = "users.users.${account}: the model proxy's account (ADR-057) is a system account in its own group and no other, alone in that group, with no password, no shell, no home and no SSH key: it sees what every agent asks its model, and writes each person's record.";
+        message = "users.users.${account}: the model proxy's account (ADR-057) is a system account in its own group and no other, alone in that group, with no password, no shell, no home and no SSH key: it sees what every agent asks its model, writes each person's record, and is handed the agents' API keys (ADR-059).";
       }
       {
         # opencode's own ports, 7810 and up: below the next service TorqOS knows of (8000), one for each agent.

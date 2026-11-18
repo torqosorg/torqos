@@ -88,10 +88,11 @@ const OPENCODE_CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
 /// (modules/agent.nix says why each), these passed on to it.
 const OPENCODE_SETTINGS: [&str; 8] = [OPENCODE_PORT, OPENCODE_CONFIG, "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_SHARE", "OPENCODE_DISABLE_LSP_DOWNLOAD", "OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_PURE"];
 
-/// What a person reads when opencode got no answer from its model (ADR-058): in this version it has no API
-/// key, so Anthropic refuses each of its requests — which opencode 1.15.10 does not say over its protocol (it
-/// ends the question as if answered, with nothing said and no word used: seen 2026-11-17, a 401 from a stand-in).
-const OPENCODE_NO_ANSWER: &str = "opencode got no answer from its model. It has no API key yet: TorqOS gives it none in this version (a later one adds yours, kept as a TorqOS secret, at the model proxy), and without one Anthropic refuses what it asks. Each request and how it ended is in `show system agent activity`.";
+/// What a person reads when opencode got no answer from its model (ADR-058): most often its agent has no API key
+/// (ADR-059), so the model proxy answers each of its requests 401 itself, saying what to do — which opencode 1.15.10
+/// does not say over its protocol (it ends the question as if answered, with nothing said and no word used: seen
+/// 2026-11-17, a 401 from a stand-in). The proxy's own words say what to do as these do.
+const OPENCODE_NO_ANSWER: &str = "opencode got no answer from its model. Most often that is because TorqOS has no Anthropic API key for your agent yet: give it one at a terminal, `request system secret set anthropic user <you>`, then `request system secret allow anthropic model anthropic user <you>` (or on the Secrets page of TorqOS Settings). TorqOS adds it to your agent's requests to Anthropic; your agent never sees it. Each request and how it ended is in `show system agent activity`.";
 
 /// Whether `s` is shaped like a session's name of Claude Code's: at most 64 letters, digits and dashes, not
 /// beginning with a dash (it is never taken for an option).
@@ -1276,14 +1277,15 @@ mod tests {
         assert_eq!(steps_of(&mut h, &[ended(3, 1)]), [end(true, None, false)], "and the question it asked still ends as its own");
     }
 
-    /// No answer from its model (in this version it has no API key, and Anthropic refuses it: opencode then ends
+    /// No answer from its model (most often it has no API key, and the model proxy refuses it: opencode then ends
     /// the question as answered, with nothing said and no word used): said in plain words. A question that failed
     /// says why; a slash command it ran (its own, as Claude Code runs its own) ends with no count of words, and is
     /// not taken for a refusal.
     #[test]
     fn opencode_no_answer_from_its_model_is_said() {
         assert_eq!(steps_of(&mut asked("go"), &[update(json!({ "sessionUpdate": "usage_update", "used": 0 })), ended(3, 0)]), [end(false, Some(OPENCODE_NO_ANSWER), false)]);
-        assert!(OPENCODE_NO_ANSWER.starts_with("opencode got no answer from its model. It has no API key yet"));
+        assert!(OPENCODE_NO_ANSWER.starts_with("opencode got no answer from its model. Most often that is because TorqOS has no Anthropic API key"));
+        assert!(OPENCODE_NO_ANSWER.contains("request system secret set anthropic user <you>") && OPENCODE_NO_ANSWER.contains("Secrets page"));
         assert_eq!(steps_of(&mut asked("go"), &[failure(3, "Internal error")]), [end(false, Some("opencode could not finish its answer: Internal error (No models available)"), false)]);
         assert_eq!(steps_of(&mut asked("/compact"), &[answer(3, json!({ "stopReason": "end_turn", "_meta": {} }))]), [end(true, None, false)]);
         assert_eq!(steps_of(&mut asked("go"), &[chunk("m", "hi"), ended(3, 0)]), [Step::Say("hi".into()), end(true, None, false)], "it said something: answered");

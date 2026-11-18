@@ -1,0 +1,212 @@
+# NixOS VM test: a model's API key kept as a TorqOS secret and added by the model proxy (ADR-059). The claims, each
+# a subtest that fails if the claim breaks:
+# - with no key, a request that asks for TorqOS's (the placeholder) is answered by the proxy itself, as the model's
+#   service answers no key (401), in words that say what to do; nothing reaches the service; the record says so;
+# - the model socket answers the proxy's account alone: an agent's account and a person's cannot reach it, and root,
+#   which can, is refused by the daemon (the kernel's word of the caller);
+# - a person's own key, set and allowed with torqcli: their agent's request reaches the model's service with
+#   `x-api-key` the value; the value is nowhere in the record, the journal, the ledger, any process's environment,
+#   or the proxy's folder; the record names the secret;
+# - a request with its own sign-in (`Authorization`) passes untouched, and so does one with a key of its own;
+# - the machine's key, for the agents its rule names: bob's agent gets it, alice's still her own;
+# - a key deleted stops being added within `MODEL_KEY_SECONDS` (30 s): then the proxy's own words again.
+#
+# The node `internet` stands in for the model's service (tests/model-proxy.nix): HTTPS with a certificate of an
+# authority made for this test, which `machine` trusts, writing down the credentials each request carried.
+{ pkgs, self }:
+
+let
+  hash = "$6$torqsocketsalt$Z7RLey3l5vKGfukhfuZYYM/EjWNo7QM8.65r88XmZ9z3/jBCY.NAnH7RwYpiLoE2fedxUd/I7UFcKDX1KEXDg/";
+  pki = pkgs.runCommand "torq-model-key-test-pki" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+    mkdir $out && cd $out
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout ca.key -out ca.pem -days 3650 \
+      -subj "/CN=TorqOS test authority" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign"
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout site.key -out site.csr -subj "/CN=the internet"
+    printf 'subjectAltName=DNS:api.anthropic.com\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' > ext
+    openssl x509 -req -in site.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out site.pem -days 3650 -extfile ext
+  '';
+  # The model's service: each request's path and the credentials it carried, written down; a short answer.
+  model = pkgs.writeText "model.py" ''
+    import http.server, json, ssl, socket
+
+    class H(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, *a):
+            pass
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            with open("/tmp/model-requests", "a") as f:
+                f.write(json.dumps({"path": self.path, "keys": self.headers.get_all("x-api-key") or [], "authorization": self.headers.get("authorization")}) + "\n")
+            b = json.dumps({"type": "message", "role": "assistant", "content": [{"type": "text", "text": "hello from the model"}], "stop_reason": "end_turn", "usage": {"input_tokens": 3, "output_tokens": 4}}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+    class V6(http.server.ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    srv = V6(("::", 443), H)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain("${pki}/site.pem", "${pki}/site.key")
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    srv.serve_forever()
+  '';
+  # What the engine was given in place of a key (wire/model-key-placeholder, as modules/agent.nix reads it).
+  placeholder = pkgs.lib.removeSuffix "\n" (builtins.readFile ../wire/model-key-placeholder);
+in
+pkgs.testers.runNixOSTest {
+  name = "torq-model-key";
+
+  nodes.internet = { pkgs, ... }: {
+    virtualisation.vlans = [ 1 ];
+    networking.firewall.allowedTCPPorts = [ 443 ];
+    systemd.services.model = { wantedBy = [ "multi-user.target" ]; serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${model}"; };
+    virtualisation.memorySize = 512;
+  };
+
+  nodes.machine = { pkgs, lib, ... }: {
+    imports = [ self.nixosModules.default ];
+    virtualisation.vlans = [ 1 ];
+    torq.user = "alice";
+    torq.desktop.enable = false;
+    users.users.root.hashedPasswordFile = lib.mkForce null;
+    users.users.alice = { hashedPasswordFile = lib.mkForce null; hashedPassword = hash; };
+    users.users.bob = { isNormalUser = true; hashedPasswordFile = lib.mkForce null; hashedPassword = hash; };
+    users.users.carol = { isNormalUser = true; hashedPasswordFile = lib.mkForce null; hashedPassword = hash; };
+    torq.agent.people = [ "alice" "bob" ];
+    torq.broker.rebuildCommand = "true";
+    security.pki.certificateFiles = [ "${pki}/ca.pem" ];
+    networking.hosts."192.168.1.1" = [ "api.anthropic.com" ];
+    environment.systemPackages = [ pkgs.curl pkgs.jq pkgs.socat ];
+  };
+
+  testScript = ''
+    import json, shlex, time
+    start_all()
+    internet.wait_for_unit("model.service")
+    internet.wait_for_open_port(443)
+    machine.wait_for_unit("multi-user.target")
+    machine.wait_for_unit("torq-model-proxy.service")
+    machine.wait_for_unit("torq-agent-network.service")
+    machine.wait_for_unit("torq-secrets.service")
+    machine.wait_for_open_port(7801)
+    repo = "/var/lib/torq/config"
+    machine.succeed(f"mkdir -p {repo} && echo '{{ }}' > {repo}/desktop.nix && touch {repo}/flake.nix && torq-broker init")
+    record = "/var/lib/torq-model-proxy"
+    placeholder = "${placeholder}"
+    alice_key, machine_key = "sk-ant-alice_key-own-key-for-the-test", "sk-ant-the-machine_key-key-for-the-test"
+
+    def as_user(who, cmd, ok=True):
+        code, out = machine.execute(f"su - {who} -c {shlex.quote(cmd)} 2>&1")
+        assert (code == 0) == ok, f"{who}: {cmd}: exit {code}, expected {'success' if ok else 'failure'}:\n{out}"
+        return out
+
+    def broker(user, request):
+        """One request of the broker's socket, as `user`: its exit code and its JSON."""
+        cmd = f"printf '%s\\n' {shlex.quote(json.dumps(request))} | socat -t 30 - UNIX-CONNECT:/run/torq/broker.sock"
+        code, out = None, ""
+        for l in machine.succeed(f"su -s /bin/sh {user} -c {shlex.quote(cmd)}").splitlines():
+            f = json.loads(l)
+            out += f.get("out", "")
+            code = f.get("exit", code)
+        return code, json.loads(out) if out.strip() else None
+
+    def ask_model(agent, *headers, path="/v1/messages"):
+        """A request of the model, as `agent`'s account itself (the fence lets it reach the proxy): status, body."""
+        h = " ".join(f"-H {shlex.quote(x)}" for x in headers)
+        cmd = f"curl -s -o /tmp/answer-{agent} -w '%{{http_code}}' --max-time 20 {h} -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' http://127.0.0.1:7801{path} -d '{{\"model\":\"m\",\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}]}}'"
+        status = int(machine.succeed(f"su -s /bin/sh torq-agent-{agent} -c {shlex.quote(cmd)}").strip())
+        return status, machine.succeed(f"cat /tmp/answer-{agent}")
+
+    def sent():
+        return [json.loads(l) for l in internet.succeed("cat /tmp/model-requests 2>/dev/null || true").splitlines()]
+
+    def lines(who):
+        return [json.loads(l) for l in machine.succeed(f"cat {record}/{who}/*.jsonl 2>/dev/null || true").splitlines() if '"request"' in l]
+
+    with subtest("no key: the proxy answers, as the service would, in words that say what to do; nothing is sent"):
+        status, body = ask_model("alice", f"x-api-key: {placeholder}")
+        said = json.loads(body)
+        assert status == 401 and said["type"] == "error" and said["error"]["type"] == "authentication_error", (status, body)
+        assert "request system secret set anthropic user alice" in said["error"]["message"] and "Secrets page" in said["error"]["message"], said
+        assert sent() == [], "the model's service was sent nothing"
+        last = lines("alice")[-1]
+        assert last["outcome"] == "no-key" and "key" not in last and "request system secret set anthropic" in last["error"], last
+
+    with subtest("the model socket answers the model proxy alone"):
+        assert machine.succeed("stat -c '%U %G %a' /run/torq-secrets/model").strip() == "torq-secrets torq-model-proxy 710"
+        ask = '{"agent":"torq-agent-alice","provider":"anthropic"}'
+        for who in ["torq-agent-alice", "torq-agent-bob", "carol", "alice"]:
+            code, out = machine.execute(f"su -s /bin/sh {who} -c {shlex.quote(f'echo {shlex.quote(ask)} | socat -t 5 - UNIX-CONNECT:/run/torq-secrets/model/socket')} 2>&1")
+            assert code != 0 and "Permission denied" in out, (who, code, out)
+        # Root passes the folder; the daemon, asking the kernel who it is, answers it nothing.
+        code, out = machine.execute(f"echo {shlex.quote(ask)} | socat -t 5 - UNIX-CONNECT:/run/torq-secrets/model/socket")
+        assert out.strip() == "", (code, out)
+        machine.wait_until_succeeds("journalctl -u torq-secrets --no-pager | grep -q 'refused a connection to the model socket from uid 0'")
+
+    with subtest("alice's own key: her agent's request reaches the model with it, and it is nowhere else"):
+        code, v = broker("alice", {"args": ["--json", "secret-set", "--name", "anthropic", "--user", "alice"], "key": alice_key})
+        assert code == 0, (code, v)
+        out = as_user("alice", "torq request system secret allow anthropic model anthropic user alice")
+        assert "Changed what alice's secret anthropic may be used for" in out, out
+        rules = json.loads(machine.succeed(f"git -C {repo} show HEAD:users/alice/secrets.json"))
+        assert rules == {"anthropic": {"kind": "token", "model": {"provider": "anthropic"}, "actors": ["torq-agent"], "approve": "each-use"}}, rules
+        shown = as_user("alice", "torqcli -c 'show system secrets'")
+        assert "Anthropic API key, has a value; for alice's agent's model" in shown and "never sees it" in shown, shown
+        status, body = ask_model("alice", f"x-api-key: {placeholder}")
+        assert status == 200 and "hello from the model" in body, (status, body)
+        got = sent()[-1]
+        assert got["keys"] == [alice_key] and got["authorization"] is None and got["path"] == "/v1/messages", got
+        assert lines("alice")[-1]["key"] == "user/alice/anthropic", lines("alice")[-1]
+        assert lines("alice")[-1]["status"] == 200
+        # Nowhere else: the record, the proxy's folder, the journal, the ledger, any process's environment, any file.
+        machine.succeed("su -s /bin/sh torq-agent-alice -c 'sleep 600 &'")
+        for v in [alice_key, placeholder]:
+            assert v not in machine.succeed(f"cat {record}/*/*.jsonl"), v
+        machine.fail(f"grep -rqaF {alice_key} {record}")
+        machine.fail(f"journalctl -b --no-pager | grep -qF {alice_key}")
+        machine.fail(f"torq-broker log --json | grep -qF {alice_key}")
+        machine.fail(f"cat /proc/[0-9]*/environ 2>/dev/null | grep -qaF {alice_key}")
+        machine.fail(f"grep -rlaF -D skip {alice_key} /home /root /tmp /run /dev/shm /var /etc 2>/dev/null | grep -q .")
+        assert "secret_model_key" in machine.succeed("torq-broker log --json")
+        assert "user/alice/anthropic handed to the model proxy, for torq-agent-alice's requests to api.anthropic.com" in machine.succeed("journalctl -u torq-secrets --no-pager")
+
+    with subtest("a request with its own sign-in, or a key of its own, passes untouched"):
+        before = len(sent())
+        status, _ = ask_model("alice", "Authorization: Bearer A-SUBSCRIPTIONS-SIGN-IN")
+        assert status == 200 and sent()[-1]["authorization"] == "Bearer A-SUBSCRIPTIONS-SIGN-IN" and sent()[-1]["keys"] == [], sent()[-1]
+        status, _ = ask_model("alice", "x-api-key: sk-ant-the-engines-own")
+        assert status == 200 and sent()[-1]["keys"] == ["sk-ant-the-engines-own"], sent()[-1]
+        assert len(sent()) == before + 2 and all("key" not in l for l in lines("alice")[-2:]), lines("alice")[-2:]
+
+    with subtest("the machine's key, for the agents its rule names; a person's own comes first"):
+        machine.succeed(f"printf %s {machine_key} > /root/machine_key-key && torq-broker secret-set --name shared --value-file /root/machine_key-key --approved-by alice && rm /root/machine_key-key")
+        diff = "--- /dev/null\n+++ b/secrets/system.json\n@@ -0,0 +1 @@\n+" + json.dumps({"shared": {"kind": "token", "model": {"provider": "anthropic"}, "actors": ["torq-agent-alice", "torq-agent-bob"]}}) + "\n"
+        machine.succeed(f"printf '%s' {shlex.quote(diff)} > /root/rules.diff")
+        seq = json.loads(machine.succeed("torq-broker --json propose --diff /root/rules.diff --reason 'the machine key' --actor user"))["seq"]
+        machine.succeed(f"torq-broker apply {seq} --approved-by alice")
+        status, _ = ask_model("bob", f"x-api-key: {placeholder}")
+        assert status == 200 and sent()[-1]["keys"] == [machine_key], sent()[-1]
+        assert lines("bob")[-1]["key"] == "system/shared", lines("bob")[-1]
+        status, _ = ask_model("alice", f"x-api-key: {placeholder}")
+        assert status == 200 and sent()[-1]["keys"] == [alice_key], "alice's own still"
+
+    with subtest("deleted, a key stops being added within 30 seconds"):
+        code, v = broker("alice", {"args": ["--json", "secret-delete", "--name", "anthropic", "--user", "alice"]})
+        assert code == 0, (code, v)
+        machine.succeed("torq-broker secret-delete --name shared --approved-by alice")
+        deleted = time.monotonic()
+        while True:
+            status, _ = ask_model("alice", f"x-api-key: {placeholder}")
+            if status == 401:
+                break
+            assert sent()[-1]["keys"] in ([alice_key], [machine_key]), sent()[-1]
+            assert time.monotonic() - deleted < 33, "still added more than 30 seconds after it was deleted"
+            time.sleep(2)
+        before = len(sent())
+        status, body = ask_model("bob", f"x-api-key: {placeholder}")
+        assert status == 401 and "request system secret set anthropic user bob" in body, body
+  '';
+}

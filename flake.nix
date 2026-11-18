@@ -225,6 +225,8 @@
         secrets = import ./tests/secrets.nix { inherit pkgs self; };
         # The model proxy and the agents' closed network (ADR-057): what an agent's account can reach, and the record.
         model-proxy = import ./tests/model-proxy.nix { inherit pkgs self; };
+        # A model's API key as a TorqOS secret, added by the model proxy (ADR-059).
+        model-key = import ./tests/model-key.nix { inherit pkgs self; };
         image = import ./tests/image.nix { inherit pkgs self; };
         # Nothing nixpkgs marks unfree in what TorqOS distributes (ADR-039), for every platform it
         # releases (evaluation only, so x86_64's CI checks aarch64's too). nixpkgs refuses to

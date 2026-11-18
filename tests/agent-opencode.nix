@@ -2,7 +2,8 @@
 # opencode/package.nix) run by the agent's service and driven through the Agent Client Protocol, its model a
 # stand-in reached through TorqOS's model proxy. The claims, each a subtest that fails if the claim breaks:
 # - `torq agent engine opencode`: a question asked with `torq ask` is answered with the model's words, through the
-#   proxy, recorded as alice's agent's; the model's service is told the placeholder key and nothing of a sign-in;
+#   proxy, recorded as alice's agent's; the model's service is told alice's own API key (a TorqOS secret the proxy
+#   puts in place of the placeholder opencode is given, ADR-059) and nothing of a sign-in;
 #   a second question, after the service is started again, is asked in the same conversation (opencode is given
 #   it back, and the model is sent the first question with the second);
 # - TorqOS's settings for it are in its environment (its config, its switches, a password for its own server),
@@ -12,7 +13,7 @@
 #   program listening on that port in its place;
 # - nothing leaves the machine but the model's requests: the stand-in internet sees no other, and each other site
 #   opencode asks for is refused by the proxy and recorded;
-# - with no API key, the model refusing it (401), the person reads that in plain words;
+# - with no API key (hers deleted), the proxy answers itself and the person reads what to do in plain words;
 # - Forget deletes opencode's own record of the conversation (`opencode session delete`);
 # - `torq agent run -- opencode` runs it as the agent, with TorqOS's settings.
 { pkgs, self }:
@@ -29,8 +30,8 @@ let
     openssl x509 -req -in site.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out site.pem -days 3650 -extfile ext
   '';
   # The model's service, standing in: every request written down (its path, its host, the names of its headers and
-  # the key it carried, its body); a question that asks for "no key" refused as Anthropic refuses a missing key
-  # (401), any other answered with a short stream, as Anthropic's (the events opencode 1.15.10 was seen to take).
+  # the key it carried, its body); each answered with a short stream, as Anthropic's (the events opencode 1.15.10 was
+  # seen to take).
   # Anything that is not a request for the model is written down too, and answered 404.
   model = pkgs.writeText "model.py" ''
     import http.server, json, ssl, socket
@@ -54,14 +55,6 @@ let
                 self.send_response(404)
                 self.send_header("content-length", "0")
                 self.end_headers()
-                return
-            if "no key please" in body:
-                b = json.dumps({"type": "error", "error": {"type": "authentication_error", "message": "x-api-key header is required"}}).encode()
-                self.send_response(401)
-                self.send_header("content-type", "application/json")
-                self.send_header("content-length", str(len(b)))
-                self.end_headers()
-                self.wfile.write(b)
                 return
             events = [
                 ("message_start", {"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-test", "content": [], "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 1}}}),
@@ -144,7 +137,7 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
-    import json, shlex
+    import json, shlex, time
     start_all()
     internet.wait_for_unit("model.service")
     internet.wait_for_open_port(443)
@@ -170,6 +163,19 @@ pkgs.testers.runNixOSTest {
     def lines():
         return [json.loads(l) for l in machine.succeed(f"cat {record}/*.jsonl 2>/dev/null || true").splitlines()]
 
+    # Alice's Anthropic key (ADR-059), kept as her own secret and allowed for her agent's model, as she would at a
+    # terminal: the proxy puts it in place of the placeholder opencode is given.
+    key = "sk-ant-alices-key-for-the-opencode-test"
+    def broker(user, request):
+        cmd = f"printf '%s\\n' {shlex.quote(json.dumps(request))} | socat -t 30 - UNIX-CONNECT:/run/torq/broker.sock"
+        code = None
+        for l in machine.succeed(f"su -s /bin/sh {user} -c {shlex.quote(cmd)}").splitlines():
+            code = json.loads(l).get("exit", code)
+        return code
+    machine.wait_for_unit("torq-secrets.service")
+    assert broker("alice", {"args": ["--json", "secret-set", "--name", "anthropic", "--user", "alice"], "key": key}) == 0
+    as_user("alice", "torq request system secret allow anthropic model anthropic user alice")
+
     with subtest("opencode is a tool and an engine of the tree, installed in the agent's own profile"):
         values = json.loads(machine.succeed("jq -c '[.settings[] | select(.loc == [\"torq\", \"agent\", \"engine\"]) | .type.elem.values]' /etc/torq/nixos-schema.json"))
         assert values == [["claude-code", "opencode"]], values
@@ -186,12 +192,13 @@ pkgs.testers.runNixOSTest {
         out = as_user("alice", "torq ask 'say hello'")
         assert "hello from the stand-in model" in out, out
         asked = [r for r in requests() if r["path"].startswith("/v1/messages")]
-        assert asked and all(r["host"] == "api.anthropic.com" and r["key"] == "not-a-key:the-torqos-model-proxy-adds-it" for r in asked), asked
+        assert asked and all(r["host"] == "api.anthropic.com" and r["key"] == key for r in asked), "alice's key, in place of the placeholder"
         assert any("say hello" in r["body"] for r in asked), asked
         assert all("authorization" not in r["headers"] for r in asked), "no sign-in of any kind passed"
         mine = [l for l in lines() if l["kind"] == "request"]
-        assert mine and all((l["agent"], l["person"], l["status"]) == ("torq-agent-alice", "alice", 200) for l in mine), mine
-        assert "not-a-key" not in machine.succeed(f"cat {record}/*.jsonl"), "no key in the record, not even the placeholder"
+        assert mine and all((l["agent"], l["person"], l["status"], l["key"]) == ("torq-agent-alice", "alice", 200, "user/alice/anthropic") for l in mine), mine
+        assert "not-a-key" not in machine.succeed(f"cat {record}/*.jsonl") and key not in machine.succeed(f"cat {record}/*.jsonl"), "no key in the record, not even the placeholder"
+        machine.fail(f"cat /proc/[0-9]*/environ 2>/dev/null | grep -qaF {key}")
         machine.succeed(engine)
         machine.succeed("ss -ltnH 'sport = :7810' | grep -q 127.0.0.1:7810")
 
@@ -312,11 +319,17 @@ pkgs.testers.runNixOSTest {
         out = as_user("alice", "torq agent run -- sh -c 'id -un; opencode --version; echo \"$OPENCODE_CONFIG_CONTENT\" | jq -r .provider.anthropic.options.baseURL'")
         assert out.split()[-3:] == ["torq-agent-alice", "1.15.10", "http://127.0.0.1:7801/v1"], out
 
-    # Last: the refused question stays in the conversation, which the stand-in would refuse from then on.
-    with subtest("no API key (the model refuses it): said in plain words"):
-        out = as_user("alice", "torq ask 'no key please'", ok=False)
-        assert "opencode got no answer from its model. It has no API key yet" in out, out
-        assert any(l["kind"] == "request" and l["status"] == 401 for l in lines()), lines()
+    # Last: with her key gone, every question after is refused.
+    with subtest("no API key (alice's deleted): the proxy answers it, and she reads what to do in plain words"):
+        assert broker("alice", {"args": ["--json", "secret-delete", "--name", "anthropic", "--user", "alice"]}) == 0
+        # The proxy keeps a key it was handed for 30 seconds at most (MODEL_KEY_SECONDS).
+        time.sleep(31)
+        before = len(requests())
+        out = as_user("alice", "torq ask 'say hello once more'", ok=False)
+        assert "opencode got no answer from its model. Most often that is because TorqOS has no Anthropic API key" in out, out
+        assert "request system secret set anthropic user <you>" in out, out
+        assert len(requests()) == before, "nothing reached the model's service"
+        assert any(l["kind"] == "request" and l["outcome"] == "no-key" and "request system secret set anthropic user alice" in l["error"] for l in lines()), lines()
 
   '';
 }

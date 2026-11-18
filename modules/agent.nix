@@ -242,8 +242,9 @@ let
   # files, so they hold whatever its home's settings say; they are advice for the tool all the same: the fence and
   # the broker are the limits, not these.
   # - Its one provider, Anthropic, asked through TorqOS's model proxy (its address and `/v1`), so every request is
-  #   recorded. The key is a placeholder, plainly not one: the proxy is to add the real one (a later step); until
-  #   then Anthropic refuses what opencode asks, and the bridge says so (agent/src/service/engine.rs).
+  #   recorded. The key is a placeholder, plainly not one: the proxy puts the person's own key (or the machine's) in
+  #   its place, kept as a TorqOS secret the agent never sees (ADR-059); with none set, the proxy answers that itself,
+  #   and the bridge says what to do (agent/src/service/engine.rs).
   # - Nothing shared to opencode's site, no updates of itself.
   # - TorqOS's tools (torq-mcp), named `torqos` as in Claude Code's settings: its tools read `torqos_…`.
   # - It asks no one's permission for what it does: as Claude Code with bypassPermissions (ADR-051 5), no one
@@ -256,7 +257,9 @@ let
     enabled_providers = [ "anthropic" ];
     provider.anthropic.options = {
       baseURL = "${proxy.agentEnvironment.ANTHROPIC_BASE_URL}/v1";
-      apiKey = "not-a-key:the-torqos-model-proxy-adds-it";
+      # The placeholder (wire/src/secrets.rs, MODEL_KEY_PLACEHOLDER: one file, read by both): the proxy puts the
+      # person's key in its place (ADR-059).
+      apiKey = lib.removeSuffix "\n" (builtins.readFile ../wire/model-key-placeholder);
     };
     mcp.torqos = { type = "local"; command = [ "/run/current-system/sw/bin/torq-mcp" ]; enabled = true; };
     permission = { read = "allow"; external_directory = "allow"; doom_loop = "allow"; };
@@ -432,8 +435,10 @@ in
       `torq agent run --share <folder> -- opencode` (there is no plain `opencode` command). TorqOS gives it its
       settings itself, in the agent's environment, never in /etc/opencode (which would change every person's
       own opencode): it asks Anthropic's models through TorqOS's model proxy, which records each request, and it
-      has TorqOS's tools. It needs an API key, which TorqOS does not give it yet: until a later version adds
-      yours (kept as a TorqOS secret), Anthropic refuses what it asks, and your agent says so.
+      has TorqOS's tools. It needs an Anthropic API key, kept as a TorqOS secret that the agent never sees:
+      `request system secret set anthropic user <you>`, then `request system secret allow anthropic model
+      anthropic user <you>` (or the Secrets page of TorqOS Settings). TorqOS adds it to the agent's requests to
+      Anthropic, and to nothing else. Without one, your agent says what to do.
 
       Whichever it is, what it proposes always waits for the person (ADR-051 7).
     '';
@@ -451,8 +456,8 @@ in
       Install it for the agents first (`set torq agent tools claude-code`, or `opencode`). Claude Code is signed
       in once, in a terminal: `claude`, then type /login (`torq agent run -- claude` where `torq agent
       plainCommand` is off); starting a program as the agent is an administrator's command today: someone who
-      is not one asks an administrator. opencode needs an API key, which TorqOS does not give it yet (see `torq
-      agent tools`): until then it answers nothing, and says why. Not set, the default: the machine has no
+      is not one asks an administrator. opencode needs an Anthropic API key, kept as a TorqOS secret (see `torq
+      agent tools`): until one is given it answers nothing, and says what to do. Not set, the default: the machine has no
       agent to ask.
     '';
   };
