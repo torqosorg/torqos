@@ -2209,3 +2209,26 @@ Its §5 lists claims without a test.
    - **Not seen with a real model**: tool use, a proposal through torq-mcp, a long answer, the title request it makes
      with its small model (the stand-in answers both). Each of those is unit-tested with lines in opencode's shape.
    - **Not seen on the laptop or a desktop**; not with more than one person's opencode running at once.
+
+6zzz. **What an agent keeps, bounded: what is not (ADR-060, 2026-11-18).**
+   - **Only on btrfs.** The home's limit is a btrfs quota. On any other file system (the dev VM's and the VM tests'
+     ext4) there is none, and `show system agent` and the Agent page say so; an install from TorqOS's image or ISO is
+     btrfs.
+   - **Only the home.** The agent's service has a private `/tmp` and `/var/tmp` on the root's disk (systemd's
+     `PrivateTmp`), and its own folder for the bridge (`/var/lib/torq-agent-memory/<person>`), which the engine, the
+     same account, can write: neither is under the limit. `PrivateTmp`'s folders go when the service stops. Under
+     `torq agent run` `/tmp` is a tmpfs (memory). A folder a person shares is theirs, and not under the limit.
+   - **A home that was a folder becomes a subvolume only at a start of the machine**, before anyone logs in: after a
+     switch that adds a person, their agent's home has no limit until the next start (said: "Not limited yet").
+     Making it one needs room for a second copy of it while it is copied.
+   - **opencode's old conversations are deleted only where opencode is the engine**, by the agent's service at its
+     start; one begun with `torq agent run -- opencode` inside a git repository is that repository's (opencode keeps
+     a list of conversations per project) and is not listed from the agent's home, so it is never deleted. Its
+     database does not shrink when conversations go (SQLite, no `VACUUM`): the room is reused.
+   - **Claude Code's sweep is Claude Code's**: at most once a day, a few seconds after it starts, and only in a
+     process that lives that long (the bridge's does; a quick `claude -p` at a terminal does not). Not seen deleting
+     inside the agent's unit; seen by hand on the check host, outside any unit (the decision says how).
+   - **An agent's home is not in the broker's snapshots** of `/var/lib` (a subvolume of its own): an agent's
+     sign-in and conversations are not restored from them.
+   - **Not seen on the laptop**, nor on a disk that already had full (not simple) quotas on: the script keeps the
+     mode it finds, and the limit is the same command in both.

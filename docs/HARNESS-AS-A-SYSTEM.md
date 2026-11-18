@@ -182,6 +182,9 @@ One consistent deletion, so nothing dead is left behind.
 - [ ] The model's API key is a TorqOS secret (ADR-052): set on the Secrets page, added by the proxy,
       never in the agent's account.
 - [ ] A local model (llama.cpp or Ollama) as opencode's provider.
+- [x] What an agent keeps, bounded (the owner, 2026-11-18: "how is the agent history not going to grow huge"):
+      `torq agent history days` and `torq agent home limit`. (Built 2026-11-18 on `work/harness-p4h`, ADR-060,
+      KNOWN-GAPS 6zzz. Below.)
 - [x] A build of opencode that TorqOS can pin and that runs on the check host. (Upstream's baseline release,
       `opencode/package.nix`, ADR-058 1.)
 - [ ] One full check.
@@ -779,3 +782,28 @@ owner, 2026-11-18, "we do need to think about custom harnesses in the future but
   each proposal is slow under load; 218 s alone), `desktop-agent` (the owner's login not at COSMIC's panel in 30 s,
   as in phase 3's full check; 537 s alone) and `desktop` (no approval dialog seen; 542 s alone). Every other check
   passed in the full run. Merged to `main`. Not run: opencode with a real model, on the laptop or on a desktop.
+- 2026-11-18, **what an agent keeps, bounded** (ADR-060; KNOWN-GAPS 6zzz; on `work/harness-p4h`, not merged, no full
+  check). `torq agent history days` (30): Claude Code's `cleanupPeriodDays` in the agents' managed settings; opencode's
+  old conversations deleted by the bridge at its start with opencode's own `session list` and `session delete`.
+  `torq agent home limit` (10G): each agent's home a btrfs subvolume with a simple-quota limit, made at the machine's
+  start (`torq-agent-homes.service`); no subvolume of the agent's own (seccomp); `show system agent` (new) and the
+  Agent page say what the home holds; the bridge says, in words, when it is full.
+  - *Found on the way:* Claude Code 2.1.316 sweeps its transcripts about 5 s after a process starts, at most once a
+    day, in its long-lived stream-json mode too (by hand on the check host, offline, outside any unit: a 40-day-old
+    transcript deleted at 30 days, a 10-day-old one at 5; a `-p` run that ends at once never sweeps). opencode 1.15.10
+    has no retention setting (its source). On btrfs with simple quotas, a full home refuses even the opening of a new
+    file (EDQUOT at `open`, not at `write`): the bridge's first look missed that and the VM test caught it.
+  - *What was run (the check host).* Unit tests, whole suites: wire 39, agent 71 (+2 ignored), torqcli 520, the
+    broker's test of what an agent may never propose (one case extended). TorqOS Settings type-checked (`cargo
+    check`), not started. `agent-assertions` and `agent-units` built. VM tests, one at a time, `--max-jobs 1`:
+    `agent-home` (new, /var/lib on a btrfs disk) passed, 6 subtests, on its fourth run (the first three stopped at the
+    test's own reading of the whole schema, at the EDQUOT-at-open above, and at bob, who is no administrator, using
+    `torq agent run`); `agent-opencode` passed, 13 subtests (the old conversation deleted, the kept one not);
+    `agent-service` passed, 29 subtests (ext4: "No limit" said); `agent-mcp` passed, 6 subtests. Mutations, each alone, put
+    back after: the seccomp rule for subvolumes taken out (`agent-home` failed: the agent's `btrfs subvolume create`
+    succeeded); the qgroup limit not set (failed at the limit's subtest); the home converted while the machine runs
+    (failed: "limited" where "later" was due); the open's EDQUOT not judged (the VM test's third run, above); the kept
+    conversation not spared by the prune (the unit test failed).
+  - *Not run:* `nix flake check`; Claude Code's sweep inside the agent's unit; the real Claude Code or opencode
+    against a full home; a switch that changes the limit (by NixOS's rule the unit's changed command restarts it);
+    anything on the laptop.
