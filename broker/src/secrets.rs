@@ -536,6 +536,49 @@ impl Broker {
 }
 
 
+/// The secret of `owner`'s `rules` that is the key of `provider`'s models for agent `a` (ADR-059), of those with a
+/// value (`valued`): its name. None: no such rule lets that agent, or it has no value.
+fn model_secret<'a>(rules: &'a torq_wire::secrets::Rules, owner: &Owner, provider: torq_wire::secrets::Provider, a: &AgentOf, valued: impl Fn(&str) -> bool) -> Option<&'a str> {
+    rules.iter().find(|(name, r)| r.model.is_some_and(|m| m.provider == provider) && may(owner, r, &a.account, Some(a)) && valued(name)).map(|(n, _)| n.as_str())
+}
+
+impl Broker {
+    /// The key of `provider`'s models for agent account `account`, for the model proxy to add to that agent's
+    /// requests to the provider's one host (ADR-059), asked by the secrets daemon for the proxy, which the kernel
+    /// named to it. The person's own key (their rules saying their agent may use it) comes first, the machine's
+    /// (its rule naming the agent's account) after. No one is asked: the value never reaches the agent, and each
+    /// request it goes in is on the person's record. The first hand-out of each secret for each agent is on the
+    /// ledger; every one is in the daemon's log.
+    pub fn model_key(&self, account: &str, provider: torq_wire::secrets::Provider) -> Result<torq_wire::secrets::ModelKey> {
+        use torq_wire::secrets::ModelKey;
+        let a = self.agent_of(account).with_context(|| format!("refused: {account} is no one's agent: a model's key is added to an agent's requests alone"))?;
+        let kept = self.kept_secrets();
+        for owner in [Owner::Person(a.person.clone()), Owner::System] {
+            let rules = self.rules_of(&owner)?;
+            let Some(name) = model_secret(&rules, &owner, provider, &a, |n| kept.iter().any(|k| k.owner == owner && k.name == n)) else { continue };
+            let _lock = self.asks_lock()?;
+            let mut seen = Seen::read(&self.state_dir);
+            if seen.first(&format!("model|{}|{account}", owner.key(name))) {
+                let mut data = owner.data(name);
+                data["model"] = json!(provider.word());
+                data["agent"] = json!(account);
+                self.ledger.append(NewEntry {
+                    actor: "agent".into(),
+                    approved_by: None,
+                    kind: "secret_model_key".into(),
+                    tier: owner.tier().to_string(),
+                    tainted: true,
+                    reason: format!("{} given to the model proxy for the first time, to add to {account}'s requests to {}", owner.whose(name), provider.host()),
+                    data,
+                })?;
+                seen.write(&self.state_dir)?;
+            }
+            return Ok(ModelKey::Key { secret: owner.key(name), value: self.decrypt(&owner, name)? });
+        }
+        Ok(ModelKey::None { why: torq_wire::secrets::no_model_key(&a.person, provider) })
+    }
+}
+
 /// The most of the agent's refusals that go on the record in an hour; past them, its daemon's log has them.
 pub const REFUSALS_AN_HOUR: u32 = 60;
 /// How many of what was recorded are remembered, so as not to record them again: the oldest go first.

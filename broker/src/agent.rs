@@ -277,6 +277,11 @@ mod tests {
         for f in ["flake.nix", "flake.lock", "config-files.json", "hardware-configuration.nix", "nixos/x.nix", "nixos/sub/services.json", "nixos/.json", "secrets/x.json", "secrets/system.json", "users/viper/secrets.json"] {
             assert!(refusal(&l, VIPER, &[t(f, None, Some(json!({})))]).is_some(), "{f}");
         }
+        // A model's key among them (ADR-059): no agent makes a secret its own model's key, a person's or the machine's.
+        let model = json!({"anthropic": {"kind": "token", "model": {"provider": "anthropic"}, "actors": ["torq-agent"]}});
+        for f in ["users/viper/secrets.json", "secrets/system.json"] {
+            assert!(refusal(&l, VIPER, &[t(f, Some(json!({})), Some(model.clone()))]).is_some(), "{f}");
+        }
         // torq's own tree (system/*.json) by its own prefix.
         assert_eq!(refusal(&limits(&["system.host"]), VIPER, &[t("system/host.json", Some(json!({"host-name": "a"})), Some(json!({"host-name": "b"})))]), None);
         assert!(refusal(&limits(&["system.host"]), VIPER, &[t("system/packages.json", Some(json!([])), Some(json!(["jq"])))]).is_some());

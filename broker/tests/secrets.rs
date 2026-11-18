@@ -274,6 +274,53 @@ fn an_agent_sockets_grant_is_who_asked() {
     assert!(m.b.ssh_keys_for("alice").is_empty(), "no keys yet");
 }
 
+/// A model's key (ADR-059): handed for an agent's account to the model proxy, the person's own before the
+/// machine's, the machine's only to the agents its rule names; none without a value; its first hand-out for each
+/// agent on the ledger, never its value; and never by the daemon's HTTPS way, to any host.
+#[test]
+fn a_models_key_is_the_agents_persons_own_first_then_the_machines() {
+    use torq_broker::secrets::Use;
+    use torq_wire::secrets::{ModelKey, Provider};
+    let m = Machine::new();
+    let repo = m.b.repo.root().to_path_buf();
+    fs::create_dir_all(repo.join("users/alice")).unwrap();
+    fs::create_dir_all(repo.join("secrets")).unwrap();
+    fs::write(repo.join("users/alice/secrets.json"), r#"{"mine":{"kind":"token","model":{"provider":"anthropic"},"actors":["torq-agent"]}}"#).unwrap();
+    fs::write(repo.join("secrets/system.json"), r#"{"shared":{"kind":"token","model":{"provider":"anthropic"},"actors":["torq-agent-alice","torq-agent-bob"]}}"#).unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap().success());
+    git(&["add", "-A"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "rules"]);
+    let key = |account: &str| m.b.model_key(account, Provider::Anthropic);
+    let none = |k: ModelKey| matches!(k, ModelKey::None { why } if why.contains("request system secret set anthropic user"));
+    assert!(none(key("torq-agent-alice").unwrap()), "rules, and no value yet: none");
+    m.b.set_secret(&Owner::System, "shared", "sk-machine", "alice").unwrap();
+    assert_eq!(key("torq-agent-alice").unwrap(), ModelKey::Key { secret: "system/shared".into(), value: "sk-machine".into() }, "the machine's, while hers has no value");
+    m.b.set_secret(&alice(), "mine", "sk-alice", "alice").unwrap();
+    assert_eq!(key("torq-agent-alice").unwrap(), ModelKey::Key { secret: "user/alice/mine".into(), value: "sk-alice".into() }, "her own wins");
+    assert_eq!(key("torq-agent-bob").unwrap(), ModelKey::Key { secret: "system/shared".into(), value: "sk-machine".into() }, "bob's agent, named");
+    for nobody in ["alice", "torq-agent", "torq-model-proxy", "torq-resident-alice"] {
+        assert!(key(nobody).is_err(), "{nobody} is no one's agent");
+    }
+    // Asked again and again: on the ledger once for each secret and agent, and never the value.
+    for _ in 0..3 {
+        key("torq-agent-alice").unwrap();
+    }
+    let ledger = m.ledger();
+    assert_eq!(ledger.matches("\"kind\":\"secret_model_key\"").count(), 3, "alice's agent with the machine's, then her own; bob's agent with the machine's");
+    assert!(!ledger.contains("sk-alice") && !ledger.contains("sk-machine"));
+    // No other way to it: not an HTTPS use of either, to its host or any.
+    for (owner, name) in [(alice(), "mine"), (Owner::System, "shared")] {
+        let u = Use { owner, name: name.into(), host: "api.anthropic.com".into(), actor: "torq-agent-alice".into(), session: None, ssh: false };
+        assert!(used(&m.b, &u).is_err(), "{name}");
+        assert!(used(&m.b, &Use { actor: "alice".into(), ..u }).is_err(), "{name}, as alice");
+    }
+    // Deleted: the machine's again, then none.
+    m.b.delete_secret(&alice(), "mine", "alice").unwrap();
+    assert_eq!(key("torq-agent-alice").unwrap(), ModelKey::Key { secret: "system/shared".into(), value: "sk-machine".into() });
+    m.b.delete_secret(&Owner::System, "shared", "alice").unwrap();
+    assert!(none(key("torq-agent-alice").unwrap()) && none(key("torq-agent-bob").unwrap()));
+}
+
 /// An SSH key's public half, read from its own header (no program given the private key, no file of it), beside it;
 /// a key under a passphrase, or another form, refused saying why, and the old one left listed.
 #[test]

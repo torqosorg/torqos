@@ -92,6 +92,7 @@ enum Cmd {
     SecretWaiting { approved_by: String },
     SecretAnswer { n: u64, approved: bool, rest: bool, place: String, approved_by: String },
     SecretAgent { client_port: u16, server_port: u16, session: Option<String> },
+    SecretModelKey { agent: String, provider: String },
     AdoptKey { url: String },
     AdoptInspect { url: String },
     Adopt { url: String, own: PathBuf, head: String, tip: String, user: String },
@@ -260,6 +261,7 @@ fn command_line() -> clap::Command {
         .subcommand(Command::new("secret-approve").about("Approve the waiting use SEQ, once (only the person whose agent asks; ledgered).").arg(Arg::new("seq").required(true).value_parser(value_parser!(u64))).arg(Arg::new("where").long("where").default_value("terminal")).arg(by()))
         .subcommand(Command::new("secret-deny").about("Deny the waiting use SEQ (only the person whose agent asks; ledgered).").arg(Arg::new("seq").required(true).value_parser(value_parser!(u64))).arg(Arg::new("rest-of-session").long("rest-of-session").action(ArgAction::SetTrue).help("And do not ask again about this secret in this session")).arg(Arg::new("where").long("where").default_value("terminal")).arg(by()))
         .subcommand(Command::new("secret-agent").about("For the secrets daemon alone (ADR-052): an SSH agent socket granted to the one connected (read from the kernel), and the keys it may use (public halves only).").arg(Arg::new("client-port").long("client-port").required(true).value_parser(value_parser!(u16))).arg(Arg::new("server-port").long("server-port").required(true).value_parser(value_parser!(u16))).arg(Arg::new("session").long("session")))
+        .subcommand(Command::new("secret-model-key").about("For the secrets daemon alone, asking for the model proxy (ADR-059): the key of a provider's models for an agent's account, the person's own before the machine's, as {\"key\": {\"secret\", \"value\"}}, or {\"none\": {\"why\"}}.").arg(Arg::new("agent").long("agent").required(true)).arg(Arg::new("provider").long("provider").required(true)))
         .subcommand(Command::new("secrets").about("The secrets that have a value (ADR-052): whose, and their names. Never a value."))
         .subcommand(Command::new("secret-set").about("Keep a secret's value (read from a file) encrypted, root's alone, outside the config repo: the system's, or with --user a person's own; ledgered without the value.").arg(Arg::new("name").long("name").required(true)).arg(Arg::new("user").long("user")).arg(Arg::new("value-file").long("value-file").required(true).value_parser(value_parser!(PathBuf))).arg(by()))
         .subcommand(Command::new("secret-delete").about("Delete a secret's value (its rule stays the configuration's): ledgered.").arg(Arg::new("name").long("name").required(true)).arg(Arg::new("user").long("user")).arg(by()))
@@ -333,6 +335,7 @@ fn parse_cli() -> Cli {
         "secret-approve" => Cmd::SecretAnswer { n: seq(sub).unwrap_or_default(), approved: true, rest: false, place: s(sub, "where").unwrap_or_default(), approved_by: by(sub) },
         "secret-deny" => Cmd::SecretAnswer { n: seq(sub).unwrap_or_default(), approved: false, rest: sub.get_flag("rest-of-session"), place: s(sub, "where").unwrap_or_default(), approved_by: by(sub) },
         "secret-agent" => Cmd::SecretAgent { client_port: *sub.get_one::<u16>("client-port").unwrap_or(&0), server_port: *sub.get_one::<u16>("server-port").unwrap_or(&0), session: s(sub, "session") },
+        "secret-model-key" => Cmd::SecretModelKey { agent: s(sub, "agent").unwrap_or_default(), provider: s(sub, "provider").unwrap_or_default() },
         "secret-set" => Cmd::SecretSet { name: s(sub, "name").unwrap_or_default(), user: s(sub, "user"), value_file: p(sub, "value-file").unwrap_or_default(), approved_by: by(sub) },
         "secret-delete" => Cmd::SecretDelete { name: s(sub, "name").unwrap_or_default(), user: s(sub, "user"), approved_by: by(sub) },
         "secret-show" => Cmd::SecretShow { name: s(sub, "name").unwrap_or_default(), user: s(sub, "user"), approved_by: by(sub) },
@@ -610,6 +613,12 @@ fn run(mut cli: Cli, via: Option<String>, caller: Option<String>) -> Result<()> 
                 }
             };
             println!("{}", json!({ "value": g.value, "header": g.header, "prefix": g.prefix, "known": g.known, "actor": u.actor }));
+        }
+        // Always JSON, as secret-use is: the value for the daemon to hand to the model proxy, and nothing else.
+        Cmd::SecretModelKey { agent, provider } => {
+            no_core()?;
+            let provider = torq_wire::secrets::Provider::from_word(&provider).with_context(|| format!("refused: {provider:?} is not a model's service TorqOS keeps a key for"))?;
+            println!("{}", serde_json::to_string(&b.model_key(&agent, provider)?)?);
         }
         Cmd::SecretAgent { client_port, server_port, session } => {
             let (actor, uid) = connected(client_port, server_port)?;
