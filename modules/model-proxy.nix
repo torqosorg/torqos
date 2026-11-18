@@ -281,9 +281,9 @@ in
         its tools return) to any website. The record then shows only which sites it reached and when, not
         what was sent or read. On, a program run as an agent can also reach the model's service by its address
         in numbers (the proxy refuses its name, not every address it has), past the record: what it asks the
-        model that way is not recorded. Off, the agents reach only the sites in `torq agent network hosts`. Claude
-        Code's own web search still works when this is off (it runs at Anthropic); its fetching of a page
-        you name does not.
+        model that way is not recorded. Off, the agents reach only the sites in `torq agent network hosts`, and a
+        request that would have the model's service reach the network for them is refused: its own tools (Claude
+        Code's web search and page fetching among them) and the MCP servers a request names (ADR-059, amended).
       '';
     };
   };

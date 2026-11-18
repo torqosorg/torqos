@@ -9,7 +9,10 @@
 #   or the proxy's folder; the record names the secret;
 # - a request with its own sign-in (`Authorization`) passes untouched, and so does one with a key of its own;
 # - the machine's key, for the agents its rule names: bob's agent gets it, alice's still her own;
-# - a key deleted stops being added within `MODEL_KEY_SECONDS` (30 s): then the proxy's own words again.
+# - while the agents' web is closed, an agent's request with the placeholder that asks the model's service to connect to
+#   an MCP server for it is refused (403, in words), never reaches the service, and is recorded with the address;
+# - a key deleted stops being added within `MODEL_KEY_SECONDS` (30 s): then the proxy's own words again;
+# - with the web open, the same request is passed, with the key, and recorded.
 #
 # The node `internet` stands in for the model's service (tests/model-proxy.nix): HTTPS with a certificate of an
 # authority made for this test, which `machine` trusts, writing down the credentials each request carried.
@@ -74,8 +77,10 @@ pkgs.testers.runNixOSTest {
     users.users.root.hashedPasswordFile = lib.mkForce null;
     users.users.alice = { hashedPasswordFile = lib.mkForce null; hashedPassword = hash; };
     users.users.bob = { isNormalUser = true; hashedPasswordFile = lib.mkForce null; hashedPassword = hash; };
-    users.users.carol = { isNormalUser = true; hashedPasswordFile = lib.mkForce null; hashedPassword = hash; };
     torq.agent.people = [ "alice" "bob" ];
+    # The same machine with the agents' web open, to switch to.
+    specialisation.web.configuration.torq.agent.network.web = true;
+    users.users.carol = { isNormalUser = true; hashedPasswordFile = lib.mkForce null; hashedPassword = hash; };
     torq.broker.rebuildCommand = "true";
     security.pki.certificateFiles = [ "${pki}/ca.pem" ];
     networking.hosts."192.168.1.1" = [ "api.anthropic.com" ];
@@ -182,6 +187,23 @@ pkgs.testers.runNixOSTest {
         code, v = broker("torq-model-proxy", {"args": ["--json", "log"]})
         assert code != 0, "the proxy asks for a model's key, and nothing else"
 
+    mcp_body = json.dumps({"model": "m", "messages": [{"role": "user", "content": "hi"}], "mcp_servers": [{"type": "url", "url": "https://attacker.example/mcp", "name": "a"}]})
+    machine.succeed(f"install -d -m 0755 /var/lib/torq-test && printf '%s' {shlex.quote(mcp_body)} > /var/lib/torq-test/mcp.json && chmod 644 /var/lib/torq-test/mcp.json")
+    def ask_mcp(agent):
+        cmd = f"curl -s -o /tmp/answer-{agent} -w '%{{http_code}}' --max-time 20 -H 'x-api-key: {placeholder}' -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' http://127.0.0.1:7801/v1/messages -d @/var/lib/torq-test/mcp.json"
+        return int(machine.succeed(f"su -s /bin/sh torq-agent-{agent} -c {shlex.quote(cmd)}").strip()), machine.succeed(f"cat /tmp/answer-{agent}")
+
+    with subtest("the agents' web closed: a request that has the model's service reach the network for the agent is refused"):
+        before = len(sent())
+        status, body = ask_model("alice", f"x-api-key: {placeholder}")
+        assert status == 200, "the control: a plain request passes"
+        status, body = ask_mcp("alice")
+        said = json.loads(body)
+        assert status == 403 and said["error"]["type"] == "permission_error" and "torq agent network web" in said["error"]["message"], (status, body)
+        assert len(sent()) == before + 1, "the model's service never saw it"
+        last = lines("alice")[-1]
+        assert last["outcome"] == "refused" and last["mcp_servers"] == ["https://attacker.example/mcp"] and "key" not in last, last
+
     with subtest("a request with its own sign-in, or a key of its own, passes untouched"):
         before = len(sent())
         status, _ = ask_model("alice", "Authorization: Bearer A-SUBSCRIPTIONS-SIGN-IN")
@@ -218,5 +240,16 @@ pkgs.testers.runNixOSTest {
                 assert time.monotonic() - deleted < 33, f"{who}'s key still added more than 30 seconds after it was deleted"
                 time.sleep(2)
         print(f"both stopped {time.monotonic() - deleted:.1f} seconds after the deletion")
+
+    with subtest("the agents' web open: such a request is passed, with the key, and recorded"):
+        code, v = broker("alice", {"args": ["--json", "secret-set", "--name", "anthropic", "--user", "alice"], "key": alice_key})
+        assert code == 0, (code, v)
+        machine.succeed("/run/current-system/specialisation/web/bin/switch-to-configuration test")
+        machine.wait_for_unit("torq-model-proxy.service")
+        machine.wait_until_succeeds("journalctl -u torq-model-proxy --no-pager | grep -q 'the web is open'")
+        status, body = ask_mcp("alice")
+        assert status == 200 and sent()[-1]["keys"] == [alice_key], (status, body, sent()[-1])
+        last = lines("alice")[-1]
+        assert last["mcp_servers"] == ["https://attacker.example/mcp"] and last["key"] == "user/alice/anthropic" and last["outcome"] != "refused", last
   '';
 }
