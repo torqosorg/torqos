@@ -104,7 +104,7 @@ pub fn answer(line: &str, broker: impl Fn(Vec<String>) -> Result<std::result::Re
     if !ask.agent.starts_with(&format!("{}-", torq_wire::secrets::AGENT)) || ask.agent.len() > 64 || !ask.agent.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
         return none(format!("{:?} is not an agent's account", ask.agent.chars().take(64).collect::<String>()));
     }
-    let args = vec!["--json".to_string(), "secret-model-key".into(), "--agent".into(), ask.agent.clone(), "--provider".into(), ask.provider.word().into()];
+    let args = vec!["--json".to_string(), "secret-model-key".into(), "--agent-account".into(), ask.agent.clone(), "--provider".into(), ask.provider.word().into()];
     let got = match broker(args) {
         Ok(Ok(k)) => k,
         Ok(Err(why)) => ModelKey::None { why },
@@ -179,7 +179,7 @@ mod tests {
         };
         let out = answer(r#"{"agent":"torq-agent-sam","provider":"anthropic"}"#, broker);
         assert_eq!(out, r#"{"key":{"secret":"user/sam/anthropic","value":"sk-test"}}"#);
-        assert_eq!(asked.borrow()[0], ["--json", "secret-model-key", "--agent", "torq-agent-sam", "--provider", "anthropic"]);
+        assert_eq!(asked.borrow()[0], ["--json", "secret-model-key", "--agent-account", "torq-agent-sam", "--provider", "anthropic"]);
         for bad in [r#"{"agent":"sam","provider":"anthropic"}"#, r#"{"agent":"torq-agent-sam --user=root","provider":"anthropic"}"#, r#"{"agent":"torq-agent-sam","provider":"openai"}"#, "not json", r#"{"agent":"torq-agent-sam","provider":"anthropic","value":"x"}"#] {
             assert!(answer(bad, broker).starts_with(r#"{"none":"#), "{bad}");
         }

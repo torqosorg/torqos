@@ -518,6 +518,8 @@ mod tests {
         assert_eq!(s, ["secret-set", "--name=t", "--user=sam", "--value-file", "/run/v", "--approved-by", "sam"]);
         assert!(with_identity(&["secret-set".into()], "secret-set", &who(1001), None, None, None).is_err(), "a value comes in the request");
         assert!(check_args(&["secret-set".into(), "--value-file=/etc/shadow".into()]).is_err());
+        // The daemon's question for the model proxy passes, word for word as it sends it (secrets/src/model.rs).
+        assert!(check_args(&["--json", "secret-model-key", "--agent-account", "torq-agent-sam", "--provider", "anthropic"].map(String::from)).is_ok());
     }
 
     #[test]
