@@ -129,6 +129,14 @@ activity`, which names the secret it used, never its value. What your agent can 
 your account, as much as it likes: set a spending limit with Anthropic. A key you delete or replace stops being
 used within 30 seconds.
 
+While your agents' web is closed (the default), TorqOS also refuses a request that would have Anthropic's
+service reach the internet for your agent: its own web search and page fetching, its other tools, and the MCP
+servers a request can name. Anthropic would reach any site for it, past what keeps your agent's network closed.
+This holds for Claude Code signed in with your account too: its web search and fetching are refused, and say so,
+until your web is open (`set torq agent network web true`, an administrator's). With it open they pass, and your
+agent's activity shows what each asked for.
+
+
 ### When your agent asks to use a secret
 
 You decide whether your agent may use a secret at all (`request system secret allow <name> agent …`).

@@ -829,3 +829,25 @@ owner, 2026-11-18, "we do need to think about custom harnesses in the future but
     alice's key set, the proxy's account answered it, refused an account that is no one's agent and refused `log`; each
     agent's key stopped 30.5 seconds after the deletion (polled every 2 s). `agent-opencode` (12), `secrets` (16) and
     `model-proxy` (14) passed, and `agent-assertions` built (its case now: the proxy's unit may open a unix socket).
+- 2026-11-18, **the security reader's round on phase 4's second part** (ADR-059 amended; KNOWN-GAPS 6zzx, 6zzz; on
+  `work/harness-p4b`, rebased onto `main` at 319edd3; no full check). M1: the model's service is no way round the
+  fence: while the agents' web is closed the proxy reads every `POST /v1/messages…` it passes and refuses one that
+  names MCP servers, turns the MCP connector on or carries a tool of a type that is not a client tool's, with the
+  key or a credential of its own, and one that would get the key and cannot be read (`proxy/src/outside.rs`;
+  `outcome: refused`, `server_tools`, `mcp_servers` in the record). L1: a "none" kept 5 s, one ask per agent and
+  provider at a time, three of the broker at once, the rest waiting. L2: keys kept by agent and provider. L3: the
+  ledger's first hand-out is of each value (its file's inode and time). L4: `anthropic-organization-id` dropped on
+  answers to requests that got the key.
+  - *What was run (the check host).* Unit tests: torq-model-proxy 59 (+1 ignored), broker BROKER, wire 34,
+    torqcli 521. Mutation, put back after: a server tool whose type begins `web_` taken for a client tool failed
+    both of `outside`'s tests and `the_model_is_not_a_way_round_the_fence`; the check skipped for requests that get
+    the key failed the latter. On the way: a body's size hint that set its lower bound before its upper panicked
+    in http-body, and hung one test (its task gone): the upper is set first now. TorqOS Settings type-checked. VM tests,
+    one at a time, `--max-jobs 1`: `model-key` passed (8 subtests) on its third run (the first stopped at the test's own
+    configuration, a line lost in an edit; the second where alice's key was first used within the 5 seconds a "none" is
+    kept, the test now waits them out): with the web closed an agent's request with the placeholder naming an MCP server
+    was answered 403 in words naming `torq agent network web`, never reached the stand-in, and was recorded `refused`
+    with the address; after switching to the web open, the same request passed with alice's key and was recorded with
+    the address; the keys stopped 29.7 s after the deletion. `model-proxy` (14) and `agent-opencode` (12) passed first
+    time: opencode's own requests carry no server tool. Not run: `nix flake check`; a real Claude Code (whether its web
+    search and fetching are server tools, and their refusal's words in its window), a real Anthropic.

@@ -2052,6 +2052,13 @@ Its §5 lists claims without a test.
      say), for any of the service's addresses, a file upload included. Each such request is a line of the
      record (what, when, how many bytes; for a request for messages, what was asked), but the record does
      not say whose key it was.
+   - **The model's service reaching the network for an agent is refused where the proxy can read the request**
+     (ADR-059, amended 2026-11-18): while the web is closed, a request for messages that names MCP servers, turns on
+     the MCP connector or carries the service's own tools is refused, whatever its credential. A request with its own
+     credential whose body the proxy cannot read (compressed, longer than 16 MiB, or the record's budget spent) is
+     passed unread, as before, so such a request can still have the service reach any host; one that would get the
+     person's key is refused. Anything else the service does for any key at its other addresses (files, batches'
+     results, its admin API with an admin key of the agent's own) is outside this check.
    - **What goes to an allowed site is not seen.** The record has the site's name and the time. An agent
      can send anything it can read to a listed site, and to any site where the web is on.
    - **A name is judged, then the address it turns out to be.** A listed name that an attacker's DNS points
@@ -2216,7 +2223,7 @@ Its §5 lists claims without a test.
      ask the model as much as it likes on the person's account. Spend is watched at the provider (its limits) and in
      the record's tokens, not bounded by TorqOS.
    - **A key held is used for up to 30 seconds after it is deleted, replaced or disallowed** (the proxy's memory,
-     `MODEL_KEY_SECONDS`). A key just set is used at the next request.
+     `MODEL_KEY_SECONDS`). A key just set is used within 5 seconds (a "none" is kept that long).
    - **The broker takes the agent's name from the model proxy** for a model key (the proxy has it from the kernel);
      for an HTTPS use it reads the kernel itself. A compromised proxy could ask for any agent's model key; it
      already holds every key it adds, and sees every request the agents make of their model.
@@ -2225,6 +2232,13 @@ Its §5 lists claims without a test.
    - **Only Anthropic, only for an engine TorqOS gives the placeholder (opencode).** A Claude Code with no sign-in of
      its own is not given the placeholder, so is not given the key (it is signed in with `/login`). Another provider
      is a new `Provider` (its host and header) and a word in the tree.
+   - **The service's rate-limit headers pass back** on answers to requests that got the key (the engine paces itself
+     by them): what is left of the person's limits is the agent's to read. `anthropic-organization-id` is dropped.
+   - **The service's own tools and MCP servers are refused while the web is closed, typed client tools with them**
+     (Anthropic's text editor and bash tools carry types of their own): an engine that relies on those does not work
+     with the web closed. With it open, they pass, and are recorded; 6zzx says what is not read.
+   - **A key looked up is shared out fairly but not bounded per agent**: one ask at a time for each agent, three of
+     the broker at once, a "none" kept 5 seconds; an agent asking for a key it does not have is answered from that.
    - **No log of each hand-out but the record and the ledger**: each request names its key in the person's record,
      and the ledger has each secret's first hand-out to each agent; a "none" is in the record (`no-key`) only.
    - **Not seen with a real key or a real Anthropic**: the VM tests use a stand-in service (`tests/model-key.nix`,

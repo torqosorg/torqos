@@ -121,6 +121,11 @@ an agent account:
   the request carries TorqOS's placeholder (opencode's). A sign-in or key of the engine's own passes untouched. The
   record names which secret was added, never its value. A key deleted stops being added within 30 seconds
   (KNOWN-GAPS 6zzz).
+- **The model's service is no way round the fence** (ADR-059, amended 2026-11-18): while the agents' web is closed, a
+  request for messages that would have Anthropic's service reach the network for the agent (MCP servers, its MCP
+  connector, any tool of the service's own) is refused and recorded, whether it would get the person's key or carries a
+  sign-in of its own; one that would get the key and cannot be read is refused too. With the web open they pass, and
+  are recorded (KNOWN-GAPS 6zzx says what is not read).
 
 What this does not do, said plainly (KNOWN-GAPS 6zzx):
 

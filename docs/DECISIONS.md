@@ -4016,7 +4016,7 @@ content at the next), and a proposal must be judged on what it does, not on what
 
 ## ADR-058 — opencode as the second engine: a pinned baseline build, settings in its environment, its own server fenced, ACP
 - **Status:** built on `work/harness-p4`, 2026-11-17 (the first part of phase 4 of `docs/HARNESS-AS-A-SYSTEM.md`,
-  which says what was run). Not merged, no full check. Not built here: a local model, a plain `opencode` command. The
+  which says what was run); on `main` since its full check passed at 9625ac4, 2026-11-18. Not built here: a local model, a plain `opencode` command. The
   API key as a TorqOS secret added by the proxy is ADR-059 (since 2026-11-18); decision 6's words are its now.
 - **Context:** ADR-055 makes the person's coding tool the machine's agent, Claude Code first, then opencode. opencode
   1.15.10 (MIT) speaks the Agent Client Protocol (`opencode acp`: JSON-RPC 2.0 on its standard streams), takes its
@@ -4152,7 +4152,7 @@ content at the next), and a proposal must be judged on what it does, not on what
      party fewer that could name any agent, and 190 lines and a socket folder less.)
   5. **How long it is held.** The proxy keeps a key it was handed for `MODEL_KEY_SECONDS` (30) per agent, in
      memory, then asks again: a key deleted, replaced, or no longer allowed stops being added within 30 seconds
-     (tested: deletion). "None" is not kept: a key set is used at the next request. Neither the broker nor the proxy
+     (tested: deletion). A "none" is kept 5 seconds (amended 2026-11-18, 2), so a key set is used within that. Neither the broker nor the proxy
      writes the value to disk, an argument, the environment, a log, the journal or the record; the proxy overwrites
      what it held when it lets it go, as far as safe code reaches (copies made by serde, hyper's header and the
      socket's buffers are not reached), and its unit writes no core.
@@ -4162,8 +4162,11 @@ content at the next), and a proposal must be judged on what it does, not on what
      no-key`, the words in `error`). opencode does not show it (ADR-058 6); the bridge's words point at the same.
   7. **The record, and the log.** Each request's line names the secret whose key was added (`key`:
      `user/<person>/<name>` or `system/<name>`), never the value. The proxy's record is the per-request log, and the
-     ledger has the first hand-out of each secret for each agent (`secret_model_key`, "asked by the model proxy"),
-     not every one. Nothing else logs a hand-out: the two stand in for a log of its own.
+     ledger has the first hand-out of each value of each secret for each agent (`secret_model_key`, "asked by the
+     model proxy"): the broker remembers which it has ledgered by the secret, the agent and the value's file (its inode
+     and when it was written; each value is written to a file of its own), never by the value or anything made from
+     it, so a key replaced is ledgered again at its first hand-out. Nothing else logs a hand-out: the two stand in
+     for a log of its own.
   8. **Not asked.** No person is asked before a key is added: the value never reaches the agent, each request it
      goes in is on the person's record, and asking at each of a conversation's many requests would make the engine
      unusable. What the agent can do with it is ask the model, on the person's account, as much as it likes: the
@@ -4173,3 +4176,30 @@ content at the next), and a proposal must be judged on what it does, not on what
   used for up to 30 seconds after it is deleted. The broker trusts the model proxy's word for which agent a model key
   is for (decision 4), where for an HTTPS use it reads the kernel itself; the proxy is the one party that holds the
   key either way.
+- **Amended, 2026-11-18 (the security reader's round, `work/harness-p4b`):**
+  1. **The model's service is no way round the fence.** Anthropic's service runs tools of its own (web search,
+     fetching a page, running code, …) and connects to the MCP servers a request names (`mcp_servers`, with an
+     `anthropic-beta: mcp-client-…` header): with the placeholder public (it is in the Nix store), any program in an
+     agent's account could have the service reach any host for it on the person's key, and the record did not show
+     it. Now, while the agents' web is closed (`torq agent network web` off), the proxy reads the body of every
+     `POST /v1/messages…` it passes (`proxy/src/outside.rs`), and refuses (403 in the service's own shape of error,
+     `permission_error`, words that name what it asked and that the person decides the web; recorded as
+     `outcome: refused`) one that names an MCP server, carries an `anthropic-beta` value beginning `mcp-client`, or
+     has a tool whose `type` is not a client tool's: none, or `custom`. No list of tool names is matched, so a server
+     tool added later is refused too (Anthropic's typed client tools, the text editor and bash, are refused with
+     them). A batch is read as each of its requests; a body of an odd shape (a field named twice, a batch that is not a
+     list) that holds tools is refused as one that asks. This holds for requests that get the key and for those with
+     their own credential (a Claude Code signed in): Claude Code's own web search and fetching, server tools, are
+     refused while the web is closed, and the words say the person can open it. A request that would get the key and
+     whose body cannot be read (compressed, longer than 16 MiB, or the record's budget spent) is refused; one with its
+     own credential is passed as before (KNOWN-GAPS 6zzx). With the web open, the fence lets an agent reach any site
+     anyway: such requests pass, and their server tools and MCP servers' addresses (without the query, never a token)
+     are recorded (`server_tools`, `mcp_servers`).
+  2. **One agent cannot starve the others' key lookups.** The broker's socket takes four connections at a time from
+     one account, all the proxy's. Now a "none" (no key, or the broker not reached) is kept for 5 seconds
+     (`key::NONE_SECONDS`); one ask of the broker is under way for each agent and provider at a time, whoever asks
+     meanwhile waiting for its answer; and asks of the broker are at most three at once (`key::ASKS_AT_ONCE`), more
+     waiting their turn rather than failing. Keys are kept by agent and provider.
+  3. **A key replaced is ledgered again** (decision 7, as it now says).
+  4. **The organisation the key is of is not passed back**: on the answers to requests that got the key, the proxy
+     drops `anthropic-organization-id`. The rate-limit headers still pass (the engine paces itself by them).

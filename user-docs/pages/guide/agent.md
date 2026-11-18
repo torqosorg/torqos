@@ -197,8 +197,8 @@ says so.
 
 - **The whole web** is one setting, off by default: `set torq agent network web true`. Your agent can then
   read any website, and send anything it can read to any website; the record shows only which sites it
-  reached. Claude Code's own web search works without it (the search runs at Anthropic); fetching a page
-  you name does not.
+  reached. Off, a request that would have Anthropic's service reach the internet for your agent is refused:
+  Claude Code's own web search and page fetching, the service's other tools, and MCP servers a request names.
 
 **The record** is kept for you in `/var/lib/torq-model-proxy/<you>/`, a file for each day, one line for
 each request. You can read it; no one else can but an administrator acting as root, and no agent can read
