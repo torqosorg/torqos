@@ -14,6 +14,8 @@
 #   opencode asks for is refused by the proxy and recorded;
 # - with no API key, the model refusing it (401), the person reads that in plain words;
 # - Forget deletes opencode's own record of the conversation (`opencode session delete`);
+# - its conversations untouched for `torq agent history days` are deleted by the agent's service at its start, through
+#   its own commands, never the one the service is in (ADR-060);
 # - `torq agent run -- opencode` runs it as the agent, with TorqOS's settings.
 { pkgs, self }:
 
@@ -173,7 +175,7 @@ pkgs.testers.runNixOSTest {
     with subtest("opencode is a tool and an engine of the tree, installed in the agent's own profile"):
         values = json.loads(machine.succeed("jq -c '[.settings[] | select(.loc == [\"torq\", \"agent\", \"engine\"]) | .type.elem.values]' /etc/torq/nixos-schema.json"))
         assert values == [["claude-code", "opencode"]], values
-        assert json.loads(machine.succeed("cat /etc/torq/agent-tools.json")) == {"tools": ["opencode"], "engine": "opencode", "plainCommand": False}
+        assert json.loads(machine.succeed("cat /etc/torq/agent-tools.json")) == {"tools": ["opencode"], "engine": "opencode", "plainCommand": False, "historyDays": 30}
         assert machine.succeed("/etc/profiles/per-user/torq-agent-alice/bin/opencode --version").strip() == "1.15.10"
         machine.fail("test -e /etc/opencode")
         machine.fail("su - carol -c 'command -v opencode'")
@@ -307,6 +309,28 @@ pkgs.testers.runNixOSTest {
         out = as_user("alice", "torq ask --forget")
         assert "rror" not in out, out
         assert session not in machine.succeed(f"sqlite3 -readonly {db} 'select id from session'"), "forgotten, and opencode still has it"
+
+    with subtest("opencode's conversations untouched for `torq agent history days` are deleted at the service's start, never the one it is in"):
+        # Two conversations in opencode's record: one whose name the service no longer keeps, and the one it is in.
+        as_user("alice", "torq ask 'say hello'")
+        old = json.loads(machine.succeed("cat /var/lib/torq-agent-memory/alice/conversation.json"))["session"]
+        machine.succeed(f"systemctl stop {unit}")
+        machine.wait_until_fails(engine)
+        machine.succeed("rm /var/lib/torq-agent-memory/alice/conversation.json")
+        as_user("alice", "torq ask 'say hello'")
+        kept = json.loads(machine.succeed("cat /var/lib/torq-agent-memory/alice/conversation.json"))["session"]
+        assert kept != old and kept.startswith("ses_"), (old, kept)
+        machine.succeed(f"systemctl stop {unit}")
+        machine.wait_until_fails(engine)
+        # Both untouched for 40 days, as opencode's record says (the test's own change to it; TorqOS never writes there).
+        machine.succeed(f"sqlite3 {db} \"update session set time_updated = time_updated - 40 * 86400000 where id in ('{old}', '{kept}')\"")
+        machine.succeed(f"systemctl start {unit}")
+        machine.wait_until_succeeds(f"journalctl -u {unit} -o cat | grep -q 'deleted 1 of opencode.s conversations untouched for 30 days'", timeout=120)
+        ids = machine.succeed(f"sqlite3 -readonly {db} 'select id from session'")
+        assert old not in ids, "an old conversation is still in opencode's record"
+        assert kept in ids, "the conversation the agent is in was deleted"
+        # And it goes on in that one.
+        assert "hello from the stand-in model" in as_user("alice", "torq ask 'say hello'")
 
     with subtest("torq agent run -- opencode: as the agent, with TorqOS's settings"):
         out = as_user("alice", "torq agent run -- sh -c 'id -un; opencode --version; echo \"$OPENCODE_CONFIG_CONTENT\" | jq -r .provider.anthropic.options.baseURL'")

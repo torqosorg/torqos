@@ -8,8 +8,11 @@
  * ABI: a program of another (32-bit x86, whose socketcall hides the family from a filter) is ended, as the
  * service's SystemCallArchitectures=native ends it.
  *
+ * And it keeps a program run as an agent from making a btrfs subvolume of its own (below: the limit on its home).
+ *
  * Writes the filter (BPF) to its standard output. */
 #include <errno.h>
+#include <linux/btrfs.h>
 #include <seccomp.h>
 #include <stdio.h>
 #include <sys/socket.h>
@@ -46,6 +49,14 @@ int main(void) {
     rc |= seccomp_rule_add(ctx, SCMP_ACT_ERRNO(EPERM), SCMP_SYS(io_uring_setup), 0);
     rc |= seccomp_rule_add(ctx, SCMP_ACT_ERRNO(EPERM), SCMP_SYS(io_uring_enter), 0);
     rc |= seccomp_rule_add(ctx, SCMP_ACT_ERRNO(EPERM), SCMP_SYS(io_uring_register), 0);
+    /* And no btrfs subvolume or snapshot of its own (ADR-060): the agent's home is a subvolume whose quota group
+     * has the limit (`torq agent home limit`, modules/agent-home.sh), and a subvolume made inside it would have a
+     * group of its own, with no limit: what is written there would not count. Linux lets any account make one where
+     * it may write (BTRFS_IOC_SUBVOL_CREATE needs no privilege); refused here as a privilege is (EPERM). The request
+     * compared in its low 32 bits, as the kernel takes it. Deleting one, and reading what one is, stay as they are. */
+    static const unsigned long subvolume_requests[] = { BTRFS_IOC_SUBVOL_CREATE, BTRFS_IOC_SUBVOL_CREATE_V2, BTRFS_IOC_SNAP_CREATE, BTRFS_IOC_SNAP_CREATE_V2 };
+    for (unsigned i = 0; i < sizeof subvolume_requests / sizeof subvolume_requests[0]; i++)
+        rc |= seccomp_rule_add(ctx, SCMP_ACT_ERRNO(EPERM), SCMP_SYS(ioctl), 1, SCMP_A1(SCMP_CMP_MASKED_EQ, 0xffffffffUL, subvolume_requests[i] & 0xffffffffUL));
     if (rc != 0 || seccomp_export_bpf(ctx, STDOUT_FILENO) != 0) {
         fprintf(stderr, "agent-socket-families: the filter could not be made\n");
         return 1;

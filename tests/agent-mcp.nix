@@ -144,7 +144,7 @@ pkgs.testers.runNixOSTest {
         machine.fail("su - bob -c 'command -v claude'")
         assert as_alice("torq agent run -- sh -c 'command -v claude'").strip() == "/etc/profiles/per-user/torq-agent-alice/bin/claude"
         machine.succeed("test -x /run/current-system/sw/bin/torq-mcp")
-        assert json.loads(machine.succeed("cat /etc/torq/agent-tools.json")) == {"tools": ["claude-code"], "engine": None, "plainCommand": False}
+        assert json.loads(machine.succeed("cat /etc/torq/agent-tools.json")) == {"tools": ["claude-code"], "engine": None, "plainCommand": False, "historyDays": 30}
         # No engine is chosen here: Claude Code is a tool at a terminal, and the agent has no service.
         machine.fail("systemctl cat torq-agent@alice.service")
 

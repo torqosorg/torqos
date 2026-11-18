@@ -24,6 +24,7 @@
 # - sharing a folder works while the service and its engine run, both frozen through the walk and thawed after
 #   (a walk that fails, or is killed, included); `torq agent run` works beside a running service; a
 #   `torq agent run` session already running still makes a share refuse.
+# - on a disk that is not btrfs (this VM's), an agent's home has no limit, and `show system agent` says so (ADR-060).
 #
 # torqcli's own commit as the agent runs for real, on a real configuration, in tests/agent-check.nix (ADR-056).
 # This VM's config repo is a stub: a stand-in `torqcli` makes the proposal the commit would, over the broker's socket as the agent, naming
@@ -133,7 +134,7 @@ pkgs.testers.runNixOSTest {
         found = [e for e in schema["settings"] if e.get("loc") == ["torq", "agent", "engine"]]
         assert len(found) == 1 and found[0]["type"]["name"] == "nullOr" and found[0]["type"]["elem"]["values"] == ["claude-code", "opencode"], found
         assert not [e for e in schema["settings"] if e.get("loc") == ["torq", "agent", "service", "enable"]], "the old switch is gone"
-        assert json.loads(machine.succeed("cat /etc/torq/agent-tools.json")) == {"tools": ["claude-code"], "engine": "claude-code", "plainCommand": True}
+        assert json.loads(machine.succeed("cat /etc/torq/agent-tools.json")) == {"tools": ["claude-code"], "engine": "claude-code", "plainCommand": True, "historyDays": 30}
         # Removed with the old loop (ADR-055, phase 2): its settings, its program, its second account.
         gone = [e["loc"] for e in schema["settings"] if e.get("loc", [])[:3] in (["torq", "agent", "doctor"], ["torq", "agent", "model"])]
         assert gone == [], gone
@@ -142,6 +143,13 @@ pkgs.testers.runNixOSTest {
         machine.fail("test -e /run/current-system/sw/bin/torq-doctor")
         machine.fail("systemctl cat llama-cpp.service")
         machine.fail("getent passwd torq-resident-alice")
+
+    with subtest("on a disk that is not btrfs, an agent's home has no limit, and that is said (ADR-060)"):
+        machine.wait_for_unit("torq-agent-homes.service")
+        w = json.loads(machine.succeed("cat /run/torq-agent-home/alice.json"))
+        assert w["state"] == "unlimited" and "TorqOS can limit an agent's home only on btrfs" in w["why"], w
+        out = as_user("alice", "torqcli -c 'show system agent'")
+        assert "  Space:      No limit: the disk it is on is ext2/ext3, and TorqOS can limit an agent's home only on btrfs" in out, out
 
     with subtest("each person's socket, theirs alone; the service started by it, not before"):
         machine.wait_for_unit("torq-agent@alice.socket")

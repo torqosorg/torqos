@@ -106,8 +106,8 @@ let
       if !(has plain) && has engine
         && !(plain.users.users ? torq-resident-dev) && !(engine.users.users ? torq-resident-dev)
         && (let settings = builtins.fromJSON (builtins.unsafeDiscardStringContext engine.environment.etc."torq/broker.json".text); in !(settings ? residents) && !(settings ? model) && settings.agent.agents == { torq-agent-dev = "dev"; })
-        && (builtins.fromJSON engine.environment.etc."torq/agent-tools.json".text) == { tools = [ "claude-code" ]; engine = "claude-code"; plainCommand = true; }
-        && (builtins.fromJSON plain.environment.etc."torq/agent-tools.json".text) == { tools = [ ]; engine = null; plainCommand = false; }
+        && (builtins.fromJSON engine.environment.etc."torq/agent-tools.json".text) == { tools = [ "claude-code" ]; engine = "claude-code"; plainCommand = true; historyDays = 30; }
+        && (builtins.fromJSON plain.environment.etc."torq/agent-tools.json".text) == { tools = [ ]; engine = null; plainCommand = false; historyDays = 30; }
       then "the service is where an engine is"
       else throw "agent-assertions: the agent's service is not exactly where an engine is chosen")
     # opencode as the engine (ADR-058): nothing to allow; its unit names its control group in the fence before it
@@ -281,6 +281,33 @@ let
         then "the proxy's own settings are fenced, the owner's are the tree's"
         else throw "agent-assertions: the settings fence does not hold torq.modelProxy, or holds the owner's own settings")
     ])
+    # What an agent keeps, bounded (ADR-060): how long Claude Code keeps a conversation, in the settings the account
+    # cannot override, 30 days unless set, 1 to 365; the home's limit, 10G unless set, at least 100M, given to the unit
+    # that sets it at each start, which the agent's service comes after. Both the tree's, never an agent's.
+    (let
+      plain = configOf { };
+      set = configOf (withEngine { torq.agent.history.days = 7; torq.agent.home.limit = "20G"; });
+      managed = c: builtins.fromJSON c.environment.etc."torq/claude-code/managed-settings.json".text;
+      unit = set.systemd.services."torq-agent@dev";
+      fence = import ../modules/settings-fence.nix { inherit lib; };
+      bad = v: !(builtins.tryEval (builtins.deepSeq v v)).success;
+    in
+      if (managed plain).cleanupPeriodDays == 30 && (managed set).cleanupPeriodDays == 7
+        && (builtins.fromJSON set.environment.etc."torq/agent-tools.json".text).historyDays == 7
+        && lib.hasSuffix "/bin/torq-agent-homes 10737418240 torq-agent-dev:dev" plain.systemd.services.torq-agent-homes.serviceConfig.ExecStart
+        && lib.hasSuffix "/bin/torq-agent-homes 21474836480 torq-agent-dev:dev" set.systemd.services.torq-agent-homes.serviceConfig.ExecStart
+        && builtins.elem "systemd-user-sessions.service" plain.systemd.services.torq-agent-homes.before
+        && builtins.elem "torq-agent-homes.service" unit.after && builtins.elem "torq-agent-homes.service" unit.wants
+        && !((configOf { torq.agent.people = [ ]; }).systemd.services ? torq-agent-homes)
+        && bad (configOf { torq.agent.history.days = 0; }).torq.agent.history.days
+        && bad (configOf { torq.agent.history.days = 366; }).torq.agent.history.days
+        && bad (configOf { torq.agent.home.limit = "10GB"; }).torq.agent.home.limit
+        && !(fence.fenced [ "torq" "agent" "home" "limit" ]) && !(fence.fenced [ "torq" "agent" "history" "days" ])
+      then "what an agent keeps, bounded"
+      else throw "agent-assertions: how long an agent keeps a conversation, or its home's limit, is not as ADR-060 says")
+    (refuses "a home's limit too small" { torq.agent.home.limit = "99M"; } "torq.agent.home.limit: 99M is less than an agent's home needs")
+    (let ms = ours (failing { torq.agent.home.limit = "100M"; }); in if ms == [ ] then "100M is enough" else throw "agent-assertions: 100M is refused: ${builtins.toJSON ms}")
+    (refuses "its home's limit as something an agent may propose" { torq.agent.mayPropose.settings = [ "torq.agent.home" ]; } "torq.* is never the agent's")
     (refuses "SETENV in sudoers text" ({ config, ... }: {
       security.sudo.extraConfig = "%wheel ALL=(root) NOPASSWD: SETENV: ${config.torq.agent.launcher}/bin/torq-agent-run";
     }) "a rule for torq-agent-run with SETENV")

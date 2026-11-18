@@ -419,15 +419,70 @@ impl Engine {
     pub fn plain_command(tools: &str) -> bool {
         serde_json::from_str::<Value>(tools).is_ok_and(|v| v["plainCommand"] == true)
     }
+
+    /// Delete the engine's conversations in the agent's `home` that no one has touched for `days` days, but
+    /// `keep` (the one the agent is in): how many were deleted, and what could not be, each a line. `now`:
+    /// milliseconds since 1970. `program` and `given` as for `command`.
+    ///
+    /// Claude Code: nothing here. It deletes its own, by the setting TorqOS gives it where the account cannot
+    /// override it (`cleanupPeriodDays`, modules/model-proxy.nix): 2.1.316 sweeps its transcripts a few seconds
+    /// after it starts, at most once a day.
+    ///
+    /// opencode (1.15.10) has no such setting (its source: it deletes its own logs, keeping the last ten, and the
+    /// long results of its tools after seven days, never a conversation). So they are listed with its own
+    /// `opencode session list --format json` and deleted one by one with `opencode session delete`, as Forget
+    /// deletes one, never by reading or writing its database. At most `MAX_PRUNED` at a time. What it lists is
+    /// what it keeps for the folder it runs in, the agent's home (where the service runs it); one begun through
+    /// `torq agent run -- opencode` inside a git repository is that repository's, and not listed here.
+    pub fn prune(self, program: &Path, home: &Path, days: u32, keep: Option<&str>, now: u64, given: &[(String, String)]) -> (usize, Vec<String>) {
+        match self {
+            Engine::ClaudeCode => (0, Vec::new()),
+            Engine::OpenCode => {
+                let listing = match opencode_run(program, home, &["session", "list", "--format", "json", "--max-count", "10000"], given, LISTING as u64) {
+                    Ok((status, out, _)) if status.success() => out,
+                    Ok((status, out, err)) => {
+                        let text = out + &err;
+                        let last = text.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("it said nothing");
+                        return (0, vec![format!("`opencode session list` ended with {status}: {}", torq_agent::clean::clean(last))]);
+                    }
+                    Err(e) => return (0, vec![format!("`opencode session list`: {e:#}")]),
+                };
+                let mut left = Vec::new();
+                let mut deleted = 0;
+                for session in old_sessions(&listing, now, days, keep) {
+                    match opencode_delete(program, home, &session, given) {
+                        Ok(()) => deleted += 1,
+                        Err(e) => left.push(format!("{session}: {e:#}")),
+                    }
+                }
+                (deleted, left)
+            }
+        }
+    }
 }
 
 /// `opencode session delete <session>`, as the agent, in its home, with the settings the engine runs with: done,
 /// or why not.
 fn opencode_delete(program: &Path, home: &Path, session: &str, given: &[(String, String)]) -> Result<()> {
+    let (status, out, err) = opencode_run(program, home, &["session", "delete", session], given, 64 * 1024)?;
+    let text = out + &err;
+    if status.success() || text.contains("Session not found") {
+        return Ok(());
+    }
+    let last = text.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("it said nothing");
+    bail!("`opencode session delete` ended with {status}: {}", torq_agent::clean::clean(last))
+}
+
+/// The most of what `opencode session list` writes that is read (each conversation is a line or so of JSON).
+const LISTING: usize = 4 << 20;
+
+/// `opencode <args>`, as the agent, in its home, with the settings the engine runs with, for at most 30 s: how it
+/// ended and what it wrote to its output and to its errors, at most `keep` bytes of each.
+fn opencode_run(program: &Path, home: &Path, args: &[&str], given: &[(String, String)], keep: u64) -> Result<(std::process::ExitStatus, String, String)> {
     use std::io::Read;
     let env = Engine::OpenCode.environment(given, None)?;
     let mut child = Command::new(program)
-        .args(["session", "delete", session])
+        .args(args)
         .env_clear()
         .env("HOME", home)
         .env("PATH", "/run/current-system/sw/bin")
@@ -440,21 +495,23 @@ fn opencode_delete(program: &Path, home: &Path, session: &str, given: &[(String,
         .stderr(std::process::Stdio::piped())
         .spawn()
         .with_context(|| format!("starting {}", program.display()))?;
-    // What it says, read while it runs (at most 64 KiB of each), each by a thread of its own: a program it left
-    // behind may hold its output open after it ends, and nothing here waits for that.
-    let (said, heard) = std::sync::mpsc::channel::<String>();
-    for out in [child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>), child.stderr.take().map(|e| Box::new(e) as Box<dyn Read + Send>)].into_iter().flatten() {
-        let said = said.clone();
-        std::thread::spawn(move || {
-            let mut text = String::new();
-            let mut kept = out.take(64 * 1024);
-            let _ = kept.read_to_string(&mut text);
-            // Read the rest and drop it, so that it is never blocked on a full pipe.
-            let _ = std::io::copy(&mut kept.into_inner(), &mut std::io::sink());
-            let _ = said.send(text);
-        });
-    }
-    drop(said);
+    // What it says, read while it runs, each by a thread of its own: a program it left behind may hold its output
+    // open after it ends, and nothing here waits for that.
+    let read = |out: Option<Box<dyn Read + Send>>| {
+        let (said, heard) = std::sync::mpsc::channel::<String>();
+        if let Some(out) = out {
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let mut kept = out.take(keep);
+                let _ = kept.read_to_string(&mut text);
+                // Read the rest and drop it, so that it is never blocked on a full pipe.
+                let _ = std::io::copy(&mut kept.into_inner(), &mut std::io::sink());
+                let _ = said.send(text);
+            });
+        }
+        heard
+    };
+    let (out, err) = (read(child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>)), read(child.stderr.take().map(|e| Box::new(e) as Box<dyn Read + Send>)));
     let deadline = std::time::Instant::now() + ERASE_WAIT;
     let status = loop {
         if let Some(s) = child.try_wait()? {
@@ -463,19 +520,34 @@ fn opencode_delete(program: &Path, home: &Path, session: &str, given: &[(String,
         if std::time::Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("`opencode session delete` did not end within {} s", ERASE_WAIT.as_secs());
+            bail!("`opencode {}` did not end within {} s", args.first().copied().unwrap_or(""), ERASE_WAIT.as_secs());
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
-    let mut text = String::new();
-    while let Ok(part) = heard.recv_timeout(std::time::Duration::from_secs(2)) {
-        text.push_str(&part);
-    }
-    if status.success() || text.contains("Session not found") {
-        return Ok(());
-    }
-    let last = text.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("it said nothing");
-    bail!("`opencode session delete` ended with {status}: {}", torq_agent::clean::clean(last))
+    let wait = std::time::Duration::from_secs(2);
+    Ok((status, out.recv_timeout(wait).unwrap_or_default(), err.recv_timeout(wait).unwrap_or_default()))
+}
+
+/// The most conversations deleted at one start: the rest at the next.
+const MAX_PRUNED: usize = 100;
+
+/// A day, in milliseconds (opencode's times are milliseconds since 1970).
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// The conversations of opencode's `listing` (`opencode session list --format json`: an array of `{id, updated,
+/// …}`, `updated` in milliseconds since 1970; nothing at all where it has none) not touched for `days` days before
+/// `now` (milliseconds since 1970): each by its id, never `keep` (the conversation the agent is in), never one
+/// whose id or time is not as opencode writes them, at most `MAX_PRUNED`. A listing that is not one: none.
+fn old_sessions(listing: &str, now: u64, days: u32, keep: Option<&str>) -> Vec<String> {
+    let Some(start) = listing.find('[') else { return Vec::new() };
+    let Ok(Value::Array(all)) = serde_json::from_str::<Value>(listing[start..].trim_end()) else { return Vec::new() };
+    let before = now.saturating_sub(u64::from(days) * DAY_MS);
+    all.iter()
+        .filter_map(|s| Some((s["id"].as_str()?, s["updated"].as_u64()?)))
+        .filter(|(id, updated)| opencode_session_ok(id) && *updated < before && Some(*id) != keep)
+        .map(|(id, _)| id.to_string())
+        .take(MAX_PRUNED)
+        .collect()
 }
 
 /// The folder `name` inside `at`, opened as a folder and never through a link. Not there: none, and nothing
@@ -1357,5 +1429,62 @@ mod tests {
             assert_eq!(Engine::OpenCode.erase(&program, home, bad, &given), Vec::<String>::new());
         }
         assert_eq!(std::fs::read_to_string(home.join("deleted")).unwrap().lines().count(), 3, "nothing run for a name not of its shape");
+    }
+
+    /// The conversations to delete: those of opencode's listing untouched for the days given, never the one the
+    /// agent is in, never one whose id or time is not as opencode writes them; what it writes before the list
+    /// (its migration's lines) passed over; nothing listed, or not a list, none.
+    #[test]
+    fn opencode_old_sessions_by_its_listing() {
+        let now = 100 * DAY_MS;
+        let listing = format!(
+            "Performing one time database migration, may take a few minutes...\n{}\n",
+            json!([
+                { "id": "ses_new1", "updated": now - DAY_MS, "title": "a" },
+                { "id": "ses_old1", "updated": now - 31 * DAY_MS },
+                { "id": "ses_old2", "updated": now - 300 * DAY_MS / 3 },
+                { "id": "ses_kept", "updated": now - 90 * DAY_MS },
+                { "id": "../x", "updated": 0 },
+                { "id": "ses_notime" },
+                { "id": "ses_oddtime", "updated": "long ago" },
+                { "id": "ses_edge", "updated": now - 30 * DAY_MS },
+            ])
+        );
+        assert_eq!(old_sessions(&listing, now, 30, Some("ses_kept")), ["ses_old1", "ses_old2"]);
+        assert_eq!(old_sessions(&listing, now, 30, None), ["ses_old1", "ses_old2", "ses_kept"]);
+        assert_eq!(old_sessions(&listing, now, 365, None), Vec::<String>::new());
+        assert_eq!(old_sessions(&listing, now, 1, None), ["ses_old1", "ses_old2", "ses_kept", "ses_edge"]);
+        for none in ["", "\n", "not a list", "[1, 2", "{\"id\": \"ses_old1\"}"] {
+            assert_eq!(old_sessions(none, now, 30, None), Vec::<String>::new(), "{none:?}");
+        }
+        let many: Vec<Value> = (0..250).map(|i| json!({ "id": format!("ses_{i}"), "updated": 0 })).collect();
+        assert_eq!(old_sessions(&Value::Array(many).to_string(), now, 30, None).len(), MAX_PRUNED, "at most so many at a time");
+    }
+
+    /// opencode's old conversations deleted at the service's start: listed with its own command, each deleted with
+    /// its own, as the agent, in its home, with its settings (here a stand-in); a failure to delete one is said and
+    /// the rest go on; a listing that fails is said. Claude Code's are its own to delete: nothing is run for it.
+    #[test]
+    fn opencode_prune_through_its_own_commands() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let program = d.path().join("opencode");
+        let old = 1000u64;
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\necho \"$*\" >> \"$HOME/ran\"\ncase \"$2\" in list) [ -e \"$HOME/fail-list\" ] && {{ echo 'Error: no database' >&2; exit 1; }}; echo '[{{\"id\":\"ses_a1\",\"updated\":{old}}},{{\"id\":\"ses_b1\",\"updated\":{old}}},{{\"id\":\"ses_k1\",\"updated\":{old}}},{{\"id\":\"ses_n1\",\"updated\":{}}}]';; delete) [ \"$3\" = ses_b1 ] && {{ echo 'database is locked' >&2; exit 1; }}; echo \"Session $3 deleted\";; esac\n", 40 * DAY_MS),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let given: Vec<(String, String)> = vec![(OPENCODE_CONFIG.into(), "{}".into())];
+        let home = d.path();
+        let (deleted, left) = Engine::OpenCode.prune(&program, home, 30, Some("ses_k1"), 41 * DAY_MS, &given);
+        assert_eq!(deleted, 1);
+        assert_eq!(left, ["ses_b1: `opencode session delete` ended with exit status: 1: database is locked"]);
+        assert_eq!(std::fs::read_to_string(home.join("ran")).unwrap(), "session list --format json --max-count 10000\nsession delete ses_a1\nsession delete ses_b1\n");
+        std::fs::write(home.join("fail-list"), "").unwrap();
+        assert_eq!(Engine::OpenCode.prune(&program, home, 30, None, 41 * DAY_MS, &given), (0, vec!["`opencode session list` ended with exit status: 1: Error: no database".to_string()]));
+        assert_eq!(Engine::ClaudeCode.prune(&program, home, 30, None, 41 * DAY_MS, &given), (0, Vec::new()));
+        assert_eq!(std::fs::read_to_string(home.join("ran")).unwrap().lines().count(), 4, "nothing run for Claude Code");
     }
 }

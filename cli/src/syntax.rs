@@ -76,6 +76,8 @@ pub enum Op {
     ShowSecrets,
     /// `show system secrets allowed`: the grants of secret uses that hold.
     ShowSecretsAllowed,
+    /// `show system agent`: your agent, what answers, its home and its limit, how long it keeps a conversation (ADR-060).
+    ShowAgent,
     /// `show system agent activity [day <day> | conversation <id>]`: what your agent did, asked and read (ADR-057).
     ShowAgentActivity(crate::agent::activity::View),
     /// `show system secrets waiting`: your agent's uses that wait for your answer.
@@ -285,6 +287,7 @@ pub fn render(op: &Op) -> String {
         Op::ShowSecrets => "show system secrets".into(),
         Op::ShowSecretsAllowed => "show system secrets allowed".into(),
         Op::ShowSecretsWaiting => "show system secrets waiting".into(),
+        Op::ShowAgent => "show system agent".into(),
         Op::ShowAgentActivity(crate::agent::activity::View::Days) => "show system agent activity".into(),
         Op::ShowAgentActivity(crate::agent::activity::View::Day(d)) => format!("show system agent activity day {d}"),
         Op::ShowAgentActivity(crate::agent::activity::View::Conversation(c)) => format!("show system agent activity conversation {c}"),
@@ -422,6 +425,7 @@ mod tests {
             (Mode::Operational, Op::ShowSecrets),
             (Mode::Operational, Op::ShowSecretsAllowed),
             (Mode::Operational, Op::ShowSecretsWaiting),
+            (Mode::Operational, Op::ShowAgent),
             (Mode::Operational, Op::ShowAgentActivity(crate::agent::activity::View::Days)),
             (Mode::Operational, Op::ShowAgentActivity(crate::agent::activity::View::Day("2026-11-17".into()))),
             (Mode::Operational, Op::ShowAgentActivity(crate::agent::activity::View::Conversation("0fa37e66".into()))),
@@ -594,7 +598,7 @@ mod tests {
         assert_eq!(read("sh sys ag act conv 0fa37e66").unwrap(), Op::ShowAgentActivity(View::Conversation("0fa37e66".into())), "abbreviated as every command is");
         assert_eq!(format!("{:#}", read("show system agent activity day today").unwrap_err()), "'today' is not a day (YYYY-MM-DD, as 2026-11-17: show system agent activity lists the days kept)");
         assert_eq!(format!("{:#}", read("show system agent activity conversation ../x").unwrap_err()), "'../x' is not a conversation's id (letters, digits and dashes: show system agent activity lists them)");
-        assert!(read("show system agent").is_err(), "the agent alone shows nothing");
+        assert_eq!(read("show system agent").unwrap(), Op::ShowAgent, "the agent alone: its home and its limit (ADR-060)");
     }
 
     /// Every operation, rendered as it is typed, parses back to itself.

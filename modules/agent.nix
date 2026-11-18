@@ -111,8 +111,10 @@ let
     # And never before the model proxy's port is held for it (its socket), whoever else would listen there.
     requires = [ "torq-agent@${person}.socket" proxy.fence ];
     bindsTo = [ "torq-model-proxy.socket" ];
-    wants = [ "torq-model-proxy.service" ];
-    after = [ "torq-agent@${person}.socket" "torq-broker.socket" proxy.fence "torq-model-proxy.socket" "torq-model-proxy.service" ];
+    # And after its home is given its limit (modules/agent-home.nix): wanted, not required, since a home that
+    # cannot be limited is said, not a reason for the agent not to answer.
+    wants = [ "torq-model-proxy.service" "torq-agent-homes.service" ];
+    after = [ "torq-agent@${person}.socket" "torq-broker.socket" proxy.fence "torq-model-proxy.socket" "torq-model-proxy.service" "torq-agent-homes.service" ];
     # Where the engine's model is and how a site is reached: TorqOS's model proxy (ADR-057). Said here for
     # every program the engine starts; for Claude Code itself the settings below say the same, and it cannot
     # override those.
@@ -621,7 +623,9 @@ in
     # and TorqOS's skill, linked into each (ADR-051 7): advice, which the tool may rewrite.
     # And the engine among them, if one is chosen (ADR-055 1): what the person's programs say answers them.
     # And whether `claude`, typed plainly, is a command here (what a person is told to type to sign in).
-    environment.etc."torq/agent-tools.json".text = builtins.toJSON { inherit (cfg) tools engine; plainCommand = claudeChosen && claudeAllowed && cfg.plainCommand; };
+    # And how many days a conversation untouched is kept (`torq agent history days`, modules/agent-home.nix):
+    # the agent's service deletes opencode's older ones, and the Agent page says it.
+    environment.etc."torq/agent-tools.json".text = builtins.toJSON { inherit (cfg) tools engine; plainCommand = claudeChosen && claudeAllowed && cfg.plainCommand; historyDays = cfg.history.days; };
     environment.etc."torq/skills/torqos/SKILL.md".source = ./agent-skill.md;
     # The kinds of socket a program run as an agent may open under `torq agent run` (unix, IPv4, IPv6, netlink: what
     # the agent's service allows), as the seccomp filter bubblewrap is given (modules/agent-socket-families.c).

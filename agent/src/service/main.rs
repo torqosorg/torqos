@@ -23,6 +23,7 @@
 use torq_agent::clean;
 mod engine;
 mod kept;
+mod space;
 
 use anyhow::{bail, Context, Result};
 use engine::{Engine, Heard, Hearing, Step};
@@ -50,6 +51,9 @@ struct Agent {
     now: Mutex<Now>,
     /// Whether `claude`, typed plainly, is a command here: what a person is told to type to sign in.
     plain: bool,
+    /// How many days a conversation no one has touched is kept (`torq agent history days`): opencode's older ones
+    /// are deleted at the start (`prune`), and a person whose agent's home is full is told it.
+    history_days: u32,
     /// The unit's `cgroup.procs`: every process of the engine is there (none outside a unit, e.g. in a test).
     procs: Option<PathBuf>,
     /// What the engine is given of this service's own environment (`to_the_engine`): TorqOS's model proxy's
@@ -324,6 +328,11 @@ impl Agent {
         if let Some(Err(why)) = instructions.map(torq_wire::agent::instructions_ok) {
             bail!("your instructions for your agent cannot be used: {why}. Nothing was asked. `torq agent instructions` shows them");
         }
+        // A home with no room for what the engine writes (its limit reached, or the disk full): said, in words,
+        // and the engine is not asked to fail in its own.
+        if let Some(words) = self.no_room(false) {
+            bail!("{words}");
+        }
         let deadline = Instant::now() + ENDING;
         let (input, hearing) = loop {
             let mut now = self.now();
@@ -471,7 +480,11 @@ impl Agent {
             Some(a) if a.stopped => a.out.send(&Event::Done { exit: STOPPED }),
             Some(a) => {
                 let mut text = format!("{} ended before it finished its answer. Ask again: the conversation is kept.", self.engine.name());
-                if again {
+                // For want of room in the agent's home, it says why and what to do; else, from the second time,
+                // where an administrator reads why.
+                if let Some(words) = self.no_room(true) {
+                    text = format!("{} ended before it finished its answer. {words}", self.engine.name());
+                } else if again {
                     text.push_str(&format!(" If it keeps happening, an administrator can read why: journalctl -u torq-agent@{}", self.person));
                 }
                 a.out.send(&Event::Error { text });
@@ -532,6 +545,10 @@ impl Agent {
                     }
                     self.keep(conversation);
                     say.extend(why.map(|w| Event::Error { text: shown(&w, 2000) }));
+                    // An answer that failed for want of room in the agent's home: said, with what to do.
+                    if !ok {
+                        say.extend(self.no_room(true).map(|text| Event::Error { text }));
+                    }
                 }
                 if lost || unsigned {
                     live.ending = true;
@@ -618,6 +635,29 @@ impl Agent {
         Ok(())
     }
 
+    /// Delete the engine's conversations no one has touched for `history_days` days (engine.rs: `prune`), never
+    /// the one kept: what was done, and what could not be, said in this unit's journal.
+    fn prune(&self) {
+        if !self.program.is_file() {
+            return;
+        }
+        let keep = self.now().conversation.session.clone();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let (deleted, left) = self.engine.prune(&self.program, &self.home, self.history_days, keep.as_deref(), now, &self.given);
+        if deleted > 0 {
+            eprintln!("torq-agent-service: deleted {deleted} of {}'s conversations untouched for {} days (torq agent history days)", self.engine.name(), self.history_days);
+        }
+        for l in &left {
+            eprintln!("torq-agent-service: deleting an old conversation of {}'s: {}", self.engine.name(), clean::clean(l));
+        }
+    }
+
+    /// What the person is told when the agent's home has no room for what the engine writes (space.rs): none
+    /// where it has. `asked`: whether the question is already with the engine.
+    fn no_room(&self, asked: bool) -> Option<String> {
+        space::words(space::room(&self.home), self.engine.name(), &torq_wire::home::of(&self.person), self.history_days, asked)
+    }
+
     /// Nothing of the engine outlives it: every other process in this service's own control group is
     /// killed, again and again until none is left (for at most 5 s) — a program it ran may be in a group of
     /// its own, and anything can make itself undumpable, and so out of sight in /proc. The
@@ -691,12 +731,14 @@ fn agent(args: &[String]) -> Result<Agent> {
     let state = std::env::var_os("STATE_DIRECTORY").context("no STATE_DIRECTORY: where the conversation's name is kept (the unit's StateDirectory)")?;
     let kept = kept::Kept::new(Path::new(&state));
     let now = Now { conversation: kept.conversation(), generation: kept.generation(), starts: 0, engine: None, asking: None, early: 0 };
+    let tools = std::fs::read_to_string("/etc/torq/agent-tools.json").unwrap_or_default();
     Ok(Agent {
         person: person.clone(),
         uid,
         engine,
         program: engine.program(&account),
-        plain: Engine::plain_command(&std::fs::read_to_string("/etc/torq/agent-tools.json").unwrap_or_default()),
+        plain: Engine::plain_command(&tools),
+        history_days: torq_wire::home::history_days(&tools),
         account,
         home,
         kept,
@@ -720,6 +762,10 @@ fn main() {
 
 fn run(args: &[String]) -> Result<()> {
     let agent = Arc::new(agent(args)?);
+    // The engine's conversations no one has touched for `torq agent history days`, deleted (opencode's: Claude
+    // Code deletes its own), beside the first question, not before it.
+    let pruning = agent.clone();
+    std::thread::spawn(move || pruning.prune());
     // The socket systemd listens on, as standard input (StandardInput=socket, Accept=no).
     let listener = UnixListener::from(std::io::stdin().as_fd().try_clone_to_owned().context("the socket (standard input)")?);
     serve(agent, listener)
@@ -818,7 +864,7 @@ done
         let _ = std::fs::create_dir(&state);
         let kept = kept::Kept::new(&state);
         let now = Now { conversation: kept.conversation(), generation: kept.generation(), starts: 0, engine: None, asking: None, early: 0 };
-        Arc::new(Agent { person: "alice".into(), uid, engine: Engine::ClaudeCode, program: dir.join("engine"), account: "torq-agent-alice".into(), home: dir.into(), kept, now: Mutex::new(now), plain: true, procs: Some(dir.join("procs")), given: vec![("ANTHROPIC_BASE_URL".into(), "http://127.0.0.1:7801".into()), ("HTTPS_PROXY".into(), "http://127.0.0.1:7801".into())] })
+        Arc::new(Agent { person: "alice".into(), uid, engine: Engine::ClaudeCode, program: dir.join("engine"), account: "torq-agent-alice".into(), home: dir.into(), kept, now: Mutex::new(now), plain: true, history_days: 30, procs: Some(dir.join("procs")), given: vec![("ANTHROPIC_BASE_URL".into(), "http://127.0.0.1:7801".into()), ("HTTPS_PROXY".into(), "http://127.0.0.1:7801".into())] })
     }
 
     fn serving(a: &Arc<Agent>, sock: &Path) {
