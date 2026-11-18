@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 #![forbid(dead_code)]
 
+pub mod key;
 pub mod policy;
 pub mod read;
 pub mod record;
@@ -48,7 +49,7 @@ use torq_wire::activity::{self, Line, Outcome, Why};
 
 /// The model's service: the one place a request to the model is passed to. Never chosen by a caller, and not a
 /// setting.
-pub const MODEL: &str = "api.anthropic.com";
+pub const MODEL: &str = torq_wire::secrets::Provider::Anthropic.host();
 /// The machine's own list of the authorities whose certificates it accepts (NixOS's).
 pub const AUTHORITIES: &str = "/etc/ssl/certs/ca-certificates.crt";
 /// How many requests and sites one agent has under way at once. More are refused, and said so.
@@ -218,6 +219,8 @@ pub struct Proxy {
     pub budget: read::Budget,
     /// What each conversation sent before (a change of what came before, of the engine's instructions).
     pub conversations: Mutex<read::Conversations>,
+    /// The model's key for each agent whose requests ask for TorqOS's (ADR-059), held a short while.
+    pub keys: key::Keys,
 }
 
 /// Words of the proxy's own, as an answer.
@@ -225,6 +228,17 @@ fn words(status: StatusCode, text: String) -> Response<Passed> {
     let mut r = Response::new(Full::new(Bytes::from(text)).map_err(|never| match never {}).boxed());
     *r.status_mut() = status;
     r.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+    r
+}
+
+/// What an engine is answered when it asked for TorqOS's key and its agent has none (ADR-059): as the model's
+/// service answers a request with no key (401, its own shape of error), so the engine reports it as that, in words
+/// that say what to do.
+fn no_key(why: &str) -> Response<Passed> {
+    let body = serde_json::json!({ "type": "error", "error": { "type": "authentication_error", "message": why } }).to_string();
+    let mut r = Response::new(Full::new(Bytes::from(body)).map_err(|never| match never {}).boxed());
+    *r.status_mut() = StatusCode::UNAUTHORIZED;
+    r.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     r
 }
 
@@ -419,6 +433,24 @@ impl Proxy {
         if messages && packed {
             line.unread.push("the request was not read: its body was compressed".to_string());
         }
+        // TorqOS's key, where the request asks for it by the placeholder (ADR-059): the agent's person's key in its
+        // place, to the model's service alone (this proxy sends nowhere else); or, with none, the proxy's own answer.
+        if key::asks_for_ours(&parts.headers) && key::for_the_model(&parts.method, &path) {
+            match self.keys.of(&line.agent, torq_wire::secrets::Provider::Anthropic).await {
+                Ok((secret, value)) => {
+                    parts.headers.insert(key::HEADER, value);
+                    line.key = Some(secret);
+                }
+                Err(why) => {
+                    line.outcome = Outcome::NoKey;
+                    line.error = Some(why.chars().take(activity::MAX_TEXT).collect());
+                    let person = line.person.clone();
+                    self.recorder.write(&person, Line::Request(line));
+                    drop(permit);
+                    return no_key(&why);
+                }
+            }
+        }
         let asked = Arc::new(Mutex::new(read::Asked::new(messages && !packed, &self.budget)));
         for h in HOP {
             parts.headers.remove(h);
@@ -611,6 +643,7 @@ fn start(settings: &Path) -> Result<(), String> {
         open: Mutex::default(),
         budget: read::Budget::new(RECORD_BUDGET),
         conversations: Mutex::default(),
+        keys: key::Keys::new(key::daemon(), Duration::from_secs(torq_wire::secrets::MODEL_KEY_SECONDS)),
     });
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     let listener = inherited(listenfd::ListenFd::from_env().take_tcp_listener(0), port)?;
