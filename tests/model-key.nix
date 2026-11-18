@@ -162,14 +162,15 @@ pkgs.testers.runNixOSTest {
         assert lines("alice")[-1]["key"] == "user/alice/anthropic", lines("alice")[-1]
         assert lines("alice")[-1]["status"] == 200
         # Nowhere else: the record, the proxy's folder, the journal, the ledger, any process's environment, any file.
-        machine.succeed("su -s /bin/sh torq-agent-alice -c 'sleep 600 &'")
+        machine.succeed("su -s /bin/sh torq-agent-alice -c 'sleep 600 >/dev/null 2>&1 &'")
         for v in [alice_key, placeholder]:
             assert v not in machine.succeed(f"cat {record}/*/*.jsonl"), v
         machine.fail(f"grep -rqaF {alice_key} {record}")
         machine.fail(f"journalctl -b --no-pager | grep -qF {alice_key}")
         machine.fail(f"torq-broker log --json | grep -qF {alice_key}")
         machine.fail(f"cat /proc/[0-9]*/environ 2>/dev/null | grep -qaF {alice_key}")
-        machine.fail(f"grep -rlaF -D skip {alice_key} /home /root /tmp /run /dev/shm /var /etc 2>/dev/null | grep -q .")
+        found = machine.succeed(f"grep -rlaF -D skip {alice_key} /home /root /tmp /run /dev/shm /var /etc 2>/dev/null || true")
+        assert found.strip() == "", found
         assert "secret_model_key" in machine.succeed("torq-broker log --json")
         assert "user/alice/anthropic handed to the model proxy, for torq-agent-alice's requests to api.anthropic.com" in machine.succeed("journalctl -u torq-secrets --no-pager")
 
