@@ -38,44 +38,81 @@ impl Drop for Held {
     }
 }
 
-struct Kept {
-    secret: String,
-    value: Held,
-    at: Instant,
+/// What was last answered for an agent and a provider: its key (which secret, the value), or none and why.
+enum Kept {
+    Key { secret: String, value: Held, at: Instant },
+    None { why: String, at: Instant },
 }
 
-/// The keys handed to this proxy, each for so long, by agent account.
+/// Which key: an agent's account, and the provider whose models it is for.
+type Which = (String, Provider);
+
+/// How long a "none" is kept (a key that is not set, or the broker not reached): so that an agent asking again and
+/// again does not ask the broker each time, and a key just set is used within it.
+pub const NONE_SECONDS: u64 = 5;
+/// The most asks of the broker under way at once, every agent's together: below the broker socket's connections for
+/// one account (`MaxConnectionsPerSource=4`, all the proxy's), so another of its asks always has room. More wait.
+pub const ASKS_AT_ONCE: usize = 3;
+
+/// The keys handed to this proxy, each for so long, by agent account and provider.
 pub struct Keys {
     ask: Ask,
     keep: Duration,
-    kept: Mutex<HashMap<String, Kept>>,
+    keep_none: Duration,
+    kept: Mutex<HashMap<Which, Kept>>,
+    /// One ask of the broker for each agent and provider at a time: whoever asks while one is under way waits for
+    /// its answer.
+    asking: Mutex<HashMap<Which, Arc<tokio::sync::Mutex<()>>>>,
+    at_once: Arc<tokio::sync::Semaphore>,
 }
 
 impl Keys {
-    pub fn new(ask: Ask, keep: Duration) -> Self {
-        Keys { ask, keep, kept: Mutex::default() }
+    /// `keep`: how long a key is kept; `keep_none`: how long a "none" is.
+    pub fn new(ask: Ask, keep: Duration, keep_none: Duration) -> Self {
+        Keys { ask, keep, keep_none, kept: Mutex::default(), asking: Mutex::default(), at_once: Arc::new(tokio::sync::Semaphore::new(ASKS_AT_ONCE)) }
+    }
+
+    /// What is kept for `which` that is still fresh; what is not, let go.
+    fn kept(&self, which: &Which) -> Option<Result<(String, HeaderValue), String>> {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let fresh = match kept.get(which)? {
+            Kept::Key { secret, value, at } if at.elapsed() < self.keep => Some(header(&value.0).map(|h| (secret.clone(), h))),
+            Kept::None { why, at } if at.elapsed() < self.keep_none => Some(Err(why.clone())),
+            _ => None,
+        };
+        if fresh.is_none() {
+            drop(kept.remove(which));
+        }
+        fresh
     }
 
     /// The key of `provider`'s models for `agent`: which secret it is, and the header's value. Or why there is none,
     /// in words for the person.
     pub async fn of(&self, agent: &str, provider: Provider) -> Result<(String, HeaderValue), String> {
-        {
-            let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-            match kept.get(agent) {
-                Some(k) if k.at.elapsed() < self.keep => return header(&k.value.0).map(|h| (k.secret.clone(), h)),
-                Some(_) => drop(kept.remove(agent)),
-                None => {}
-            }
+        let which = (agent.to_string(), provider);
+        if let Some(got) = self.kept(&which) {
+            return got;
         }
-        match (self.ask)(agent.to_string(), provider).await {
+        let turn = self.asking.lock().unwrap_or_else(|e| e.into_inner()).entry(which.clone()).or_default().clone();
+        let _turn = turn.lock().await;
+        // Answered meanwhile, by the ask under way when this one came.
+        if let Some(got) = self.kept(&which) {
+            return got;
+        }
+        let answer = {
+            let _room = self.at_once.acquire().await.map_err(|_| "TorqOS's model proxy is stopping.".to_string())?;
+            (self.ask)(agent.to_string(), provider).await
+        };
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        match answer {
             ModelKey::Key { secret, value } => {
                 let value = Held(value);
                 let h = header(&value.0)?;
-                self.kept.lock().unwrap_or_else(|e| e.into_inner()).insert(agent.to_string(), Kept { secret: secret.clone(), value, at: Instant::now() });
+                kept.insert(which, Kept::Key { secret: secret.clone(), value, at: Instant::now() });
                 Ok((secret, h))
             }
             ModelKey::None { why } => {
-                drop(self.kept.lock().unwrap_or_else(|e| e.into_inner()).remove(agent));
+                kept.insert(which, Kept::None { why: why.clone(), at: Instant::now() });
                 Err(why)
             }
         }
@@ -208,7 +245,7 @@ mod tests {
             let got = a.lock().unwrap().pop().unwrap();
             Box::pin(async move { got })
         });
-        let keys = Keys::new(ask, Duration::from_millis(200));
+        let keys = Keys::new(ask, Duration::from_millis(200), Duration::from_millis(200));
         for _ in 0..3 {
             let (secret, h) = keys.of("torq-agent-sam", Provider::Anthropic).await.unwrap();
             assert_eq!((secret.as_str(), h.as_bytes(), h.is_sensitive()), ("user/sam/anthropic", b"sk-test".as_slice(), true));
@@ -217,7 +254,44 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(250)).await;
         assert_eq!(keys.of("torq-agent-sam", Provider::Anthropic).await.unwrap_err(), "deleted");
         assert_eq!(asked.load(Ordering::SeqCst), 2, "asked again once its time was over");
-        assert!(keys.kept.lock().unwrap().is_empty(), "and nothing is kept of it");
+        assert!(matches!(keys.kept.lock().unwrap().get(&("torq-agent-sam".to_string(), Provider::Anthropic)), Some(Kept::None { .. })), "the none kept a while");
+        assert_eq!(keys.of("torq-agent-sam", Provider::Anthropic).await.unwrap_err(), "deleted");
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "a none is kept a while too: not asked again at once");
+    }
+
+    /// One agent's many asks at once are one ask of the broker, the others waiting for its answer; asks of the broker
+    /// are at most `ASKS_AT_ONCE` at once, every agent's together, the rest waiting rather than failing; and a key is
+    /// kept by agent and provider.
+    #[tokio::test]
+    async fn asks_wait_their_turn_and_one_agent_asks_once() {
+        let (asked, under_way, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (n, u, m) = (asked.clone(), under_way.clone(), most.clone());
+        let ask: Ask = Arc::new(move |agent: String, _| {
+            let (n, u, m) = (n.clone(), u.clone(), m.clone());
+            Box::pin(async move {
+                n.fetch_add(1, Ordering::SeqCst);
+                let now = u.fetch_add(1, Ordering::SeqCst) + 1;
+                m.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                u.fetch_sub(1, Ordering::SeqCst);
+                ModelKey::Key { secret: format!("user/{agent}/k"), value: "sk".into() }
+            })
+        });
+        let keys = Arc::new(Keys::new(ask, Duration::from_secs(30), Duration::from_secs(5)));
+        let mut all = Vec::new();
+        for i in 0..40 {
+            let keys = keys.clone();
+            // Twenty asks of one agent, and one each of twenty others.
+            let agent = if i % 2 == 0 { "torq-agent-sam".to_string() } else { format!("torq-agent-p{i}") };
+            all.push(tokio::spawn(async move { keys.of(&agent, Provider::Anthropic).await }));
+        }
+        for a in all {
+            assert!(a.await.unwrap().is_ok(), "none failed: they waited");
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 21, "sam's twenty asks were one");
+        assert!(most.load(Ordering::SeqCst) <= ASKS_AT_ONCE, "at most {ASKS_AT_ONCE} at once: {}", most.load(Ordering::SeqCst));
+        assert_eq!(keys.kept.lock().unwrap().len(), 21);
+        assert!(keys.kept.lock().unwrap().keys().all(|(_, p)| *p == Provider::Anthropic));
     }
 
     /// What the broker is asked, word for word (broker/src/socket.rs passes these exact words through its guard).

@@ -542,10 +542,20 @@ fn request(out: &mut String, day: &str, r: &Request, systems: &mut BTreeMap<Opti
         Outcome::Complete => {}
         Outcome::Interrupted => out.push_str("  The answer stopped before its end (your agent or the model's service went away).\n"),
         Outcome::NotReached => out.push_str("  The model's service was not reached.\n"),
+        Outcome::Refused => {
+            out.push_str(&format!("  Not passed on: {}\n", r.error.as_deref().map(|e| one_line(e, 600)).unwrap_or_default()));
+            return;
+        }
         Outcome::NoKey => {
             out.push_str(&format!("  Not passed on: your agent asked for TorqOS's API key and has none. {}\n", r.error.as_deref().map(|e| one_line(e, 600)).unwrap_or_default()));
             return;
         }
+    }
+    if !r.server_tools.is_empty() {
+        out.push_str(&format!("  It asked the model's service to use its own tools: {}.\n", one_line(&r.server_tools.join(", "), 400)));
+    }
+    if !r.mcp_servers.is_empty() {
+        out.push_str(&format!("  It asked the model's service to connect to MCP servers: {}.\n", one_line(&r.mcp_servers.join(", "), 400)));
     }
     if let Some(k) = &r.key {
         out.push_str(&format!("  TorqOS added the API key kept as secret {} (your agent never sees it).\n", one_line(k, 200)));

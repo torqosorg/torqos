@@ -36,6 +36,11 @@ impl Budget {
         Budget { left: Arc::new(Semaphore::new(size)), size }
     }
 
+    /// `n` bytes held against it, given back when the permit is dropped; none where it has not that much left.
+    pub fn hold(&self, n: usize) -> Option<OwnedSemaphorePermit> {
+        self.left.clone().try_acquire_many_owned(u32::try_from(n).ok()?).ok()
+    }
+
     /// What is left of it now.
     pub fn left(&self) -> usize {
         self.left.available_permits()
@@ -139,6 +144,12 @@ impl Asked {
         if self.sent > MAX_READ_REQUEST as u64 {
             line.unread.push(format!("the request was {} bytes, more than the {} read for the record", self.sent, MAX_READ_REQUEST));
             return None;
+        }
+        // What it asked the model's service to reach for the agent (its own tools, MCP servers): recorded where it was
+        // passed (the agents' web open; ADR-059, amended).
+        if let Some(r) = crate::outside::reaches(&self.body, &[]) {
+            line.server_tools = r.server_tools;
+            line.mcp_servers = r.mcp_servers;
         }
         // Only the model's name, the engine's instructions and the messages are looked at; the messages are kept
         // as text and read one at a time, so a long conversation is not built up in memory whole.

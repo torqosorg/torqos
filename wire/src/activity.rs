@@ -133,6 +133,14 @@ pub struct Request {
     /// the request carried its own credential, or none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// The model service's own tools the request asked for (ADR-059, amended): each tool whose `type` is not a
+    /// client tool's (`custom`, or none), by its type; they run at the model's service, and some reach the network.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub server_tools: Vec<String>,
+    /// The MCP servers the request asked the model's service to connect to for it (`mcp_servers`), by their address
+    /// (without its query), never a token.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<String>,
 }
 
 /// A request's `system` field, the engine's instructions to its model.
@@ -164,6 +172,10 @@ pub enum Outcome {
     /// Not passed on: it asked for TorqOS's API key (the placeholder, ADR-059) and the agent has none. The proxy
     /// answered it itself, saying what to do (`error`).
     NoKey,
+    /// Not passed on: TorqOS refused it (its words in `error`): it asked the model's service to reach the network for
+    /// the agent (its own tools, MCP servers) while the agent's web is closed, or it was to be given the key and could
+    /// not be read.
+    Refused,
 }
 
 /// The tokens of one request, as the service counts them.
