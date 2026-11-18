@@ -310,6 +310,7 @@ fn a_models_key_is_the_agents_persons_own_first_then_the_machines() {
     let ledger = m.ledger();
     assert_eq!(ledger.matches("\"kind\":\"secret_model_key\"").count(), 3, "alice's agent with the machine's, then her own; bob's agent with the machine's");
     assert!(!ledger.contains("sk-alice") && !ledger.contains("sk-machine"));
+    assert!(ledger.contains("asked by the model proxy") && ledger.contains("\"asked_by\":\"torq-model-proxy\""), "said whose asking it was");
     // No other way to it: not an HTTPS use of either, to its host or any.
     for (owner, name) in [(alice(), "mine"), (Owner::System, "shared")] {
         let u = Use { owner, name: name.into(), host: "api.anthropic.com".into(), actor: "torq-agent-alice".into(), session: None, ssh: false };

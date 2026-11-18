@@ -256,14 +256,10 @@ let
       (let c = configOf { torq.agent.people = [ ]; }; in
         if !(c.systemd.services ? torq-model-proxy) && !(c.systemd.services ? torq-agent-network) && !(c.users.users ? torq-model-proxy)
         then "no agents, no proxy" else throw "agent-assertions: a machine with no agent has the model proxy")
-      # The model proxy's way to a model's key (ADR-059): a folder only the secrets daemon's account and the proxy's
-      # group pass through, made by root before the daemon starts; none where there is no proxy.
-      (let pre = c: lib.toList (c.systemd.services.torq-secrets.serviceConfig.ExecStartPre or [ ]); in
-        if lib.any (lib.hasSuffix "/bin/install -d -m 0710 -o torq-secrets -g torq-model-proxy /run/torq-secrets/model") (pre (configOf { }))
-          && lib.all (l: lib.hasPrefix "+" l) (pre (configOf { }))
-          && pre (configOf { torq.agent.people = [ ]; }) == [ ]
-        then "the model's key reached by the proxy alone"
-        else throw "agent-assertions: the secrets daemon's model folder is not as modules/secrets.nix makes it: ${builtins.toJSON (pre (configOf { }))}")
+      # The model proxy's way to a model's key (ADR-059): the broker's socket, which its unit can reach (a unix socket).
+      (let unit = (configOf { }).systemd.services.torq-model-proxy.serviceConfig; in
+        if builtins.elem "AF_UNIX" unit.RestrictAddressFamilies then "the proxy reaches the broker's socket"
+        else throw "agent-assertions: the model proxy's unit cannot open a unix socket, so cannot ask the broker for a model's key")
       (refuses "the proxy in another group" { users.users.torq-model-proxy.extraGroups = [ "wheel" ]; } said)
       (refuses "the proxy a member of another group" { users.groups.wheel.members = [ "torq-model-proxy" ]; } said)
       (refuses "another account in the proxy's group, as a member" { users.groups.torq-model-proxy.members = [ "torq-agent-dev" ]; } said)

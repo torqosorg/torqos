@@ -643,7 +643,7 @@ fn start(settings: &Path) -> Result<(), String> {
         open: Mutex::default(),
         budget: read::Budget::new(RECORD_BUDGET),
         conversations: Mutex::default(),
-        keys: key::Keys::new(key::daemon(), Duration::from_secs(torq_wire::secrets::MODEL_KEY_SECONDS)),
+        keys: key::Keys::new(key::broker(), Duration::from_secs(torq_wire::secrets::MODEL_KEY_SECONDS)),
     });
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     let listener = inherited(listenfd::ListenFd::from_env().take_tcp_listener(0), port)?;

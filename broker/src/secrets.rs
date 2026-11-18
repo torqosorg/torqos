@@ -544,11 +544,12 @@ fn model_secret<'a>(rules: &'a torq_wire::secrets::Rules, owner: &Owner, provide
 
 impl Broker {
     /// The key of `provider`'s models for agent account `account`, for the model proxy to add to that agent's
-    /// requests to the provider's one host (ADR-059), asked by the secrets daemon for the proxy, which the kernel
-    /// named to it. The person's own key (their rules saying their agent may use it) comes first, the machine's
+    /// requests to the provider's one host (ADR-059), asked by the model proxy itself (the socket's gate lets no one else),
+    /// for the agent the kernel named to it.
+    /// The person's own key (their rules saying their agent may use it) comes first, the machine's
     /// (its rule naming the agent's account) after. No one is asked: the value never reaches the agent, and each
     /// request it goes in is on the person's record. The first hand-out of each secret for each agent is on the
-    /// ledger; every one is in the daemon's log.
+    /// ledger; every request it goes in names it in the person's record (the proxy's).
     pub fn model_key(&self, account: &str, provider: torq_wire::secrets::Provider) -> Result<torq_wire::secrets::ModelKey> {
         use torq_wire::secrets::ModelKey;
         let a = self.agent_of(account).with_context(|| format!("refused: {account} is no one's agent: a model's key is added to an agent's requests alone"))?;
@@ -562,13 +563,14 @@ impl Broker {
                 let mut data = owner.data(name);
                 data["model"] = json!(provider.word());
                 data["agent"] = json!(account);
+                data["asked_by"] = json!(torq_wire::secrets::MODEL_PROXY);
                 self.ledger.append(NewEntry {
                     actor: "agent".into(),
                     approved_by: None,
                     kind: "secret_model_key".into(),
                     tier: owner.tier().to_string(),
                     tainted: true,
-                    reason: format!("{} given to the model proxy for the first time, to add to {account}'s requests to {}", owner.whose(name), provider.host()),
+                    reason: format!("{} given to the model proxy for the first time, asked by the model proxy: to add to {account}'s requests to {}", owner.whose(name), provider.host()),
                     data,
                 })?;
                 seen.write(&self.state_dir)?;

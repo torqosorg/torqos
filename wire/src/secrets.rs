@@ -30,12 +30,8 @@ pub const REASON_HEADER: &str = "x-torq-reason";
 pub const SESSION_HEADER: &str = "x-torq-session";
 
 /// The model proxy's account (ADR-057, `modules/model-proxy.nix`): the one account a model's key is ever handed to
-/// (ADR-059), which the secrets daemon checks every caller of its model socket against.
+/// (ADR-059): the broker's socket answers `secret-model-key` to this account, by its kernel-read uid, and to no other.
 pub const MODEL_PROXY: &str = "torq-model-proxy";
-/// Where the secrets daemon answers the model proxy, and no one else (ADR-059): a Unix socket in a folder that
-/// only the daemon's account and the proxy's group can pass through, the caller checked by the kernel's word of it
-/// (`SO_PEERCRED`) all the same.
-pub const MODEL_SOCKET: &str = "/run/torq-secrets/model/socket";
 /// How long the model proxy keeps a key it was handed, in seconds, before it asks again: a key deleted, replaced or
 /// no longer allowed stops being added within this (ADR-059).
 pub const MODEL_KEY_SECONDS: u64 = 30;
@@ -96,16 +92,7 @@ pub struct Model {
     pub provider: Provider,
 }
 
-/// What the model proxy asks the secrets daemon (one line of JSON on `MODEL_SOCKET`): the key of this agent's
-/// account for this provider's models. The agent is the one the kernel named to the proxy.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModelKeyAsk {
-    pub agent: String,
-    pub provider: Provider,
-}
-
-/// What it is answered (one line of JSON): the key, and which secret it is (`system/<name>`, `user/<person>/<name>`:
+/// What the broker answers the model proxy's `secret-model-key` (its output, one line of JSON): the key, and which secret it is (`system/<name>`, `user/<person>/<name>`:
 /// what the record names); or none, and why, in words for the person.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -725,11 +712,10 @@ mod tests {
         assert_eq!(Provider::from_word("Anthropic"), None);
         // The placeholder: one line, plainly not a key, the same text the module reads.
         assert_eq!(MODEL_KEY_PLACEHOLDER, "not-a-key:the-torqos-model-proxy-adds-it");
-        // The daemon's answer, as both sides read it.
+        // The broker's answer, as both sides read it.
         let k = ModelKey::Key { secret: "user/sam/anthropic".into(), value: "v".into() };
         assert_eq!(serde_json::to_string(&k).unwrap(), r#"{"key":{"secret":"user/sam/anthropic","value":"v"}}"#);
         assert_eq!(serde_json::from_str::<ModelKey>(r#"{"none":{"why":"w"}}"#).unwrap(), ModelKey::None { why: "w".into() });
-        assert!(serde_json::from_str::<ModelKeyAsk>(r#"{"agent":"torq-agent-sam","provider":"anthropic","for":"x"}"#).is_err());
         let said = no_model_key("sam", Provider::Anthropic);
         assert!(said.contains("request system secret set anthropic user sam") && said.contains("allow anthropic model anthropic user sam") && said.contains("Secrets page"), "{said}");
     }

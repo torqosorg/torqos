@@ -2,8 +2,8 @@
 # a subtest that fails if the claim breaks:
 # - with no key, a request that asks for TorqOS's (the placeholder) is answered by the proxy itself, as the model's
 #   service answers no key (401), in words that say what to do; nothing reaches the service; the record says so;
-# - the model socket answers the proxy's account alone: an agent's account and a person's cannot reach it, and root,
-#   which can, is refused by the daemon (the kernel's word of the caller);
+# - the broker hands a model's key to the model proxy's account alone, by the kernel's word of the caller: the secrets
+#   daemon's account, both agents', an administrator, a person, root and a service's are refused, the key set;
 # - a person's own key, set and allowed with torqcli: their agent's request reaches the model's service with
 #   `x-api-key` the value; the value is nowhere in the record, the journal, the ledger, any process's environment,
 #   or the proxy's folder; the record names the secret;
@@ -138,17 +138,6 @@ pkgs.testers.runNixOSTest {
         last = lines("alice")[-1]
         assert last["outcome"] == "no-key" and "key" not in last and "request system secret set anthropic" in last["error"], last
 
-    with subtest("the model socket answers the model proxy alone"):
-        assert machine.succeed("stat -c '%U %G %a' /run/torq-secrets/model").strip() == "torq-secrets torq-model-proxy 710"
-        ask = '{"agent":"torq-agent-alice","provider":"anthropic"}'
-        for who in ["torq-agent-alice", "torq-agent-bob", "carol", "alice"]:
-            code, out = machine.execute(f"su -s /bin/sh {who} -c {shlex.quote(f'echo {shlex.quote(ask)} | socat -t 5 - UNIX-CONNECT:/run/torq-secrets/model/socket')} 2>&1")
-            assert code != 0 and "Permission denied" in out, (who, code, out)
-        # Root passes the folder; the daemon, asking the kernel who it is, answers it nothing.
-        code, out = machine.execute(f"echo {shlex.quote(ask)} | socat -t 5 - UNIX-CONNECT:/run/torq-secrets/model/socket")
-        assert out.strip() == "", (code, out)
-        machine.wait_until_succeeds("journalctl -u torq-secrets --no-pager | grep -q 'refused a connection to the model socket from uid 0'")
-
     with subtest("alice's own key: her agent's request reaches the model with it, and it is nowhere else"):
         code, v = broker("alice", {"args": ["--json", "secret-set", "--name", "anthropic", "--user", "alice"], "key": alice_key})
         assert code == 0, (code, v)
@@ -175,7 +164,22 @@ pkgs.testers.runNixOSTest {
         found = machine.succeed(f"grep -rlaF -D skip {alice_key} /home /root /tmp /run /dev/shm /var /etc 2>/dev/null || true")
         assert found.strip() == "", found
         assert "secret_model_key" in machine.succeed("torq-broker log --json")
-        assert "user/alice/anthropic handed to the model proxy, for torq-agent-alice's requests to api.anthropic.com" in machine.succeed("journalctl -u torq-secrets --no-pager")
+        assert "given to the model proxy for the first time, asked by the model proxy" in machine.succeed("torq-broker log --json")
+
+    with subtest("the broker hands a model's key to the model proxy's account alone"):
+        ask = {"args": ["--json", "secret-model-key", "--agent-account", "torq-agent-alice", "--provider", "anthropic"]}
+        # Every other account is refused, the key set: the secrets daemon's, both agents', an administrator, a
+        # person, root, a service's.
+        for who in ["torq-secrets", "torq-agent-alice", "torq-agent-bob", "alice", "carol", "root", "nobody", "torq-check"]:
+            code, v = broker(who, ask)
+            assert code != 0 and v is not None and "model proxy" in v.get("error", "") and alice_key not in json.dumps(v), (who, code, v)
+        # The proxy's own account is answered: alice's key, and which secret it is.
+        code, v = broker("torq-model-proxy", ask)
+        assert code == 0 and v["key"]["secret"] == "user/alice/anthropic" and v["key"]["value"] == alice_key, "the proxy was not answered alice's key"
+        code, v = broker("torq-model-proxy", {"args": ["--json", "secret-model-key", "--agent-account", "alice", "--provider", "anthropic"]})
+        assert code != 0 and "no one's agent" in v.get("error", ""), (code, v)
+        code, v = broker("torq-model-proxy", {"args": ["--json", "log"]})
+        assert code != 0, "the proxy asks for a model's key, and nothing else"
 
     with subtest("a request with its own sign-in, or a key of its own, passes untouched"):
         before = len(sent())

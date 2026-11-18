@@ -7,10 +7,6 @@
 
 let
   cfg = config.torq.secrets;
-  # The model proxy is there wherever a person has an agent (modules/model-proxy.nix); its account by name
-  # (wire/src/secrets.rs, MODEL_PROXY).
-  modelProxy = config.torq.agent.agents != { };
-  modelProxyAccount = "torq-model-proxy";
 in
 {
   options.torq.secrets = {
@@ -79,12 +75,6 @@ in
         # The agent sockets (POST /ssh-agent): anyone may reach the folder; each socket answers one account.
         RuntimeDirectory = "torq-secrets";
         RuntimeDirectoryMode = "0755";
-        # Where a person has an agent, the model proxy's way to a model's key (ADR-059, secrets/src/model.rs): a
-        # folder in it that only this account and the proxy's group pass through (the proxy is alone in that group:
-        # modules/model-proxy.nix asserts it), made by root before the daemon starts. The daemon checks every caller
-        # there by the kernel's word all the same.
-        ExecStartPre = lib.optional modelProxy
-          "+${pkgs.coreutils}/bin/install -d -m 0710 -o torq-secrets -g ${modelProxyAccount} /run/torq-secrets/model";
         # Bounded: a few requests at once, each at most 32 MiB each way.
         MemoryMax = "1G";
         TasksMax = 64;

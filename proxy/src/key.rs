@@ -3,7 +3,7 @@
 //! An engine TorqOS sets up with a key of its own (opencode, `modules/agent.nix`) is given a placeholder in its
 //! place (`torq_wire::secrets::MODEL_KEY_PLACEHOLDER`). A request to the model's messages whose one `x-api-key` is
 //! exactly that placeholder has it replaced here with the key of the agent's person (their own, else the
-//! machine's), which the secrets daemon hands to this proxy's account alone (secrets/src/model.rs). Any other
+//! machine's), which the broker hands to this proxy's account alone (`secret-model-key`, its socket's gate). Any other
 //! request, a Claude Code signed in with its own `Authorization` or carrying a key of its own, passes as it came.
 //! The proxy sends what it relays to the model's service alone (`Proxy::upstream`, fixed: `MODEL`), so the key goes
 //! there and nowhere else, and only in that header.
@@ -18,13 +18,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use torq_wire::secrets::{ModelKey, ModelKeyAsk, Provider, MODEL_KEY_PLACEHOLDER};
+use torq_wire::secrets::{ModelKey, Provider, MODEL_KEY_PLACEHOLDER};
 
 /// The header a model's key goes in.
 pub const HEADER: &str = Provider::Anthropic.header();
 
-/// How the secrets daemon is asked for an agent's key (the real one: `daemon`; tests: a stand-in).
-pub type Ask = Arc<dyn Fn(ModelKeyAsk) -> Pin<Box<dyn Future<Output = ModelKey> + Send>> + Send + Sync>;
+/// How the broker is asked for an agent's key of a provider's models (the real one: `broker`; tests: a stand-in).
+pub type Ask = Arc<dyn Fn(String, Provider) -> Pin<Box<dyn Future<Output = ModelKey> + Send>> + Send + Sync>;
 
 /// A value held in memory, overwritten when it is let go (as much as safe code can: the header made from it for
 /// one request is hyper's, and freed when that request has been sent).
@@ -67,7 +67,7 @@ impl Keys {
                 None => {}
             }
         }
-        match (self.ask)(ModelKeyAsk { agent: agent.to_string(), provider }).await {
+        match (self.ask)(agent.to_string(), provider).await {
             ModelKey::Key { secret, value } => {
                 let value = Held(value);
                 let h = header(&value.0)?;
@@ -105,33 +105,57 @@ pub fn for_the_model(method: &hyper::Method, path: &str) -> bool {
     method == hyper::Method::POST && (path == "/v1/messages" || path == "/v1/messages/count_tokens")
 }
 
-/// The real way to a key: the secrets daemon's model socket, one question and one answer, within a bound.
-pub fn daemon() -> Ask {
-    Arc::new(|ask| Box::pin(async move { from_daemon(ask).await.unwrap_or_else(|why| ModelKey::None { why }) }))
+/// What the broker is asked for `agent`'s key of `provider`'s models (`secret-model-key`): its socket answers that to
+/// this proxy's account alone, by the kernel's word of who connected (broker/src/socket.rs).
+pub fn broker_args(agent: &str, provider: Provider) -> Vec<String> {
+    ["--json", "secret-model-key", "--agent-account", agent, "--provider", provider.word()].map(String::from).to_vec()
 }
 
-/// How long the daemon has to answer.
+/// The real way to a key: the broker's socket, one request and its answer, within a bound.
+pub fn broker() -> Ask {
+    Arc::new(|agent, provider| Box::pin(async move { from_broker(&agent, provider).await.unwrap_or_else(|why| ModelKey::None { why }) }))
+}
+
+/// How long the broker has to answer.
 const WAIT: Duration = Duration::from_secs(15);
 /// The most of an answer that is read: a key (16 KiB at most) with room.
 const ANSWER_MAX: u64 = 64 * 1024;
 
-async fn from_daemon(ask: ModelKeyAsk) -> Result<ModelKey, String> {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
-    let unreachable = |e: std::io::Error| format!("TorqOS's secrets daemon, which keeps your agent's API key, could not be reached ({e}). An administrator can look: systemctl status torq-secrets.");
+async fn from_broker(agent: &str, provider: Provider) -> Result<ModelKey, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use torq_wire::socket::{Frame, Request, OK, SOCKET};
+    let unreachable = |e: std::io::Error| format!("TorqOS's broker, which keeps your agent's API key, could not be reached ({e}). An administrator can look: systemctl status torq-broker.socket.");
     let talk = async {
-        let mut s = tokio::net::UnixStream::connect(torq_wire::secrets::MODEL_SOCKET).await.map_err(unreachable)?;
-        let mut line = serde_json::to_string(&ask).map_err(|e| e.to_string())?;
+        let mut s = tokio::net::UnixStream::connect(SOCKET).await.map_err(unreachable)?;
+        let mut line = serde_json::to_string(&Request { args: broker_args(agent, provider), ..Default::default() }).map_err(|e| e.to_string())?;
         line.push('\n');
         s.write_all(line.as_bytes()).await.map_err(unreachable)?;
-        let mut answer = String::new();
-        tokio::io::BufReader::new(s.take(ANSWER_MAX)).read_line(&mut answer).await.map_err(unreachable)?;
-        let got = serde_json::from_str::<ModelKey>(answer.trim_end()).map_err(|_| "TorqOS's secrets daemon did not answer the model proxy (it closed the connection, or said something else).".to_string());
-        let mut b = answer.into_bytes();
-        b.fill(0);
-        std::hint::black_box(&b);
+        let mut answer = Vec::new();
+        s.take(ANSWER_MAX).read_to_end(&mut answer).await.map_err(unreachable)?;
+        let (mut out, mut code) = (String::new(), None);
+        for l in answer.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            match serde_json::from_slice::<Frame>(l) {
+                Ok(Frame::Out(t)) => out.push_str(&t),
+                Ok(Frame::Exit(c)) => code = Some(c),
+                Ok(Frame::Err(_)) | Err(_) => {}
+            }
+        }
+        let got = match code {
+            Some(OK) => serde_json::from_str::<ModelKey>(out.trim_end()).map_err(|_| "TorqOS's broker did not answer the model proxy with a key or none.".to_string()),
+            Some(_) => {
+                let why = serde_json::from_str::<serde_json::Value>(&out).ok().and_then(|v| v["error"].as_str().map(String::from)).unwrap_or_else(|| "refused".into());
+                Err(format!("TorqOS's broker did not give the model proxy your agent's key: {why}"))
+            }
+            None => Err("TorqOS's broker closed the connection before it answered the model proxy.".to_string()),
+        };
+        // What held the value, overwritten before it is given back.
+        let (mut a, mut o) = (answer, out.into_bytes());
+        a.fill(0);
+        o.fill(0);
+        std::hint::black_box((&a, &o));
         got
     };
-    tokio::time::timeout(WAIT, talk).await.map_err(|_| "TorqOS's secrets daemon did not answer in time.".to_string())?
+    tokio::time::timeout(WAIT, talk).await.map_err(|_| "TorqOS's broker did not answer the model proxy in time.".to_string())?
 }
 
 #[cfg(test)]
@@ -178,8 +202,8 @@ mod tests {
         let asked = Arc::new(AtomicUsize::new(0));
         let answers = Arc::new(Mutex::new(vec![ModelKey::None { why: "deleted".into() }, ModelKey::Key { secret: "user/sam/anthropic".into(), value: "sk-test".into() }]));
         let (a, n) = (answers.clone(), asked.clone());
-        let ask: Ask = Arc::new(move |q: ModelKeyAsk| {
-            assert_eq!((q.agent.as_str(), q.provider), ("torq-agent-sam", Provider::Anthropic));
+        let ask: Ask = Arc::new(move |agent: String, provider: Provider| {
+            assert_eq!((agent.as_str(), provider), ("torq-agent-sam", Provider::Anthropic));
             n.fetch_add(1, Ordering::SeqCst);
             let got = a.lock().unwrap().pop().unwrap();
             Box::pin(async move { got })
@@ -194,6 +218,12 @@ mod tests {
         assert_eq!(keys.of("torq-agent-sam", Provider::Anthropic).await.unwrap_err(), "deleted");
         assert_eq!(asked.load(Ordering::SeqCst), 2, "asked again once its time was over");
         assert!(keys.kept.lock().unwrap().is_empty(), "and nothing is kept of it");
+    }
+
+    /// What the broker is asked, word for word (broker/src/socket.rs passes these exact words through its guard).
+    #[test]
+    fn the_broker_is_asked_for_the_agents_key() {
+        assert_eq!(broker_args("torq-agent-sam", Provider::Anthropic), ["--json", "secret-model-key", "--agent-account", "torq-agent-sam", "--provider", "anthropic"]);
     }
 
     #[test]

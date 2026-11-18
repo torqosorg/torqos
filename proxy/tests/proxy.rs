@@ -127,18 +127,18 @@ fn dial_to(to: Option<SocketAddr>) -> Dial {
     })
 }
 
-/// The key the stand-in for the secrets daemon hands out (None: it has none), and every agent it was asked for.
+/// The key the stand-in for the broker hands out (None: it has none), and every agent it was asked for.
 type StandInKey = Arc<Mutex<(Option<String>, Vec<String>)>>;
 
-/// The secrets daemon, standing in: `key`'s value as `user/alice/anthropic`, for whoever is asked about.
+/// The broker's `secret-model-key`, standing in: `key`'s value as `user/alice/anthropic`, for whoever is asked about.
 fn stand_in_keys(key: StandInKey) -> torq_model_proxy::key::Ask {
     use torq_wire::secrets::ModelKey;
-    Arc::new(move |q| {
+    Arc::new(move |agent: String, provider| {
         let mut k = key.lock().unwrap();
-        k.1.push(q.agent.clone());
+        k.1.push(agent);
         let got = match &k.0 {
             Some(v) => ModelKey::Key { secret: "user/alice/anthropic".into(), value: v.clone() },
-            None => ModelKey::None { why: torq_wire::secrets::no_model_key("alice", q.provider) },
+            None => ModelKey::None { why: torq_wire::secrets::no_model_key("alice", provider) },
         };
         Box::pin(async move { got })
     })
@@ -148,7 +148,7 @@ struct Running {
     at: SocketAddr,
     record: tempfile::TempDir,
     proxy: Arc<Proxy>,
-    /// What the stand-in for the secrets daemon hands out for alice's agent (None: no key), and how often it was asked.
+    /// What the stand-in for the broker hands out for alice's agent (None: no key), and how often it was asked.
     key: StandInKey,
 }
 
@@ -807,7 +807,7 @@ async fn by_hand() {
         open: Mutex::default(),
         budget: torq_model_proxy::read::Budget::new(torq_model_proxy::RECORD_BUDGET),
         conversations: Mutex::default(),
-        keys: torq_model_proxy::key::Keys::new(torq_model_proxy::key::daemon(), Duration::from_secs(torq_wire::secrets::MODEL_KEY_SECONDS)),
+        keys: torq_model_proxy::key::Keys::new(torq_model_proxy::key::broker(), Duration::from_secs(torq_wire::secrets::MODEL_KEY_SECONDS)),
     });
     proxy.serve(TcpListener::bind(("127.0.0.1", port)).await.unwrap()).await.unwrap();
 }
