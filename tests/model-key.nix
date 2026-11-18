@@ -202,15 +202,16 @@ pkgs.testers.runNixOSTest {
         assert code == 0, (code, v)
         machine.succeed("torq-broker secret-delete --name shared --approved-by alice")
         deleted = time.monotonic()
-        while True:
-            status, _ = ask_model("alice", f"x-api-key: {placeholder}")
-            if status == 401:
-                break
-            assert sent()[-1]["keys"] in ([alice_key], [machine_key]), sent()[-1]
-            assert time.monotonic() - deleted < 33, "still added more than 30 seconds after it was deleted"
-            time.sleep(2)
-        before = len(sent())
-        status, body = ask_model("bob", f"x-api-key: {placeholder}")
-        assert status == 401 and "request system secret set anthropic user bob" in body, body
+        # Each agent's key was handed to the proxy at its own moment: each stops within 30 seconds of the deletion.
+        for who in ["alice", "bob"]:
+            while True:
+                status, body = ask_model(who, f"x-api-key: {placeholder}")
+                if status == 401:
+                    assert f"request system secret set anthropic user {who}" in body, body
+                    break
+                assert sent()[-1]["keys"] in ([alice_key], [machine_key]), sent()[-1]
+                assert time.monotonic() - deleted < 33, f"{who}'s key still added more than 30 seconds after it was deleted"
+                time.sleep(2)
+        print(f"both stopped {time.monotonic() - deleted:.1f} seconds after the deletion")
   '';
 }
