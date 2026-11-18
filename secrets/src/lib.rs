@@ -13,6 +13,7 @@
 
 pub mod agent;
 pub mod http;
+pub mod model;
 pub mod scrub;
 pub mod upstream;
 
@@ -50,6 +51,10 @@ fn serve() -> Result<()> {
     // It holds values, one request at a time: nothing of its memory is ever read out or written to a core.
     set_dumpable_behavior(DumpableBehavior::NotDumpable).context("protecting the values")?;
     setrlimit(Resource::Core, Rlimit { current: Some(0), maximum: Some(0) }).context("protecting the values")?;
+    // The model proxy's way to a model's key (ADR-059), beside the HTTPS uses: one failing does not stop the other.
+    if let Err(e) = model::listen() {
+        log(&format!("the model socket: {e:#}: no model's key is handed out"));
+    }
     let listener = TcpListener::bind(("127.0.0.1", PORT)).with_context(|| format!("listening on 127.0.0.1:{PORT}"))?;
     eprintln!("torq-secrets: listening on 127.0.0.1:{PORT}");
     for stream in listener.incoming() {
