@@ -542,6 +542,13 @@ fn request(out: &mut String, day: &str, r: &Request, systems: &mut BTreeMap<Opti
         Outcome::Complete => {}
         Outcome::Interrupted => out.push_str("  The answer stopped before its end (your agent or the model's service went away).\n"),
         Outcome::NotReached => out.push_str("  The model's service was not reached.\n"),
+        Outcome::NoKey => {
+            out.push_str(&format!("  Not passed on: your agent asked for TorqOS's API key and has none. {}\n", r.error.as_deref().map(|e| one_line(e, 600)).unwrap_or_default()));
+            return;
+        }
+    }
+    if let Some(k) = &r.key {
+        out.push_str(&format!("  TorqOS added the API key kept as secret {} (your agent never sees it).\n", one_line(k, 200)));
     }
     match (r.status, &r.error) {
         (Some(s), Some(e)) => out.push_str(&format!("  The service answered with an error ({s}): {}\n", one_line(e, 400))),

@@ -29,6 +29,101 @@ pub const REASON_HEADER: &str = "x-torq-reason";
 /// The header an agent's request names its session in.
 pub const SESSION_HEADER: &str = "x-torq-session";
 
+/// The model proxy's account (ADR-057, `modules/model-proxy.nix`): the one account a model's key is ever handed to
+/// (ADR-059), which the secrets daemon checks every caller of its model socket against.
+pub const MODEL_PROXY: &str = "torq-model-proxy";
+/// Where the secrets daemon answers the model proxy, and no one else (ADR-059): a Unix socket in a folder that
+/// only the daemon's account and the proxy's group can pass through, the caller checked by the kernel's word of it
+/// (`SO_PEERCRED`) all the same.
+pub const MODEL_SOCKET: &str = "/run/torq-secrets/model/socket";
+/// How long the model proxy keeps a key it was handed, in seconds, before it asks again: a key deleted, replaced or
+/// no longer allowed stops being added within this (ADR-059).
+pub const MODEL_KEY_SECONDS: u64 = 30;
+/// The API key TorqOS gives an agent's engine in place of the real one (opencode's settings, `modules/agent.nix`,
+/// which reads this same file): plainly not a key. Only a request that carries exactly this in its `x-api-key`
+/// is given the person's key by the model proxy (ADR-059); any other is passed on as it came.
+pub const MODEL_KEY_PLACEHOLDER: &str = include_str!("../model-key-placeholder").trim_ascii_end();
+
+/// A model's service whose API key TorqOS keeps as a secret and the model proxy adds (ADR-059). One now; each is
+/// a host, a header and a name of its own, fixed here, never a rule's or a caller's to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Provider {
+    Anthropic,
+}
+
+impl Provider {
+    pub const ALL: [Provider; 1] = [Provider::Anthropic];
+
+    /// As a rule and a person say it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Provider::Anthropic => "anthropic",
+        }
+    }
+
+    pub fn from_word(w: &str) -> Option<Provider> {
+        Provider::ALL.into_iter().find(|p| p.word() == w)
+    }
+
+    /// Its name, as a person reads it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Anthropic => "Anthropic",
+        }
+    }
+
+    /// The one host its key is sent to: the model proxy's model service (`torq_model_proxy::MODEL`).
+    pub const fn host(self) -> &'static str {
+        match self {
+            Provider::Anthropic => "api.anthropic.com",
+        }
+    }
+
+    /// The one header its key goes in.
+    pub const fn header(self) -> &'static str {
+        match self {
+            Provider::Anthropic => "x-api-key",
+        }
+    }
+}
+
+/// A model use: the secret is the API key of this provider's models, added by the model proxy to the requests of
+/// the agent the rule lets use it, and sent nowhere else (ADR-059).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Model {
+    pub provider: Provider,
+}
+
+/// What the model proxy asks the secrets daemon (one line of JSON on `MODEL_SOCKET`): the key of this agent's
+/// account for this provider's models. The agent is the one the kernel named to the proxy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelKeyAsk {
+    pub agent: String,
+    pub provider: Provider,
+}
+
+/// What it is answered (one line of JSON): the key, and which secret it is (`system/<name>`, `user/<person>/<name>`:
+/// what the record names); or none, and why, in words for the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ModelKey {
+    Key { secret: String, value: String },
+    None { why: String },
+}
+
+/// The words for "this agent has no key for this provider's models": what to type, and where else.
+pub fn no_model_key(person: &str, provider: Provider) -> String {
+    let w = provider.word();
+    format!(
+        "TorqOS has no {} API key for {person}'s agent. {person} gives one at a terminal: `request system secret set {w} user {person}`, then `request system secret allow {w} model {w} user {person}` (or on the Secrets page of TorqOS Settings). Your agent never sees it: TorqOS adds it to your agent's requests to {}.",
+        provider.name(),
+        provider.host()
+    )
+}
+
 /// The most secrets one file names, and the most hosts one use names.
 pub const MAX_SECRETS: usize = 64;
 pub const MAX_HOSTS: usize = 16;
@@ -137,6 +232,9 @@ pub struct Rule {
     pub https: Option<Https>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<Ssh>,
+    /// The key of a provider's models, added by the model proxy (ADR-059): such a secret has no other use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<Model>,
     /// Who may use it besides its owner: `torq-agent`; for a system secret, people too (`parse_person` refuses them in a person's).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actors: Vec<String>,
@@ -147,7 +245,7 @@ pub struct Rule {
 impl Rule {
     /// A new secret's rule: nobody's use yet.
     pub fn new(kind: Kind) -> Rule {
-        Rule { kind, https: None, ssh: None, actors: Vec::new(), approve: Approve::default() }
+        Rule { kind, https: None, ssh: None, model: None, actors: Vec::new(), approve: Approve::default() }
     }
 }
 
@@ -237,6 +335,22 @@ pub fn check(rules: &Rules) -> Result<(), String> {
             }
             if let Some(h) = s.hosts.iter().find(|h| !s.known.iter().any(|l| l.split(' ').next() == Some(h.as_str()))) {
                 return Err(at(format!("no key of {h} is known: ssh {h} once at a terminal, check its key, then allow it")));
+            }
+        }
+        // A model's key goes to its model alone, and is never asked about: it has no other use, and no word of when
+        // a person is asked (ADR-059).
+        if let Some(m) = &r.model {
+            if r.kind != Kind::Token {
+                return Err(at("an SSH key is never sent: it is no model's key".into()));
+            }
+            if r.https.is_some() || r.ssh.is_some() {
+                return Err(at(format!("the key of {}'s models is for them alone: it has no https or ssh use", m.provider.name())));
+            }
+            if r.approve != Approve::EachUse {
+                return Err(at("a model's key is added to each of the agent's requests to its model, and no one is asked: there is no word of when to ask for it".into()));
+            }
+            if let Some((other, _)) = rules.iter().find(|(n, o)| n.as_str() < name.as_str() && o.model.is_some_and(|x| x.provider == m.provider)) {
+                return Err(format!("secrets {other} and {name} are both the key of {}'s models: one secret is, in one file", m.provider.name()));
             }
         }
         if r.actors.len() > MAX_SECRETS {
@@ -586,6 +700,40 @@ mod tests {
         assert_eq!(base64_encode(b"hello"), "aGVsbG8=");
         assert_eq!(base64_decode("a"), None);
     }
+    /// A model's key (ADR-059): a token, for its provider's models alone, never asked about, one in a file; a
+    /// person's own for their own agent, a system one for the agents it names. Its host and header are fixed.
+    #[test]
+    fn a_models_key_is_for_its_model_alone() {
+        let r = parse_person(br#"{"anthropic":{"kind":"token","model":{"provider":"anthropic"},"actors":["torq-agent"]}}"#).unwrap();
+        assert_eq!(r["anthropic"].model, Some(Model { provider: Provider::Anthropic }));
+        assert_eq!(parse_person(render(&r).as_bytes()).unwrap(), r, "what is written reads back the same");
+        assert!(parse(br#"{"k":{"kind":"token","model":{"provider":"anthropic"},"actors":["torq-agent-sam"]}}"#).is_ok(), "a system one, for an agent it names");
+        for bad in [
+            r#"{"k":{"kind":"ssh-key","model":{"provider":"anthropic"}}}"#,
+            r#"{"k":{"kind":"token","model":{"provider":"anthropic"},"https":{"hosts":["api.anthropic.com"]}}}"#,
+            r#"{"k":{"kind":"token","model":{"provider":"openai"}}}"#,
+            r#"{"k":{"kind":"token","model":{"provider":"anthropic","host":"evil.example"}}}"#,
+            r#"{"k":{"kind":"token","model":{"provider":"anthropic"},"approve":"without-asking"}}"#,
+            r#"{"a":{"kind":"token","model":{"provider":"anthropic"}},"b":{"kind":"token","model":{"provider":"anthropic"}}}"#,
+        ] {
+            assert!(parse_person(bad.as_bytes()).is_err(), "{bad}");
+        }
+        let e = parse(br#"{"a":{"kind":"token","model":{"provider":"anthropic"}},"b":{"kind":"token","model":{"provider":"anthropic"}}}"#).unwrap_err();
+        assert!(e.contains("secrets a and b are both"), "{e}");
+        assert_eq!((Provider::Anthropic.host(), Provider::Anthropic.header()), ("api.anthropic.com", "x-api-key"));
+        assert_eq!(Provider::from_word("anthropic"), Some(Provider::Anthropic));
+        assert_eq!(Provider::from_word("Anthropic"), None);
+        // The placeholder: one line, plainly not a key, the same text the module reads.
+        assert_eq!(MODEL_KEY_PLACEHOLDER, "not-a-key:the-torqos-model-proxy-adds-it");
+        // The daemon's answer, as both sides read it.
+        let k = ModelKey::Key { secret: "user/sam/anthropic".into(), value: "v".into() };
+        assert_eq!(serde_json::to_string(&k).unwrap(), r#"{"key":{"secret":"user/sam/anthropic","value":"v"}}"#);
+        assert_eq!(serde_json::from_str::<ModelKey>(r#"{"none":{"why":"w"}}"#).unwrap(), ModelKey::None { why: "w".into() });
+        assert!(serde_json::from_str::<ModelKeyAsk>(r#"{"agent":"torq-agent-sam","provider":"anthropic","for":"x"}"#).is_err());
+        let said = no_model_key("sam", Provider::Anthropic);
+        assert!(said.contains("request system secret set anthropic user sam") && said.contains("allow anthropic model anthropic user sam") && said.contains("Secrets page"), "{said}");
+    }
+
     #[test]
     fn names() {
         assert!(name_ok("github-ci") && name_ok("a_1") && !name_ok("") && !name_ok("-x") && !name_ok("a/b") && !name_ok(".x") && !name_ok(&"a".repeat(65)));

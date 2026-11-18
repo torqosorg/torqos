@@ -128,6 +128,11 @@ pub struct Request {
     /// Each part that was passed on but not read for the record, and why, in plain words.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<String>,
+    /// The secret whose value TorqOS added as the request's API key (ADR-059), by its name, never its value:
+    /// `system/<name>` (the machine's) or `user/<person>/<name>` (the person's own). Absent where none was added:
+    /// the request carried its own credential, or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// A request's `system` field, the engine's instructions to its model.
@@ -156,6 +161,9 @@ pub enum Outcome {
     Interrupted,
     /// The model's service was not reached at all.
     NotReached,
+    /// Not passed on: it asked for TorqOS's API key (the placeholder, ADR-059) and the agent has none. The proxy
+    /// answered it itself, saying what to do (`error`).
+    NoKey,
 }
 
 /// The tokens of one request, as the service counts them.
