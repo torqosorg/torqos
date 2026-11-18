@@ -172,7 +172,8 @@ pkgs.testers.runNixOSTest {
         # person, root, a service's.
         for who in ["torq-secrets", "torq-agent-alice", "torq-agent-bob", "alice", "carol", "root", "nobody", "torq-check"]:
             code, v = broker(who, ask)
-            assert code != 0 and v is not None and "model proxy" in v.get("error", "") and alice_key not in json.dumps(v), (who, code, v)
+            # (Root is refused before any command: it runs the broker itself, not through the socket.)
+            assert code != 0 and v is not None and alice_key not in json.dumps(v) and ("model proxy" in v.get("error", "") or who == "root"), (who, code, v)
         # The proxy's own account is answered: alice's key, and which secret it is.
         code, v = broker("torq-model-proxy", ask)
         assert code == 0 and v["key"]["secret"] == "user/alice/anthropic" and v["key"]["value"] == alice_key, "the proxy was not answered alice's key"
