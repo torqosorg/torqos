@@ -179,8 +179,9 @@ One consistent deletion, so nothing dead is left behind.
 - [x] `torq agent engine opencode`, driven through the Agent Client Protocol on its standard streams. (Built
       2026-11-17 on `work/harness-p4`, ADR-058, KNOWN-GAPS 6zzy: unit tests and the VM test `agent-opencode` with
       the real opencode and a stand-in model. Below.)
-- [ ] The model's API key is a TorqOS secret (ADR-052): set on the Secrets page, added by the proxy,
-      never in the agent's account.
+- [x] The model's API key is a TorqOS secret (ADR-052): set on the Secrets page, added by the proxy,
+      never in the agent's account. (Built 2026-11-18 on `work/harness-p4b`, ADR-059, KNOWN-GAPS 6zzz: unit tests and
+      the VM test `model-key`; below.)
 - [ ] A local model (llama.cpp or Ollama) as opencode's provider.
 - [x] A build of opencode that TorqOS can pin and that runs on the check host. (Upstream's baseline release,
       `opencode/package.nix`, ADR-058 1.)
@@ -779,3 +780,38 @@ owner, 2026-11-18, "we do need to think about custom harnesses in the future but
   each proposal is slow under load; 218 s alone), `desktop-agent` (the owner's login not at COSMIC's panel in 30 s,
   as in phase 3's full check; 537 s alone) and `desktop` (no approval dialog seen; 542 s alone). Every other check
   passed in the full run. Merged to `main`. Not run: opencode with a real model, on the laptop or on a desktop.
+- 2026-11-18, **phase 4, its second part: the model's API key as a TorqOS secret, added by the proxy**, built on
+  `work/harness-p4b` (ADR-059; KNOWN-GAPS 6zzz; not merged, no full check). A rule's `model` use (Anthropic); the
+  broker's `secret-model-key` (the person's own key before the machine's); the secrets daemon's model socket, the
+  proxy's account alone; the proxy putting the key in place of TorqOS's placeholder (one file), only for the model's
+  messages, held 30 seconds; its own 401 with what to do where there is none; the record naming the secret;
+  `allow <name> model anthropic` and the Secrets page's rows.
+  - *Found on the way:* the broker's socket refuses `--agent` from every caller, so the daemon's first question
+    (`--agent <account>`) was refused for every key: renamed `--agent-account`, and a test passes the daemon's exact
+    words through that guard (found by the VM test). The broker's asking tests (a 400 ms wait for a person) failed in
+    the Nix sandbox under the full check's load three times in four, at the commit before this work too: the wait is
+    2 s in those tests now.
+  - *What was run (the check host, beside a full check in another worktree).* Unit tests, whole suites, in the dev
+    shell: torqcli 521, broker 339, wire 34, secrets 18, agent 67 (+2 ignored), torq-model-proxy 54 (+1 ignored).
+    TorqOS Settings type-checked (`cargo check`), not started; no Cargo.lock changed. Mutation, put back after: the
+    daemon's uid check answering any uid but root's, or root's too, failed `only_the_proxys_account_is_answered` and
+    `a_caller_that_is_not_the_proxy_is_closed_unanswered` (the second also in the package's own build, before the
+    VM); the placeholder match taking any one `x-api-key` failed `only_the_placeholder_alone_asks_for_ours` and five
+    of the proxy's integration tests (one hung, killed). VM tests, `--max-jobs 1`: `model-key` (new, 6 subtests)
+    passed on its seventh run (the first never started: the test's own Python named a variable as the driver's; the
+    second found `--agent` above; the third to fifth stopped at the broker's flaky asking tests, then at the test's
+    own background `sleep` holding its output, then at the key in su's arguments the journal keeps, the test's own
+    doing; the sixth at the test's own count of bob's 30 seconds). In it: no key, a 401 in Anthropic's shape naming
+    `request system secret set anthropic user alice`, nothing sent; the model socket refused to both agents, alice and
+    carol at the folder ("Permission denied"), and root, who passes the folder, answered nothing and logged; alice's
+    own key, set over the broker's socket and allowed with torqcli, reached the stand-in as `x-api-key` with nothing
+    else, the record naming `user/alice/anthropic`; the value in no file under /home /root /tmp /run /dev/shm /var
+    /etc, not in the journal read with every field, the ledger, any process's environment (an agent's process
+    running), the proxy's folder; a request with its own `Authorization`, and one with a key of its own, untouched; the
+    machine's key to bob's agent, alice's own still hers; after both were deleted, each agent's requests answered 401
+    within 29.8 seconds. `agent-opencode` passed (12 subtests, first run): the real opencode's requests reached the
+    stand-in with alice's key in place of the placeholder; after her key was deleted, the proxy's 401 and the bridge's
+    words. `secrets`, `model-proxy` passed, and `agent-assertions` built (the model folder's line, only where there
+    are agents).
+  - *Not run:* `nix flake check`; every other VM test; a real Anthropic key or service; the Secrets page on a desktop;
+    the laptop.
