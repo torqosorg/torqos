@@ -2186,10 +2186,10 @@ Its §5 lists claims without a test.
      real.
 
 6zzy. **opencode as the engine: what is open (ADR-058, 2026-11-17).**
-   - **It answers nothing yet.** opencode with Anthropic needs an API key, and TorqOS gives it a placeholder: the
-     model refuses every request (401) until the proxy adds a key from a TorqOS secret (phase 4's next step). The
-     bridge says so, but only by inference: opencode 1.15.10 ends a refused question over ACP as answered, with
-     nothing said and no word used, so any refusal by the model (a limit, an outage) reads as "no API key yet".
+   - **It answers only with an API key** (since 2026-11-18, ADR-059: the person's own or the machine's, a TorqOS
+     secret the proxy adds; 6zzz). Without one the proxy answers 401 itself, and the bridge says what to do, but only
+     by inference: opencode 1.15.10 ends a refused question over ACP as answered, with nothing said and no word used,
+     so any refusal by the model (a limit, an outage, a key Anthropic refuses) reads as "no key".
    - **No plain `opencode` command.** `torq agent run --share <folder> -- opencode` is the way at a terminal; the
      person's standing instructions are given to it in the agent's service only, not at a terminal.
    - **Its own server's port is fenced by the service's control group, held in a set the fence's reload empties.**
@@ -2205,7 +2205,28 @@ Its §5 lists claims without a test.
    - **Its plugin library is asked of npm at every start**, which the proxy refuses and records (opencode has no
      switch for it, and goes on without).
    - **Its permissions are allowed by settings, not forced.** If opencode asks anyway, the bridge says no, and a
-     tool does not run; which of its tools then fail has not been seen with a real model (none answers it yet).
+     tool does not run; which of its tools then fail has not been seen with a real model (no real key has been used).
    - **Not seen with a real model**: tool use, a proposal through torq-mcp, a long answer, the title request it makes
      with its small model (the stand-in answers both). Each of those is unit-tested with lines in opencode's shape.
    - **Not seen on the laptop or a desktop**; not with more than one person's opencode running at once.
+
+6zzz. **A model's API key as a TorqOS secret, added by the model proxy: what is open (ADR-059, 2026-11-18).**
+   - **The key is as wide as the provider makes it.** The proxy adds it only to `POST /v1/messages` and
+     `/v1/messages/count_tokens`, to `api.anthropic.com`, for the agent its rule names; within that, the agent can
+     ask the model as much as it likes on the person's account. Spend is watched at the provider (its limits) and in
+     the record's tokens, not bounded by TorqOS.
+   - **A key held is used for up to 30 seconds after it is deleted, replaced or disallowed** (the proxy's memory,
+     `MODEL_KEY_SECONDS`). A key just set is used at the next request.
+   - **The broker takes the agent's name from the secrets daemon** for a model key (the daemon from the proxy, the
+     proxy from the kernel); for an HTTPS use it reads the kernel itself. A compromised daemon could ask for any
+     agent's model key; it could already act for anyone connected to it.
+   - **Copies of the value that safe code cannot reach**: the broker's answer in the daemon's pipe buffers, serde's
+     and hyper's own copies (the header made for each request) are freed, not overwritten.
+   - **Only Anthropic, only for an engine TorqOS gives the placeholder (opencode).** A Claude Code with no sign-in of
+     its own is not given the placeholder, so is not given the key (it is signed in with `/login`). Another provider
+     is a new `Provider` (its host and header) and a word in the tree.
+   - **The daemon's journal has a line for each hand-out and for each "none"**: at most one hand-out per agent per
+     30 seconds, but an engine retrying without a key writes a "none" line at each request.
+   - **Not seen with a real key or a real Anthropic**: the VM tests use a stand-in service (`tests/model-key.nix`,
+     `tests/agent-opencode.nix`). Not seen on the laptop or a desktop; the Secrets page's model rows are type-checked
+     only.

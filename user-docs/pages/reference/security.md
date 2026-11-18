@@ -116,6 +116,18 @@ What the page does not do:
 - **It is not where you answer your agent.** When your agent asks to use a secret, you answer in the
   panel or at a terminal (next).
 
+### Your model's API key
+
+A secret can be the API key of your agent's model (Anthropic's, for opencode): `request system secret allow
+<name> model anthropic user <you>`, or "Use it as the Anthropic API key" on the Secrets page. TorqOS's model
+proxy then puts it in your agent's requests to Anthropic's model, and nowhere else: only to `api.anthropic.com`,
+only in its API key's header, only for requests your agent makes of the model, and only where your agent's engine
+asks for TorqOS's key (opencode does; a Claude Code you signed in with `/login` uses its own sign-in, untouched).
+Your agent never sees it, and you are not asked before each request: each one is in `show system agent
+activity`, which names the secret it used, never its value. What your agent can do with it is ask the model, on
+your account, as much as it likes: set a spending limit with Anthropic. A key you delete or replace stops being
+used within 30 seconds.
+
 ### When your agent asks to use a secret
 
 You decide whether your agent may use a secret at all (`request system secret allow <name> agent …`).

@@ -114,6 +114,13 @@ an agent account:
   another person's, not any agent's account, to read or to write. It is kept within a bound, and says where
   something was cut.
 - **No agent can change these settings**: they are `torq.*`, which the broker never lets an agent propose.
+- **A model's API key is the person's secret, and the agent never holds it** (ADR-059, built 2026-11-18 on
+  `work/harness-p4b`): kept by the broker as any secret, handed by the secrets daemon to the model proxy's account
+  alone (a socket only that account reaches, its caller checked by the kernel's word), and put by the proxy in the
+  `x-api-key` header of that person's agent's requests for the model's messages, to its one fixed host, only where
+  the request carries TorqOS's placeholder (opencode's). A sign-in or key of the engine's own passes untouched. The
+  record names which secret was added, never its value. A key deleted stops being added within 30 seconds
+  (KNOWN-GAPS 6zzz).
 
 What this does not do, said plainly (KNOWN-GAPS 6zzx):
 
@@ -187,6 +194,7 @@ Status (2026-11-11): **built** = in the code and tested; **opt-in** = built and 
 | Malware during a session | read-only /nix/store, few services, sandboxed services | partly: the store is read-only and few services run (built); sandboxed services not built | The broker's units are not sandboxed (KNOWN-GAPS N5) |
 | Malware persistence across boots | Signed UKIs only; config rebuilt from repo | config rebuilt from the repository: built. Signed UKIs: not built | Optional impermanence later |
 | Prompt injection steering the AI | Broker tiers; every proposal of an agent's waits for a person | built, with limits | The broker cannot see what an agent reads, so it trusts none of it: each proposal is approved by a person, shown as the broker's diff, with what the agent reported reading (ADR-055 phase 2; KNOWN-GAPS 6zzu). A person can still be talked into approving |
+| An agent spending or leaking the person's model API key | The key is a TorqOS secret, handed to the model proxy alone and added to the agent's model requests to one host; never in the agent's account | built (ADR-059), not on `main` | The agent can ask the model as much as it likes on that key; spend is the provider's to limit (KNOWN-GAPS 6zzz) |
 | An agent sending what it read to a stranger | The agent's account reaches only the model proxy; sites by the owner's list; each request and each site recorded | built (ADR-057) | Open where the owner lists a site or turns the web on; the model's own service receives what the agent sends it. The record is not tamper-evident (KNOWN-GAPS 6zzx) |
 | Compromised signing key on device | Only the db key lives on device (broker-only, TPM-sealed); PK/KEK exported offline then deleted | not built | Needs Secure Boot and the TPM |
 | Secure Boot bypass vulns (BlackLotus, LogoFAIL class) | fwupd firmware + dbx updates, applied via broker | not built | |

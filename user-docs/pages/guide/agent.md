@@ -61,10 +61,23 @@ alice@torq# commit
 
 TorqOS gives it its settings itself, in your agent's account only (a copy of opencode you run as yourself is
 not touched): it asks Anthropic's models through TorqOS's model proxy, which records each request, and it
-has TorqOS's tools. **It needs an API key, which this version of TorqOS does not give it yet** (a later one
-adds yours, kept as a TorqOS secret). Until then Anthropic refuses what it asks, and your agent says: "opencode
-got no answer from its model. It has no API key yet …". There is no plain `opencode` command; at a terminal it
-is `torq agent run --share <a folder of yours> -- opencode`.
+has TorqOS's tools. **It needs your Anthropic API key, which you keep as a TorqOS secret**: TorqOS adds it to
+your agent's requests to Anthropic, and your agent never sees it. Give it once, at a terminal (or on the
+Secrets page of TorqOS Settings, "Use it as the Anthropic API key"):
+
+```text
+alice@torq> request system secret set anthropic user alice
+alice@torq> request system secret allow anthropic model anthropic user alice
+```
+
+The first asks for the key twice, where it cannot be seen; the second says it is the key of your agent's model.
+`show system secrets` then lists it as "Anthropic API key … for alice's agent's model". An administrator can keep
+one for the machine instead (`request system secret set shared`, `allow shared model anthropic`, then `allow shared
+agent <person>` for each person whose agent may use it); your own comes first. Without one, your agent says
+"opencode got no answer from its model. Most often that is because TorqOS has no Anthropic API key for your agent
+yet …", and `show system agent activity` shows each request it was not passed on. A key you delete stops being used
+within 30 seconds. There is no plain `opencode` command; at a terminal it is `torq agent run --share <a folder of
+yours> -- opencode`.
 
 ## Ask your agent
 

@@ -2966,6 +2966,11 @@ vouches for, that only proposes, every change ledgered and undone in one command
        its standard input; typed into a window or terminal; HTTP to a host the request names; a shell "with the
        secret loaded". Each would hand the value to something the agent controls. A new operation is added to
        the list only by an ADR that says how it is bound.
+     - **A model's API key, added by the model proxy** (amended 2026-11-18, ADR-059): a token whose rule says it
+       is the key of a provider's models (`model { provider anthropic }`), handed to the model proxy's account
+       alone and put by it in the `x-api-key` header of the requests of the agent the rule names, to the
+       provider's one fixed host, where the request asks for it by TorqOS's placeholder. ADR-059 says how it is
+       bound.
      What a use can do is what the credential can do at that host: a token with full `repo` scope used on
      `api.github.com` can delete repositories there. The rule limits where the secret goes, not what the
      remote end lets it do, so a narrow credential (a fine-grained token, a deploy key) is the person's
@@ -4011,8 +4016,8 @@ content at the next), and a proposal must be judged on what it does, not on what
 
 ## ADR-058 — opencode as the second engine: a pinned baseline build, settings in its environment, its own server fenced, ACP
 - **Status:** built on `work/harness-p4`, 2026-11-17 (the first part of phase 4 of `docs/HARNESS-AS-A-SYSTEM.md`,
-  which says what was run). Not merged, no full check. Not built here: the API key as a TorqOS secret added by
-  the proxy, a local model, a plain `opencode` command.
+  which says what was run). Not merged, no full check. Not built here: a local model, a plain `opencode` command. The
+  API key as a TorqOS secret added by the proxy is ADR-059 (since 2026-11-18); decision 6's words are its now.
 - **Context:** ADR-055 makes the person's coding tool the machine's agent, Claude Code first, then opencode. opencode
   1.15.10 (MIT) speaks the Agent Client Protocol (`opencode acp`: JSON-RPC 2.0 on its standard streams), takes its
   settings from several places (its source, config/config.ts: the account's files, the project's, then
@@ -4101,3 +4106,68 @@ content at the next), and a proposal must be judged on what it does, not on what
      puts it in what the model reads, and in the proxy's record). opencode gives no way to keep it from its
      children. It is harmless where it goes: only sockets of the agent's own service reach the port, and they are
      the agent already.
+
+## ADR-059 — A model's API key is a TorqOS secret, added by the model proxy
+- **Status:** built on `work/harness-p4b`, 2026-11-18 (the second item of phase 4 of `docs/HARNESS-AS-A-SYSTEM.md`,
+  which says what was run). Not merged, no full check. Adds an operation to ADR-052's closed list (its decision 3,
+  amended to point here).
+- **Context:** opencode (ADR-058) asks Anthropic's models with an API key; TorqOS gave it a placeholder that is
+  plainly not one, so Anthropic refused it. A key in the agent's account (a file, its environment, its settings)
+  is a key the model reads and can send anywhere it can reach. The secrets daemon's HTTPS operation (ADR-052 3) does
+  not fit: it reads a whole request and a whole answer (curl, buffered, the answer scrubbed), and a model's answer is
+  a stream that must come back piece by piece. The model proxy (ADR-057) already carries every request an agent
+  makes of its model, to one fixed host, by its own TLS, the caller named by the kernel.
+- **Decision:**
+  1. **A new use of a secret, `model`.** A token whose rule says it is the key of one provider's models:
+     `{"kind": "token", "model": {"provider": "anthropic"}, "actors": [...]}`. Anthropic is the one provider now
+     (`torq_wire::secrets::Provider`: its host, `api.anthropic.com`, and its header, `x-api-key`, are fixed there,
+     never a rule's or a caller's to say). Such a secret has no other use (no `https`, no `ssh`), no word of when a
+     person is asked, and one file names one key per provider. It may be a person's own (`users/<person>/secrets.json`,
+     for their own agent, `torq-agent`) or the machine's (`secrets/system.json`, for each agent account it names).
+     The person's own key, with a value, wins over the machine's. Typed: `request system secret set <name> [user
+     <you>]` (or the Secrets page), then `request system secret allow <name> model anthropic [user <you>]` (a person's
+     own names their own agent in the same change; a system one names each agent with `allow <name> agent <person>`).
+     The rules stay off every agent's proposals (ADR-052 2: the files are on the deny list; a test with a model rule
+     in each confirms it).
+  2. **How it is bound.** The value goes to one account only: the model proxy's (`torq-model-proxy`, locked,
+     alone in its group: ADR-057 1, asserted). It goes only into requests the proxy relays to its one upstream, the
+     provider's fixed host (`MODEL` is `Provider::Anthropic.host()`), over the proxy's TLS checked against the
+     machine's authorities; only in the `x-api-key` header; only for `POST /v1/messages` and
+     `POST /v1/messages/count_tokens` (not batches, files, or the organisation's admin API); and only for the
+     requests of the agent the secret's rule lets, named by the kernel (ADR-057's `who`), never by the request.
+  3. **Only on TorqOS's placeholder.** The proxy adds the key only where the request carries exactly one `x-api-key`
+     and it is the placeholder (`MODEL_KEY_PLACEHOLDER`, one file, `wire/model-key-placeholder`, which torq-wire
+     includes and `modules/agent.nix` reads into opencode's settings: no second copy). A Claude Code signed in with
+     a subscription (its own `Authorization`), or any engine with a key of its own, is passed as it came.
+  4. **How the proxy gets the value.** From the secrets daemon, over a Unix socket (`/run/torq-secrets/model/socket`,
+     no TCP), in a folder only the daemon's account and the proxy's group pass through (0710,
+     `torq-secrets:torq-model-proxy`, made by root before the daemon starts); and the daemon checks every caller
+     by `SO_PEERCRED` against the proxy's uid, so even root, which passes the folder, is answered nothing. The proxy
+     asks "the key of <agent account> for anthropic" and is answered the value and which secret it is, or none and
+     why. The daemon asks the broker (`secret-model-key`, which the broker's gate opens to the daemon alone, as
+     `secret-use`), which judges by the rules at HEAD and the store and decrypts. Here the broker takes the agent's
+     account from the daemon, which takes it from the proxy, which had it from the kernel: the one use whose caller
+     is named by another service, not read by the broker itself (an HTTPS use is read from the kernel by the
+     broker). The daemon could already act for anyone connected to it; it now also names agents for the proxy.
+  5. **How long it is held.** The proxy keeps a key it was handed for `MODEL_KEY_SECONDS` (30) per agent, in
+     memory, then asks again: a key deleted, replaced, or no longer allowed stops being added within 30 seconds
+     (tested: deletion). "None" is not kept: a key set is used at the next request. Neither side writes the value
+     to disk, an argument, the environment, a log, the journal or the record; both overwrite what they held when
+     they let it go, as far as safe code reaches (copies made by serde, hyper's header and the broker's pipe are
+     not reached), and both are undumpable (the daemon as before; the proxy's unit has no core).
+  6. **No key: the proxy's own answer.** A request with the placeholder whose agent has no key is not passed on:
+     the proxy answers 401 as Anthropic's own error (`{"type":"error","error":{"type":"authentication_error",…}}`),
+     its message saying what to type and where (`torq_wire::secrets::no_model_key`), and records it (`outcome:
+     no-key`, the words in `error`). opencode does not show it (ADR-058 6); the bridge's words point at the same.
+  7. **The record, and the log.** Each request's line names the secret whose key was added (`key`:
+     `user/<person>/<name>` or `system/<name>`), never the value. The proxy's record is the per-request log. The
+     daemon's journal has one line for each hand-out (at most one per agent per 30 seconds) and for each "none"; the
+     ledger has the first hand-out of each secret for each agent (`secret_model_key`), not every one.
+  8. **Not asked.** No person is asked before a key is added: the value never reaches the agent, each request it
+     goes in is on the person's record, and asking at each of a conversation's many requests would make the engine
+     unusable. What the agent can do with it is ask the model, on the person's account, as much as it likes: the
+     spend is the person's to watch (their provider's limits; the record's tokens).
+- **Consequences:** opencode answers with the person's own key, never seeing it. The key is only as narrow as the
+  provider makes it: anything a request to `/v1/messages` can do on that account, the agent can. A key held is
+  used for up to 30 seconds after it is deleted. The broker trusts the daemon's word for which agent a model key is
+  for (decision 4), where for an HTTPS use it reads the kernel itself.
