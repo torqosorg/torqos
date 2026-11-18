@@ -152,6 +152,8 @@ pkgs.testers.runNixOSTest {
         assert rules == {"anthropic": {"kind": "token", "model": {"provider": "anthropic"}, "actors": ["torq-agent"], "approve": "each-use"}}, rules
         shown = as_user("alice", "torqcli -c 'show system secrets'")
         assert "Anthropic API key, has a value; for alice's agent's model" in shown and "never sees it" in shown, shown
+        # The proxy keeps the "none" it was answered in the first subtest for 5 seconds (key::NONE_SECONDS).
+        time.sleep(6)
         status, body = ask_model("alice", f"x-api-key: {placeholder}")
         assert status == 200 and "hello from the model" in body, (status, body)
         got = sent()[-1]
