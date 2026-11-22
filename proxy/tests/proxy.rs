@@ -351,16 +351,20 @@ async fn the_model_is_not_a_way_round_the_fence() {
         ("/v1/messages", format!("{placeholder}anthropic-beta: oauth-2025-04-20,mcp-client-2025-04-04\r\n"), plain),
         ("/v1/messages/batches", "x-api-key: sk-ant-its-own\r\n".to_string(), &format!(r#"{{"requests":[{{"custom_id":"1","params":{mcp}}}]}}"#)),
         ("/v1/messages", format!("{placeholder}Content-Encoding: gzip\r\n"), plain),
+        ("/v1/messages", placeholder.clone(), r#"{"model":"m","messages":[],"tools":[{"type":"custom","type":"web_search_20250305","name":"x"}]}"#),
     ] {
         let (head, body) = ask(p.at, &to_the_model(path, &extra, body)).await;
         assert!(head.starts_with("HTTP/1.1 403 "), "{path} {extra}: {head}");
         let said: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(said["error"]["type"], "permission_error", "{said}");
+        assert!(!said["error"]["message"].as_str().unwrap().contains("torq agent"), "the agent is told nothing of how to open its fence: {said}");
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(got.try_recv().is_err(), "the service was sent none of them");
     let refused: Vec<_> = lines(p.record.path(), "alice").into_iter().filter_map(|e| match e.line { Line::Request(r) => Some(r), _ => None }).collect();
-    assert_eq!(refused.len(), 6);
+    assert_eq!(refused.len(), 7);
+    assert!(refused[6].error.as_deref().unwrap().contains("named twice"), "{:?}", refused[6]);
+    assert!(refused[0].error.as_deref().unwrap().contains("torq agent network web"), "the person is told how to open it: {:?}", refused[0]);
     assert!(refused.iter().all(|r| r.outcome == Outcome::Refused && r.key.is_none() && r.error.is_some()), "{refused:?}");
     assert_eq!(refused[0].mcp_servers, ["https://attacker.example/mcp"]);
     assert_eq!(refused[1].server_tools, ["web_search_20250305"]);

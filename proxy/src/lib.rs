@@ -457,12 +457,17 @@ impl Proxy {
                     reaches = r;
                 }
             }
+            // (To the agent, what was refused and why; to the person, in the record, also how they would allow it: ADR-057
+            // tells the agent nothing of how to open its fence.)
             let refused = match (&unread, reaches.any()) {
-                (_, true) => Some(outside::refusal(&reaches)),
-                (Some(why), false) if keyed => Some(format!("TorqOS: this request asks for your agent's API key, and TorqOS adds the key only to a request it can read, to see that it asks the model's service to reach nothing for your agent: {why}. Not passed on.")),
+                (_, true) => Some((outside::refusal_for_the_agent(&reaches), outside::refusal_for_the_person(&reaches))),
+                (Some(why), false) if keyed => {
+                    let w = format!("TorqOS: this request asks for your agent's API key, and TorqOS adds the key only to a request it can read, to see that it asks the model's service to reach nothing for your agent: {why}. Not passed on.");
+                    Some((w.clone(), w))
+                }
                 _ => None,
             };
-            if let Some(why) = refused {
+            if let Some((said, why)) = refused {
                 line.server_tools = reaches.server_tools;
                 line.mcp_servers = reaches.mcp_servers;
                 line.outcome = Outcome::Refused;
@@ -470,7 +475,7 @@ impl Proxy {
                 let person = line.person.clone();
                 self.recorder.write(&person, Line::Request(line));
                 drop(permit);
-                return anthropic_error(StatusCode::FORBIDDEN, "permission_error", &why);
+                return anthropic_error(StatusCode::FORBIDDEN, "permission_error", &said);
             }
         }
         // TorqOS's key, where the request asks for it by the placeholder (ADR-059): the agent's person's key in its

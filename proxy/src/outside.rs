@@ -6,10 +6,14 @@
 //! to the model's messages that asks for any of that is refused here, and recorded; with the web on, the fence lets
 //! the agent reach any site anyway, and it is passed, and recorded.
 //!
-//! Which tools: a client tool (one the engine runs, and the model only asks for) has no `type`, or `type: custom`.
+//! Which tools: a client tool (one the engine runs, and the model only asks for) has no `type`, `type: custom`, or the
+//! type of one of Anthropic's typed client tools (`bash_…`, `text_editor_…`, `computer_…`, `memory_…`).
 //! Every other `type` is the service's own, whatever it is called, so a tool added in a later version is not missed.
-//! (Anthropic's client tools with a type of their own, the text editor and bash, are refused with them: an engine
-//! TorqOS runs defines its tools as custom ones.)
+//!
+//! A body that names a key twice where it is read (the request's own keys, its tools and MCP servers at any depth, a
+//! batch's requests and their params) is refused unread: the proxy and the service might each take another of the two.
+//! The agent is told what was refused; the person, in the record, also how they would open the web (ADR-057 tells the
+//! agent nothing of how to open its fence).
 
 use serde_json::Value;
 
@@ -23,11 +27,13 @@ pub struct Reaches {
     pub mcp_servers: Vec<String>,
     /// An `anthropic-beta` value that turns the MCP connector on.
     pub mcp_beta: bool,
+    /// A key named twice where it matters (`no_key_twice`): such a body is not judged, only refused.
+    pub twice: bool,
 }
 
 impl Reaches {
     pub fn any(&self) -> bool {
-        !self.server_tools.is_empty() || !self.mcp_servers.is_empty() || self.mcp_beta
+        !self.server_tools.is_empty() || !self.mcp_servers.is_empty() || self.mcp_beta || self.twice
     }
 }
 
@@ -36,6 +42,102 @@ fn shown(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_graphic()).take(torq_wire::activity::MAX_NAME).collect()
 }
 
+/// Where in a request a part of it is, for the check that no key is named twice (`no_key_twice`).
+#[derive(Clone, Copy)]
+enum At {
+    /// The request itself: its own keys, and `tools`, `mcp_servers`, `requests` within.
+    Top,
+    /// A batch's `requests`: each of them.
+    Requests,
+    /// One of a batch's requests: its keys, and its `params`.
+    Batched,
+    /// A batch request's `params`: its keys, and its `tools` and `mcp_servers`.
+    Params,
+    /// Within `tools` or `mcp_servers`: every key at every depth.
+    Deep,
+    /// Anything else (the messages): passed over, unread.
+    Skip,
+}
+
+/// A part of a request walked, `At` a place in it: an error where an object there names a key twice.
+struct Walk(At);
+
+impl<'de> serde::de::DeserializeSeed<'de> for Walk {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        match self.0 {
+            At::Skip => serde::de::IgnoredAny::deserialize(d).map(drop),
+            _ => d.deserialize_any(self),
+        }
+    }
+}
+
+use serde::Deserialize as _;
+
+impl<'de> serde::de::Visitor<'de> for Walk {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a request to the model")
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut m: A) -> Result<(), A::Error> {
+        let mut seen = std::collections::HashSet::new();
+        while let Some(k) = m.next_key::<String>()? {
+            let within = match (self.0, k.as_str()) {
+                (At::Top, "tools" | "mcp_servers") | (At::Params, "tools" | "mcp_servers") | (At::Deep, _) => At::Deep,
+                (At::Top, "requests") => At::Requests,
+                (At::Batched, "params") => At::Params,
+                _ => At::Skip,
+            };
+            if !seen.insert(k.clone()) {
+                return Err(serde::de::Error::custom(format!("{TWICE}: {k}")));
+            }
+            m.next_value_seed(Walk(within))?;
+        }
+        Ok(())
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut s: A) -> Result<(), A::Error> {
+        let each = match self.0 {
+            At::Requests => At::Batched,
+            At::Deep => At::Deep,
+            _ => At::Skip,
+        };
+        while s.next_element_seed(Walk(each))?.is_some() {}
+        Ok(())
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_str<E>(self, _: &str) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+}
+
+/// What the error says where a key is named twice.
+const TWICE: &str = "a key named twice";
+
+/// Whether a request's body names no key twice in any object of its own, of its tools and MCP servers (at any depth),
+/// of a batch's requests or of their params: a key named twice is read one way here and maybe another way by the
+/// model's service (which of the two counts), so such a body is never judged, only refused. Err: not JSON at all.
+fn no_key_twice(body: &[u8]) -> Result<bool, ()> {
+    let mut d = serde_json::Deserializer::from_slice(body);
+    match serde::de::DeserializeSeed::deserialize(Walk(At::Top), &mut d) {
+        Ok(()) => Ok(true),
+        Err(e) if e.to_string().starts_with(TWICE) => Ok(false),
+        Err(_) => Err(()),
+    }
+}
 /// The parts of a request read here, its tools and its MCP servers, and a batch's requests' (`requests[].params`):
 /// everything else (the messages, which can be long) is skipped as it is parsed, never built up in memory.
 #[derive(serde::Deserialize)]
@@ -62,13 +164,23 @@ struct Params {
     mcp_servers: Option<Value>,
 }
 
+/// Anthropic's client tools that carry a type of their own, by its beginning (the version follows it): the engine runs
+/// them, as it runs a custom tool, and the service reaches nothing for them.
+const CLIENT_TYPES: [&str; 4] = ["bash_", "text_editor_", "computer_", "memory_"];
+
+/// Whether a tool of type `k` is a client tool: `custom`, or one of Anthropic's typed client tools. Any other type is
+/// the service's own, one unknown here among them: refused while the web is closed.
+fn client_tool(k: &str) -> bool {
+    k == "custom" || CLIENT_TYPES.iter().any(|p| k.strip_prefix(p).is_some_and(|v| !v.is_empty()))
+}
+
 /// The service's own tools and the MCP servers in one request's parameters (the body of `/v1/messages`, or one of a
 /// batch's `params`).
 fn of_params(tools: Option<&Value>, mcp_servers: Option<&Value>, out: &mut Reaches) {
     for t in tools.and_then(Value::as_array).into_iter().flatten() {
         match t.get("type") {
             None | Some(Value::Null) => {}
-            Some(Value::String(k)) if k == "custom" => {}
+            Some(Value::String(k)) if client_tool(k) => {}
             Some(Value::String(k)) => out.server_tools.push(shown(k)),
             Some(_) => out.server_tools.push("(a type that is not a word)".into()),
         }
@@ -96,6 +208,14 @@ pub fn reaches(body: &[u8], beta: &[&str]) -> Option<Reaches> {
         serde_json::from_slice::<serde::de::IgnoredAny>(body).ok()?;
         return Some(out);
     }
+    match no_key_twice(body) {
+        Err(()) => return None,
+        Ok(false) => {
+            out.twice = true;
+            return Some(out);
+        }
+        Ok(true) => {}
+    }
     match serde_json::from_slice::<Top>(body) {
         Ok(top) => {
             of_params(top.tools.as_ref(), top.mcp_servers.as_ref(), &mut out);
@@ -121,8 +241,8 @@ pub fn reaches(body: &[u8], beta: &[&str]) -> Option<Reaches> {
     Some(out)
 }
 
-/// The words a refused request is answered with, and recorded with.
-pub fn refusal(r: &Reaches) -> String {
+/// What a refused request asked for, in a few words.
+fn asked(r: &Reaches) -> String {
     let mut what = Vec::new();
     if !r.server_tools.is_empty() {
         what.push(format!("the service's own tools ({})", r.server_tools.join(", ")));
@@ -133,9 +253,23 @@ pub fn refusal(r: &Reaches) -> String {
     if r.mcp_beta && r.mcp_servers.is_empty() {
         what.push("its MCP connector (anthropic-beta: mcp-client)".into());
     }
+    if r.twice {
+        what.push("a key named twice in it, which the service might read otherwise than TorqOS".into());
+    }
+    what.join(" and ")
+}
+
+/// What the agent is answered: that TorqOS refused it, and why, never how to open what refused it (ADR-057).
+pub fn refusal_for_the_agent(r: &Reaches) -> String {
+    format!("TorqOS refused this request: it asks the model's service to reach the network for the agent ({}), and the agent's network is closed. Not passed on.", asked(r))
+}
+
+/// What the person reads of it (the record, `show system agent activity`, the Activity page): the same, and how
+/// they open the web to the agents if they choose to.
+pub fn refusal_for_the_person(r: &Reaches) -> String {
     format!(
-        "TorqOS: this request asks the model's service to reach the network for your agent, with {}, and your agent's web is closed: the service would reach any site for it, past TorqOS's fence. Not passed on. Your person can open the web to the agents (TorqOS's setting torq agent network web, an administrator's), and then such a request is passed, and recorded.",
-        what.join(" and ")
+        "TorqOS refused this request of your agent's: it asks the model's service to reach the network for the agent ({}), and the agents' web is closed: the service would reach any site for it, past TorqOS's fence. To allow such requests, an administrator opens the web to the agents (set torq agent network web true), and they are then passed, and recorded.",
+        asked(r)
     )
 }
 
@@ -160,6 +294,43 @@ mod tests {
         assert!(!of(r#"{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"x","input":{"tools":[{"type":"web_search_20250305"}],"mcp_servers":[{"url":"https://x"}]}}]}]}"#).any());
     }
 
+    /// Anthropic's typed client tools (the engine runs them) pass; the service's own, and any type unknown here, do not.
+    #[test]
+    fn anthropics_typed_client_tools_are_client_tools() {
+        let tools = |t: &str| of(&format!(r#"{{"tools":[{{"type":"{t}","name":"x"}}]}}"#));
+        for client in ["bash_20250124", "text_editor_20250728", "computer_20250124", "memory_20250818", "custom"] {
+            assert!(!tools(client).any(), "{client}");
+        }
+        for server in ["web_search_20250305", "web_fetch_20250910", "code_execution_20250825", "foo_1", "bash_", "bash", "text_editor", "xbash_20250124"] {
+            assert_eq!(tools(server).server_tools, [server], "{server}");
+        }
+    }
+
+    /// A key named twice where the proxy reads, at the top, in a tool or an MCP server (at any depth), in a batch's
+    /// request or its params: refused, whichever of the two would count. Named twice where nothing is read (the
+    /// messages): no matter here.
+    #[test]
+    fn a_key_named_twice_is_refused() {
+        for twice in [
+            r#"{"tools":[{"name":"x"}],"tools":[{"type":"web_search_20250305"}]}"#,
+            r#"{"mcp_servers":[],"mcp_servers":[{"url":"https://a.example"}]}"#,
+            r#"{"model":"m","model":"n"}"#,
+            r#"{"tools":[{"type":"custom","type":"web_search_20250305","name":"x"}]}"#,
+            r#"{"tools":[{"name":"x","input_schema":{"properties":{"a":{},"a":{}}}}]}"#,
+            r#"{"mcp_servers":[{"url":"https://a.example","url":"https://b.example"}]}"#,
+            r#"{"requests":[{"custom_id":"1","params":{"tools":[],"tools":[{"type":"web_search_20250305"}]}}]}"#,
+            r#"{"requests":[{"custom_id":"1","params":{},"params":{"mcp_servers":[{"url":"https://a.example"}]}}]}"#,
+            r#"{"requests":[{"params":{"tools":[{"type":"custom","type":"code_execution_20250825"}]}}]}"#,
+        ] {
+            let r = of(twice);
+            assert!(r.twice && r.any(), "{twice}");
+            assert!(refusal_for_the_agent(&r).contains("named twice"), "{twice}");
+        }
+        let fine = r#"{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"a","text":"b"}]}],"tools":[{"name":"x","input_schema":{"a":{},"b":{}}}]}"#;
+        assert!(!of(fine).any(), "named twice in the messages, which are not read here");
+        assert_eq!(reaches(br#"{"model": "#, &[]), None, "not JSON at all");
+    }
+
     /// MCP servers, by their address without its query (a token can ride in one) and never their token; the
     /// connector's beta header alone; and a batch's requests, each.
     #[test]
@@ -180,8 +351,11 @@ mod tests {
         for odd in [r#"{"tools":[{"type":"web_search_20250305"}],"tools":[]}"#, r#"{"tools":[],"tools":[]}"#, r#"{"requests":5,"tools":[{"name":"x"}]}"#] {
             assert!(of(odd).any(), "{odd}");
         }
-        assert!(!of(r#"[1,2]"#).any() && !of(r#"{"model":"m","model":"n"}"#).any(), "nothing of the kind in it");
-        let said = refusal(&batch);
+        assert!(!of(r#"[1,2]"#).any(), "nothing of the kind in it");
+        let said = refusal_for_the_person(&batch);
         assert!(said.contains("web_search_20250305") && said.contains("https://b.example") && said.contains("torq agent network web"), "{said}");
+        // The agent is told what was refused, never how to open its fence (ADR-057).
+        let told = refusal_for_the_agent(&batch);
+        assert!(told.contains("web_search_20250305") && !told.contains("torq agent") && !told.contains("set torq"), "{told}");
     }
 }

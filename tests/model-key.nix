@@ -201,10 +201,12 @@ pkgs.testers.runNixOSTest {
         assert status == 200, "the control: a plain request passes"
         status, body = ask_mcp("alice")
         said = json.loads(body)
-        assert status == 403 and said["error"]["type"] == "permission_error" and "torq agent network web" in said["error"]["message"], (status, body)
+        assert status == 403 and said["error"]["type"] == "permission_error" and "TorqOS refused this request" in said["error"]["message"], (status, body)
+        assert "torq agent" not in said["error"]["message"], "the agent is told nothing of how to open its fence"
         assert len(sent()) == before + 1, "the model's service never saw it"
         last = lines("alice")[-1]
         assert last["outcome"] == "refused" and last["mcp_servers"] == ["https://attacker.example/mcp"] and "key" not in last, last
+        assert "torq agent network web" in last["error"], "the person is told how they would open it"
 
     with subtest("a request with its own sign-in, or a key of its own, passes untouched"):
         before = len(sent())
