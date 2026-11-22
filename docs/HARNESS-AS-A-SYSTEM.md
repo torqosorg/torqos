@@ -851,3 +851,13 @@ owner, 2026-11-18, "we do need to think about custom harnesses in the future but
     the address; the keys stopped 29.7 s after the deletion. `model-proxy` (14) and `agent-opencode` (12) passed first
     time: opencode's own requests carry no server tool. Not run: `nix flake check`; a real Claude Code (whether its web
     search and fetching are server tools, and their refusal's words in its window), a real Anthropic.
+  - *Then the controller's decisions:* the agent's 403 says only that TorqOS refused a request that asks the model's
+    service to reach the network for it (ADR-057), the record's words also how the person opens it (`torq agent
+    network web`); Anthropic's typed client tools (`bash_…`, `text_editor_…`, `computer_…`, `memory_…`) pass as client
+    tools; a body naming a key twice where the proxy reads (the request's keys, its tools and MCP servers at any
+    depth, a batch's requests and params) is refused (a parser differential). Unit tests: torq-model-proxy 61 (+1
+    ignored). Mutation, put back after: the key-twice check answering "none twice" failed `a_key_named_twice_is_refused`
+    and `the_model_is_not_a_way_round_the_fence`; `code_…` taken for a client type failed
+    `anthropics_typed_client_tools_are_client_tools`. VM tests, one at a time, `--max-jobs 1`: `model-key` (8 subtests;
+    the agent's 403 names no setting, the record's line names `torq agent network web`; the keys stopped 30.0 s after
+    the deletion) and `model-proxy` (14) passed, each the first time.

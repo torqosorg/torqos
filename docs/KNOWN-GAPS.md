@@ -2234,9 +2234,10 @@ Its §5 lists claims without a test.
      is a new `Provider` (its host and header) and a word in the tree.
    - **The service's rate-limit headers pass back** on answers to requests that got the key (the engine paces itself
      by them): what is left of the person's limits is the agent's to read. `anthropic-organization-id` is dropped.
-   - **The service's own tools and MCP servers are refused while the web is closed, typed client tools with them**
-     (Anthropic's text editor and bash tools carry types of their own): an engine that relies on those does not work
-     with the web closed. With it open, they pass, and are recorded; 6zzx says what is not read.
+   - **The service's own tools and MCP servers are refused while the web is closed**, and so is any tool type TorqOS
+     does not know as a client tool's (none, `custom`, Anthropic's `bash_…`, `text_editor_…`, `computer_…`,
+     `memory_…`): a new client tool of Anthropic's is refused until it is added. A body with a key named twice where
+     the proxy reads is refused whole. With the web open, all pass, and are recorded; 6zzx says what is not read.
    - **A key looked up is shared out fairly but not bounded per agent**: one ask at a time for each agent, three of
      the broker at once, a "none" kept 5 seconds; an agent asking for a key it does not have is answered from that.
    - **No log of each hand-out but the record and the ledger**: each request names its key in the person's record,

@@ -4183,14 +4183,20 @@ content at the next), and a proposal must be judged on what it does, not on what
      agent's account could have the service reach any host for it on the person's key, and the record did not show
      it. Now, while the agents' web is closed (`torq agent network web` off), the proxy reads the body of every
      `POST /v1/messages…` it passes (`proxy/src/outside.rs`), and refuses (403 in the service's own shape of error,
-     `permission_error`, words that name what it asked and that the person decides the web; recorded as
-     `outcome: refused`) one that names an MCP server, carries an `anthropic-beta` value beginning `mcp-client`, or
-     has a tool whose `type` is not a client tool's: none, or `custom`. No list of tool names is matched, so a server
-     tool added later is refused too (Anthropic's typed client tools, the text editor and bash, are refused with
-     them). A batch is read as each of its requests; a body of an odd shape (a field named twice, a batch that is not a
-     list) that holds tools is refused as one that asks. This holds for requests that get the key and for those with
-     their own credential (a Claude Code signed in): Claude Code's own web search and fetching, server tools, are
-     refused while the web is closed, and the words say the person can open it. A request that would get the key and
+     `permission_error`; recorded as `outcome: refused`) one that names an MCP server, carries an `anthropic-beta`
+     value beginning `mcp-client`, or has a tool whose `type` is not a client tool's. A client tool's type is none,
+     `custom`, or one of Anthropic's typed client tools, which the engine runs and for which the service reaches
+     nothing: a type beginning `bash_`, `text_editor_`, `computer_` or `memory_` (with a version after it). Every other
+     type is refused, one unknown here among them: no list of server tools is matched, so one added later is refused
+     too. A batch is read as each of its requests. A body that names a key twice where it is read (the request's own
+     keys, its tools and MCP servers at any depth, a batch's requests and their params) is refused unread: the proxy
+     and the service could each take another of the two (a parser differential); a body of another odd shape (a batch
+     that is not a list) that holds tools is refused as one that asks. This holds for requests that get the key and
+     for those with their own credential (a Claude Code signed in): Claude Code's own web search and fetching, server
+     tools, are refused while the web is closed. The agent is answered that TorqOS refused a request that asks the
+     model's service to reach the network for it, and what it asked, never how to open the web (ADR-057); the
+     person's words, in the record (and so `show system agent activity` and the Activity page), also say how: an
+     administrator sets `torq agent network web`. A request that would get the key and
      whose body cannot be read (compressed, longer than 16 MiB, or the record's budget spent) is refused; one with its
      own credential is passed as before (KNOWN-GAPS 6zzx). With the web open, the fence lets an agent reach any site
      anyway: such requests pass, and their server tools and MCP servers' addresses (without the query, never a token)
