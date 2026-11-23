@@ -250,7 +250,7 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed(f"readlink {home}/link").strip() == "note" and machine.succeed(f"cat {home}/deep/er/f").strip() == "x"
         # The subvolume that was inside it: its files kept, now the home's own (counted), the subvolume itself gone.
         assert machine.succeed(f"cat {home}/nested/f").strip() == "inner" and not a_subvolume(f"{home}/nested")
-        assert subvolumes() == ["@var-lib", "@var-lib/torq-agent-alice", "@var-lib/torq-agent-bob", "@var-lib/torq-agent-memory/alice", "@var-lib/torq-agent-memory/bob"], subvolumes()
+        assert subvolumes() == ["@var-lib", "torq-agent-alice", "torq-agent-bob", "torq-agent-memory/alice", "torq-agent-memory/bob"], subvolumes()
         machine.succeed(f"test -e {home}/.stand-in/signed-in")
         assert machine.succeed(f"ls -A {staging}").strip() == ""
         assert "Hello alice." in as_user("alice", "torq ask hello")
