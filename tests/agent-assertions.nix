@@ -141,7 +141,7 @@ let
       if sc.User == "torq-agent-dev" && sc.Group == "torq-agent-dev" && lib.hasSuffix "/bin/torq-agent-service dev claude-code" sc.ExecStart
         # Through torq-agent-scope: the socket families' filter and Landlock's scopes first (the security reader, 2026-11-17).
         && builtins.match "/nix/store/[^ ]+/bin/torq-agent-scope --families /nix/store/[^ ]+-torq-agent-socket-families.bpf -- /nix/store/[^ ]+/bin/torq-agent-service dev claude-code" sc.ExecStart != null
-        && sc.ProtectHome == true && sc.PrivateTmp && sc.NoNewPrivileges && sc.CapabilityBoundingSet == "" && sc.AmbientCapabilities == ""
+        && sc.ProtectHome == true && !(sc ? PrivateTmp) && sc.NoNewPrivileges && sc.CapabilityBoundingSet == "" && sc.AmbientCapabilities == ""
         && sc.ProtectSystem == "strict" && sc.ReadWritePaths == [ "/var/lib/torq-agent-dev" ] && sc.InaccessiblePaths == [ "-/run/credentials" "-/run/nscd" "-/run/systemd/resolve" "-/run/avahi-daemon" ]
         # The model proxy and the fence (ADR-057): never started without the fence that closes the account's
         # network, told where its model is, Claude Code's own settings for it bound where Claude Code reads
@@ -155,7 +155,7 @@ let
         # Decided, not forgotten (2026-11-15): no MemoryDenyWriteExecute. Claude Code 2.1.316 itself runs with it,
         # Node 24 crashes with it; the engine runs a developer's programs (node and the like), as `torq agent run`
         # does, so it stays off. And a /dev/shm of the unit's own.
-        && !(sc ? MemoryDenyWriteExecute) && sc.TemporaryFileSystem == [ "/dev/shm:mode=1777,nosuid,nodev" ]
+        && !(sc ? MemoryDenyWriteExecute) && sc.TemporaryFileSystem == [ "/dev/shm:mode=1777,nosuid,nodev,size=1G" "/tmp:mode=1777,nosuid,nodev,size=1G" "/var/tmp:mode=1777,nosuid,nodev,size=1G" ]
       then "the unit is the bridge, fenced"
       else throw "agent-assertions: the agent's unit is not as it should be: ${builtins.toJSON sc}")
     # `claude` typed plainly (torq.agent.plainCommand): a command of TorqOS's on every person's PATH, there
@@ -294,9 +294,12 @@ let
     in
       if (managed plain).cleanupPeriodDays == 30 && (managed set).cleanupPeriodDays == 7
         && (builtins.fromJSON set.environment.etc."torq/agent-tools.json".text).historyDays == 7
-        && lib.hasSuffix "/bin/torq-agent-homes 10737418240 torq-agent-dev:dev" plain.systemd.services.torq-agent-homes.serviceConfig.ExecStart
-        && lib.hasSuffix "/bin/torq-agent-homes 21474836480 torq-agent-dev:dev" set.systemd.services.torq-agent-homes.serviceConfig.ExecStart
-        && builtins.elem "systemd-user-sessions.service" plain.systemd.services.torq-agent-homes.before
+        && lib.hasSuffix "/bin/torq-agent-homes 10737418240 268435456 torq-agent-dev:dev" plain.systemd.services.torq-agent-homes.serviceConfig.ExecStart
+        && lib.hasSuffix "/bin/torq-agent-homes 21474836480 268435456 torq-agent-dev:dev" set.systemd.services.torq-agent-homes.serviceConfig.ExecStart
+        && !(builtins.elem "systemd-user-sessions.service" plain.systemd.services.torq-agent-homes.before) && builtins.elem "multi-user.target" plain.systemd.services.torq-agent-homes.before
+        && plain.systemd.services.torq-agent-homes.serviceConfig.TimeoutStartSec == "1h"
+        && lib.hasSuffix "/bin/torq-agent-homes off 268435456 torq-agent-dev:dev" (configOf { torq.agent.home.limit = "off"; }).systemd.services.torq-agent-homes.serviceConfig.ExecStart
+        && !plain.users.users.torq-agent-dev.createHome
         && builtins.elem "torq-agent-homes.service" unit.after && builtins.elem "torq-agent-homes.service" unit.wants
         && !((configOf { torq.agent.people = [ ]; }).systemd.services ? torq-agent-homes)
         && bad (configOf { torq.agent.history.days = 0; }).torq.agent.history.days

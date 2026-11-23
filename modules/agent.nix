@@ -179,9 +179,8 @@ let
       # override (/etc/claude-code): shown there in this unit only, never to a person's own Claude Code.
       BindReadOnlyPaths = [ "/etc/torq/claude-code:/etc/claude-code" ];
       # The launcher's sandbox: every home (and /root, and the people's runtime directories in
-      # /run/user) out of reach, /tmp its own, no privilege at all.
+      # /run/user) out of reach, no privilege at all. (Its /tmp and /var/tmp: below, in memory.)
       ProtectHome = true;
-      PrivateTmp = true;
       NoNewPrivileges = true;
       CapabilityBoundingSet = "";
       AmbientCapabilities = "";
@@ -212,7 +211,10 @@ let
       # And a /dev/shm of its own, empty at each start and gone with the unit: the machine's is one every
       # account can write to and read from, so a file another account left there is not the engine's to find,
       # and what the engine leaves there is no one else's (PrivateIPC covers the message queues, not this).
-      TemporaryFileSystem = [ "/dev/shm:mode=1777,nosuid,nodev" ];
+      # And its /tmp and /var/tmp the same, not on the disk (systemd's PrivateTmp puts them there): the agent has no
+      # place on the disk its home is on but that home, whose limit counts what it writes (ADR-060). At most 1G each,
+      # in memory, gone with the unit.
+      TemporaryFileSystem = [ "/dev/shm:mode=1777,nosuid,nodev,size=1G" "/tmp:mode=1777,nosuid,nodev,size=1G" "/var/tmp:mode=1777,nosuid,nodev,size=1G" ];
       KeyringMode = "private";
       UMask = "0077";
       # Unix sockets (the broker), the network (the engine's own service), and netlink (a program reads the
@@ -596,8 +598,9 @@ in
       group = agent;
       description = "${person}'s TorqOS agent (proposes; a person applies)";
       home = "/var/lib/${agent}";
-      createHome = true;
-      homeMode = "700";
+      # Made by torq-agent-homes.service, not by NixOS (modules/agent-home.nix): a btrfs subvolume of its own from
+      # the start, where its limit is on, so that it is never a folder to convert; 0700, the agent's.
+      createHome = false;
       hashedPassword = "!";
       # The coding tools chosen (ADR-051 5, `torq agent tools`), in the agent's own profile
       # (/etc/profiles/per-user/torq-agent-<person>, on the launcher's PATH): on no person's PATH.

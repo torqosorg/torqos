@@ -68,7 +68,7 @@ let
     # The sites the agents may reach (modules/model-proxy.nix, the same pattern): said in words.
     "torq agent network hosts" = { name = "listOf"; elem = matching "a site's name (github.com), or *.name for every site under it (*.github.com)" "([*][.])?[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*"; };
     # The most an agent's home may hold (modules/agent-home.nix, the same pattern).
-    "torq agent home limit" = matching "a size: a number and M, G or T (10G; at least 100M)" "[1-9][0-9]{0,5}[MGT]";
+    "torq agent home limit" = matching "a size: a number and M, G or T (10G; at least 100M), or off" "off|[1-9][0-9]{0,5}[MGT]";
   };
   # Where a set's entries are named after something on the machine (`names`): torqcli offers those.
   names = {

@@ -449,7 +449,11 @@ impl Engine {
                 };
                 let mut left = Vec::new();
                 let mut deleted = 0;
-                for session in old_sessions(&listing, now, days, keep) {
+                let Some(old) = old_sessions(&listing, now, days, keep) else {
+                    let first = listing.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+                    return (0, vec![format!("`opencode session list` wrote what is not its list of conversations, so none was deleted: {}", torq_agent::clean::clean(&first.chars().take(200).collect::<String>()))]);
+                };
+                for session in old {
                     match opencode_delete(program, home, &session, given) {
                         Ok(()) => deleted += 1,
                         Err(e) => left.push(format!("{session}: {e:#}")),
@@ -535,19 +539,26 @@ const MAX_PRUNED: usize = 100;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The conversations of opencode's `listing` (`opencode session list --format json`: an array of `{id, updated,
-/// …}`, `updated` in milliseconds since 1970; nothing at all where it has none) not touched for `days` days before
-/// `now` (milliseconds since 1970): each by its id, never `keep` (the conversation the agent is in), never one
-/// whose id or time is not as opencode writes them, at most `MAX_PRUNED`. A listing that is not one: none.
-fn old_sessions(listing: &str, now: u64, days: u32, keep: Option<&str>) -> Vec<String> {
-    let Some(start) = listing.find('[') else { return Vec::new() };
-    let Ok(Value::Array(all)) = serde_json::from_str::<Value>(listing[start..].trim_end()) else { return Vec::new() };
+/// …}` written over many lines, `updated` in milliseconds since 1970; nothing at all where it has none) not touched
+/// for `days` days before `now` (milliseconds since 1970): each by its id, never `keep` (the conversation the agent
+/// is in), never one whose id or time is not as opencode writes them, at most `MAX_PRUNED`. The array is read from
+/// the last line that begins with `[` (opencode may write other lines first, its database's migration). Nothing
+/// listed: none. Something listed that is not such an array: `None`, so that it is said, not taken for nothing.
+fn old_sessions(listing: &str, now: u64, days: u32, keep: Option<&str>) -> Option<Vec<String>> {
+    if listing.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    let start = listing.match_indices('\n').map(|(i, _)| i + 1).chain(std::iter::once(0)).filter(|&i| listing[i..].starts_with('[')).max()?;
+    let Ok(Value::Array(all)) = serde_json::from_str::<Value>(listing[start..].trim_end()) else { return None };
     let before = now.saturating_sub(u64::from(days) * DAY_MS);
-    all.iter()
-        .filter_map(|s| Some((s["id"].as_str()?, s["updated"].as_u64()?)))
-        .filter(|(id, updated)| opencode_session_ok(id) && *updated < before && Some(*id) != keep)
-        .map(|(id, _)| id.to_string())
-        .take(MAX_PRUNED)
-        .collect()
+    Some(
+        all.iter()
+            .filter_map(|s| Some((s["id"].as_str()?, s["updated"].as_u64()?)))
+            .filter(|(id, updated)| opencode_session_ok(id) && *updated < before && Some(*id) != keep)
+            .map(|(id, _)| id.to_string())
+            .take(MAX_PRUNED)
+            .collect(),
+    )
 }
 
 /// The folder `name` inside `at`, opened as a folder and never through a link. Not there: none, and nothing
@@ -1437,28 +1448,34 @@ mod tests {
     #[test]
     fn opencode_old_sessions_by_its_listing() {
         let now = 100 * DAY_MS;
-        let listing = format!(
-            "Performing one time database migration, may take a few minutes...\n{}\n",
-            json!([
-                { "id": "ses_new1", "updated": now - DAY_MS, "title": "a" },
-                { "id": "ses_old1", "updated": now - 31 * DAY_MS },
-                { "id": "ses_old2", "updated": now - 300 * DAY_MS / 3 },
-                { "id": "ses_kept", "updated": now - 90 * DAY_MS },
-                { "id": "../x", "updated": 0 },
-                { "id": "ses_notime" },
-                { "id": "ses_oddtime", "updated": "long ago" },
-                { "id": "ses_edge", "updated": now - 30 * DAY_MS },
-            ])
-        );
-        assert_eq!(old_sessions(&listing, now, 30, Some("ses_kept")), ["ses_old1", "ses_old2"]);
-        assert_eq!(old_sessions(&listing, now, 30, None), ["ses_old1", "ses_old2", "ses_kept"]);
-        assert_eq!(old_sessions(&listing, now, 365, None), Vec::<String>::new());
-        assert_eq!(old_sessions(&listing, now, 1, None), ["ses_old1", "ses_old2", "ses_kept", "ses_edge"]);
-        for none in ["", "\n", "not a list", "[1, 2", "{\"id\": \"ses_old1\"}"] {
-            assert_eq!(old_sessions(none, now, 30, None), Vec::<String>::new(), "{none:?}");
+        // As opencode writes it: other lines first (its database's migration), then the array over many lines.
+        let array = serde_json::to_string_pretty(&json!([
+            { "id": "ses_new1", "updated": now - DAY_MS, "title": "[a title]" },
+            { "id": "ses_old1", "updated": now - 31 * DAY_MS },
+            { "id": "ses_old2", "updated": now - 300 * DAY_MS / 3 },
+            { "id": "ses_kept", "updated": now - 90 * DAY_MS },
+            { "id": "../x", "updated": 0 },
+            { "id": "ses_notime" },
+            { "id": "ses_oddtime", "updated": "long ago" },
+            { "id": "ses_edge", "updated": now - 30 * DAY_MS },
+        ]))
+        .unwrap();
+        let listing = format!("Performing one time database migration, may take a few minutes...\n[sqlite-migration] done\n{array}\n");
+        let old = |listing: &str, days, keep| old_sessions(listing, now, days, keep).unwrap();
+        assert_eq!(old(&listing, 30, Some("ses_kept")), ["ses_old1", "ses_old2"]);
+        assert_eq!(old(&listing, 30, None), ["ses_old1", "ses_old2", "ses_kept"]);
+        assert_eq!(old(&listing, 365, None), Vec::<String>::new());
+        assert_eq!(old(&listing, 1, None), ["ses_old1", "ses_old2", "ses_kept", "ses_edge"]);
+        assert_eq!(old(&array, 30, None).len(), 3, "the array alone");
+        for nothing in ["", "\n"] {
+            assert_eq!(old_sessions(nothing, now, 30, None), Some(Vec::new()), "{nothing:?}");
+        }
+        // Something written that is not the list: none, so that it is said.
+        for not_one in ["not a list", "[1, 2", "{\"id\": \"ses_old1\"}", "Error: no database\n"] {
+            assert_eq!(old_sessions(not_one, now, 30, None), None, "{not_one:?}");
         }
         let many: Vec<Value> = (0..250).map(|i| json!({ "id": format!("ses_{i}"), "updated": 0 })).collect();
-        assert_eq!(old_sessions(&Value::Array(many).to_string(), now, 30, None).len(), MAX_PRUNED, "at most so many at a time");
+        assert_eq!(old(&Value::Array(many).to_string(), 30, None).len(), MAX_PRUNED, "at most so many at a time");
     }
 
     /// opencode's old conversations deleted at the service's start: listed with its own command, each deleted with
@@ -1472,7 +1489,7 @@ mod tests {
         let old = 1000u64;
         std::fs::write(
             &program,
-            format!("#!/bin/sh\necho \"$*\" >> \"$HOME/ran\"\ncase \"$2\" in list) [ -e \"$HOME/fail-list\" ] && {{ echo 'Error: no database' >&2; exit 1; }}; echo '[{{\"id\":\"ses_a1\",\"updated\":{old}}},{{\"id\":\"ses_b1\",\"updated\":{old}}},{{\"id\":\"ses_k1\",\"updated\":{old}}},{{\"id\":\"ses_n1\",\"updated\":{}}}]';; delete) [ \"$3\" = ses_b1 ] && {{ echo 'database is locked' >&2; exit 1; }}; echo \"Session $3 deleted\";; esac\n", 40 * DAY_MS),
+            format!("#!/bin/sh\necho \"$*\" >> \"$HOME/ran\"\ncase \"$2\" in list) [ -e \"$HOME/fail-list\" ] && {{ echo 'Error: no database' >&2; exit 1; }}; [ -e \"$HOME/odd-list\" ] && {{ echo 'something else'; exit 0; }}; echo '[{{\"id\":\"ses_a1\",\"updated\":{old}}},{{\"id\":\"ses_b1\",\"updated\":{old}}},{{\"id\":\"ses_k1\",\"updated\":{old}}},{{\"id\":\"ses_n1\",\"updated\":{}}}]';; delete) [ \"$3\" = ses_b1 ] && {{ echo 'database is locked' >&2; exit 1; }}; echo \"Session $3 deleted\";; esac\n", 40 * DAY_MS),
         )
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1484,7 +1501,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(home.join("ran")).unwrap(), "session list --format json --max-count 10000\nsession delete ses_a1\nsession delete ses_b1\n");
         std::fs::write(home.join("fail-list"), "").unwrap();
         assert_eq!(Engine::OpenCode.prune(&program, home, 30, None, 41 * DAY_MS, &given), (0, vec!["`opencode session list` ended with exit status: 1: Error: no database".to_string()]));
+        std::fs::remove_file(home.join("fail-list")).unwrap();
+        std::fs::write(home.join("odd-list"), "").unwrap();
+        assert_eq!(Engine::OpenCode.prune(&program, home, 30, None, 41 * DAY_MS, &given), (0, vec!["`opencode session list` wrote what is not its list of conversations, so none was deleted: something else".to_string()]));
         assert_eq!(Engine::ClaudeCode.prune(&program, home, 30, None, 41 * DAY_MS, &given), (0, Vec::new()));
-        assert_eq!(std::fs::read_to_string(home.join("ran")).unwrap().lines().count(), 4, "nothing run for Claude Code");
+        assert_eq!(std::fs::read_to_string(home.join("ran")).unwrap().lines().count(), 5, "nothing run for Claude Code");
     }
 }

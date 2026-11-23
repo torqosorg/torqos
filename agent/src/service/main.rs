@@ -51,6 +51,8 @@ struct Agent {
     now: Mutex<Now>,
     /// Whether `claude`, typed plainly, is a command here: what a person is told to type to sign in.
     plain: bool,
+    /// Where the machine says how this agent's home is limited (torq-wire's home.rs: /run/torq-agent-home/<person>.json).
+    home_file: PathBuf,
     /// How many days a conversation no one has touched is kept (`torq agent history days`): opencode's older ones
     /// are deleted at the start (`prune`), and a person whose agent's home is full is told it.
     history_days: u32,
@@ -327,6 +329,12 @@ impl Agent {
         // The person's own program checks them before it sends them; this is the same check, where it counts.
         if let Some(Err(why)) = instructions.map(torq_wire::agent::instructions_ok) {
             bail!("your instructions for your agent cannot be used: {why}. Nothing was asked. `torq agent instructions` shows them");
+        }
+        // Fail closed (ADR-060): where the home's limit is set and not in place, or nothing has said yet whether it
+        // is (modules/agent-home.sh), the engine is not started, and the person is told why and what an
+        // administrator can do.
+        if let Some(words) = self.home_limit().not_ready() {
+            bail!("{words}");
         }
         // A home with no room for what the engine writes (its limit reached, or the disk full): said, in words,
         // and the engine is not asked to fail in its own.
@@ -638,7 +646,8 @@ impl Agent {
     /// Delete the engine's conversations no one has touched for `history_days` days (engine.rs: `prune`), never
     /// the one kept: what was done, and what could not be, said in this unit's journal.
     fn prune(&self) {
-        if !self.program.is_file() {
+        // Nothing run as the agent, opencode included, while its home is not as it should be (fail closed, above).
+        if !self.program.is_file() || self.home_limit().not_ready().is_some() {
             return;
         }
         let keep = self.now().conversation.session.clone();
@@ -652,10 +661,19 @@ impl Agent {
         }
     }
 
+    /// How the machine says this agent's home is limited, read now (nothing read: nothing said, which keeps the
+    /// engine from starting).
+    fn home_limit(&self) -> torq_wire::home::Home {
+        match std::fs::read_to_string(&self.home_file) {
+            Ok(text) => torq_wire::home::parse(&text, |p| std::fs::read_to_string(p).ok()),
+            Err(_) => torq_wire::home::Home::Unknown,
+        }
+    }
+
     /// What the person is told when the agent's home has no room for what the engine writes (space.rs): none
     /// where it has. `asked`: whether the question is already with the engine.
     fn no_room(&self, asked: bool) -> Option<String> {
-        space::words(space::room(&self.home), self.engine.name(), &torq_wire::home::of(&self.person), self.history_days, asked)
+        space::words(space::room(&self.home), self.engine.name(), &self.home_limit(), self.history_days, asked)
     }
 
     /// Nothing of the engine outlives it: every other process in this service's own control group is
@@ -739,6 +757,7 @@ fn agent(args: &[String]) -> Result<Agent> {
         program: engine.program(&account),
         plain: Engine::plain_command(&tools),
         history_days: torq_wire::home::history_days(&tools),
+        home_file: PathBuf::from(torq_wire::home::path(person)),
         account,
         home,
         kept,
@@ -862,9 +881,14 @@ done
     fn agent_in(dir: &Path, uid: u32) -> Arc<Agent> {
         let state = dir.join("state");
         let _ = std::fs::create_dir(&state);
+        // The machine says its home has no limit to be had (as on a disk that is not btrfs): the agent may run.
+        let home_file = state.join("home.json");
+        if !home_file.exists() {
+            std::fs::write(&home_file, r#"{"state":"unlimited","limit":0,"why":"a test's"}"#).unwrap();
+        }
         let kept = kept::Kept::new(&state);
         let now = Now { conversation: kept.conversation(), generation: kept.generation(), starts: 0, engine: None, asking: None, early: 0 };
-        Arc::new(Agent { person: "alice".into(), uid, engine: Engine::ClaudeCode, program: dir.join("engine"), account: "torq-agent-alice".into(), home: dir.into(), kept, now: Mutex::new(now), plain: true, history_days: 30, procs: Some(dir.join("procs")), given: vec![("ANTHROPIC_BASE_URL".into(), "http://127.0.0.1:7801".into()), ("HTTPS_PROXY".into(), "http://127.0.0.1:7801".into())] })
+        Arc::new(Agent { person: "alice".into(), uid, engine: Engine::ClaudeCode, program: dir.join("engine"), account: "torq-agent-alice".into(), home: dir.into(), kept, now: Mutex::new(now), plain: true, history_days: 30, home_file, procs: Some(dir.join("procs")), given: vec![("ANTHROPIC_BASE_URL".into(), "http://127.0.0.1:7801".into()), ("HTTPS_PROXY".into(), "http://127.0.0.1:7801".into())] })
     }
 
     fn serving(a: &Arc<Agent>, sock: &Path) {
@@ -1455,6 +1479,25 @@ fi"#;
         assert!(matches!(&seen[0], Event::Error { text } if text.starts_with("Claude Code is not installed for your agent") && text.contains("`set torq agent tools claude-code`")), "{seen:?}");
         assert_eq!(seen[1..], [Event::Done { exit: 1 }]);
         assert_eq!(status(&sock), standing(false, 0, 1));
+    }
+
+    /// Fail closed (ADR-060): where the machine says the home's limit is set and not in place, or says nothing at all,
+    /// the engine is not started, and the person reads why; once the limit is in place, it answers.
+    #[test]
+    fn a_home_without_its_limit_starts_no_engine() {
+        let (a, sock, d) = agent("say hello; ok", me());
+        let file = d.path().join("state/home.json");
+        std::fs::write(&file, r#"{"state":"blocked","limit":10737418240,"why":"your agent's home (/var/lib/torq-agent-alice): it could not be copied into a subvolume of its own"}"#).unwrap();
+        let seen = talk(&sock, &[ask("hi")], done);
+        assert!(matches!(&seen[0], Event::Error { text } if text == "Your agent does not run: your agent's home (/var/lib/torq-agent-alice): it could not be copied into a subvolume of its own"), "{seen:?}");
+        assert_eq!(seen[1..], [Event::Done { exit: 1 }]);
+        std::fs::remove_file(&file).unwrap();
+        let seen = talk(&sock, &[ask("hi")], done);
+        assert!(matches!(&seen[0], Event::Error { text } if text.starts_with("Your agent does not run: TorqOS has not said whether its home has its limit")), "{seen:?}");
+        assert!(!d.path().join("starts").exists(), "no engine was started");
+        std::fs::write(&file, r#"{"state":"limited","limit":10737418240,"why":"","usage":""}"#).unwrap();
+        assert_eq!(talk(&sock, &[ask("hi")], done).last(), Some(&Event::Done { exit: 0 }));
+        drop(a);
     }
 
     /// What an engine says once it is being ended is not taken (a name for a conversation just forgotten would

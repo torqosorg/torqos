@@ -234,7 +234,7 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   `~/torq`; do not edit in another session's.
 - **Known limits** are in `docs/KNOWN-GAPS.md` (the desktop and launcher items 6zx and 6zy, and 6zz,
   `torq agent run`'s set-id sweep, are fixed; the agents' own are 6zzk to 6zzo, the approval flow's 6zzs, the bridge's 6zzt,
-  the old loop's removal 6zzu, the check of an agent's proposal 6zzv, what that check does not bound 6zzw, the model proxy and the agents' network 6zzx, opencode as the engine 6zzy, what an agent keeps 6zzz).
+  the old loop's removal 6zzu, the check of an agent's proposal 6zzv, what that check does not bound 6zzw, the model proxy and the agents' network 6zzx, opencode as the engine 6zzy, what an agent keeps 6zzza).
 
 ## Working here
 

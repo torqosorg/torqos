@@ -184,7 +184,7 @@ One consistent deletion, so nothing dead is left behind.
 - [ ] A local model (llama.cpp or Ollama) as opencode's provider.
 - [x] What an agent keeps, bounded (the owner, 2026-11-18: "how is the agent history not going to grow huge"):
       `torq agent history days` and `torq agent home limit`. (Built 2026-11-18 on `work/harness-p4h`, ADR-060,
-      KNOWN-GAPS 6zzz. Below.)
+      KNOWN-GAPS 6zzza. Below.)
 - [x] A build of opencode that TorqOS can pin and that runs on the check host. (Upstream's baseline release,
       `opencode/package.nix`, ADR-058 1.)
 - [ ] One full check.
@@ -782,7 +782,7 @@ owner, 2026-11-18, "we do need to think about custom harnesses in the future but
   each proposal is slow under load; 218 s alone), `desktop-agent` (the owner's login not at COSMIC's panel in 30 s,
   as in phase 3's full check; 537 s alone) and `desktop` (no approval dialog seen; 542 s alone). Every other check
   passed in the full run. Merged to `main`. Not run: opencode with a real model, on the laptop or on a desktop.
-- 2026-11-18, **what an agent keeps, bounded** (ADR-060; KNOWN-GAPS 6zzz; on `work/harness-p4h`, not merged, no full
+- 2026-11-18, **what an agent keeps, bounded** (ADR-060; KNOWN-GAPS 6zzza; on `work/harness-p4h`, not merged, no full
   check). `torq agent history days` (30): Claude Code's `cleanupPeriodDays` in the agents' managed settings; opencode's
   old conversations deleted by the bridge at its start with opencode's own `session list` and `session delete`.
   `torq agent home limit` (10G): each agent's home a btrfs subvolume with a simple-quota limit, made at the machine's

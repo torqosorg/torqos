@@ -160,7 +160,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("its sandbox: alice's agent, no privilege, every home and runtime directory out of reach"):
         want = {
-            "User": "torq-agent-alice", "Group": "torq-agent-alice", "ProtectHome": "yes", "PrivateTmp": "yes",
+            "User": "torq-agent-alice", "Group": "torq-agent-alice", "ProtectHome": "yes", "PrivateTmp": "no",
             "NoNewPrivileges": "yes", "CapabilityBoundingSet": "", "AmbientCapabilities": "", "ProtectSystem": "strict",
             "LockPersonality": "yes", "RestrictNamespaces": "yes", "ProtectProc": "invisible", "PrivateIPC": "yes",
             "PrivateUsers": "no", "RestrictAddressFamilies": "AF_INET AF_INET6 AF_NETLINK AF_UNIX", "StandardInput": "socket",
@@ -295,7 +295,10 @@ pkgs.testers.runNixOSTest {
         # /dev/shm is the unit's own: what another account left in the machine's is not there (the control,
         # above: the same account outside the service reads it), and what the engine writes there is.
         assert seen["/dev/shm/outside"] == "FileNotFoundError" and seen["/dev/shm"] == [] and seen["write /dev/shm"] == "written", seen
-        assert "TemporaryFileSystem=/dev/shm:mode=1777,nosuid,nodev\n" in machine.succeed(f"systemctl cat {unit}")
+        # And /tmp and /var/tmp likewise, in memory, never on the disk its home is on (ADR-060).
+        text = machine.succeed(f"systemctl cat {unit}")
+        for fs in ["/dev/shm", "/tmp", "/var/tmp"]:
+            assert f"TemporaryFileSystem={fs}:mode=1777,nosuid,nodev,size=1G\n" in text, text
         # What is so, recorded: the engine has the service's uid, and can write where the service keeps the
         # conversation's name (so the service trusts nothing it finds there: agent/src/service/kept.rs).
         assert seen["write state"] == "written", seen

@@ -8,11 +8,13 @@
  * ABI: a program of another (32-bit x86, whose socketcall hides the family from a filter) is ended, as the
  * service's SystemCallArchitectures=native ends it.
  *
- * And it keeps a program run as an agent from making a btrfs subvolume of its own (below: the limit on its home).
+ * And it keeps a program run as an agent from making a btrfs subvolume of its own, or sharing a file's blocks
+ * into another (below: the limit on its home).
  *
  * Writes the filter (BPF) to its standard output. */
 #include <errno.h>
 #include <linux/btrfs.h>
+#include <linux/fs.h>
 #include <seccomp.h>
 #include <stdio.h>
 #include <sys/socket.h>
@@ -57,6 +59,16 @@ int main(void) {
     static const unsigned long subvolume_requests[] = { BTRFS_IOC_SUBVOL_CREATE, BTRFS_IOC_SUBVOL_CREATE_V2, BTRFS_IOC_SNAP_CREATE, BTRFS_IOC_SNAP_CREATE_V2 };
     for (unsigned i = 0; i < sizeof subvolume_requests / sizeof subvolume_requests[0]; i++)
         rc |= seccomp_rule_add(ctx, SCMP_ACT_ERRNO(EPERM), SCMP_SYS(ioctl), 1, SCMP_A1(SCMP_CMP_MASKED_EQ, 0xffffffffUL, subvolume_requests[i] & 0xffffffffUL));
+    /* And no file's blocks shared into another (ADR-060, the security reader, 2026-11-22). btrfs's simple quotas
+     * charge a block to the subvolume that first wrote it, so a file cloned into the home from anywhere else on the
+     * disk would cost the home nothing: FICLONE and FICLONERANGE (btrfs's own CLONE and CLONE_RANGE are the same
+     * numbers) and FIDEDUPERANGE are refused (EOPNOTSUPP, as a file system without them answers: `cp` and the like
+     * then copy), and copy_file_range is refused as across file systems (EXDEV), so a program reads and writes
+     * instead: what it copies is written anew, and counted. */
+    static const unsigned long clone_requests[] = { FICLONE, FICLONERANGE, FIDEDUPERANGE };
+    for (unsigned i = 0; i < sizeof clone_requests / sizeof clone_requests[0]; i++)
+        rc |= seccomp_rule_add(ctx, SCMP_ACT_ERRNO(EOPNOTSUPP), SCMP_SYS(ioctl), 1, SCMP_A1(SCMP_CMP_MASKED_EQ, 0xffffffffUL, clone_requests[i] & 0xffffffffUL));
+    rc |= seccomp_rule_add(ctx, SCMP_ACT_ERRNO(EXDEV), SCMP_SYS(copy_file_range), 0);
     if (rc != 0 || seccomp_export_bpf(ctx, STDOUT_FILENO) != 0) {
         fprintf(stderr, "agent-socket-families: the filter could not be made\n");
         return 1;

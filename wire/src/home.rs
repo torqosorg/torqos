@@ -17,7 +17,7 @@ pub fn path(person: &str) -> String {
     format!("{DIR}/{person}.json")
 }
 
-/// What the unit wrote (modules/agent-home.sh): `state` is `limited`, `later` or `unlimited`; `limit` in bytes, as
+/// What the unit wrote (modules/agent-home.sh): `state` is `limited`, `blocked` or `unlimited`; `limit` in bytes, as
 /// the configuration says it; `why`, where there is no limit or not yet; `usage`, where the kernel says what the
 /// home holds.
 #[derive(Deserialize)]
@@ -35,8 +35,9 @@ struct Written {
 pub enum Home {
     /// A limit holds: what it is (bytes), and what the home holds now (none: the kernel's count was not read).
     Limited { limit: u64, used: Option<u64> },
-    /// The limit holds from the machine's next start (the home is not yet a subvolume of its own): what it will be.
-    Later { limit: u64, why: String },
+    /// A limit is set, on btrfs, and is not in place (the home is not yet a subvolume of its own, it could not be
+    /// made one, …): why. The agent does not run (fail closed: modules/agent-home.sh).
+    Blocked { why: String },
     /// No limit, and why not.
     Unlimited { why: String },
     /// Nothing said: the unit has not run, or what it wrote is not as it writes it.
@@ -65,7 +66,7 @@ pub fn parse(text: &str, read: impl Fn(&str) -> Option<String>) -> Home {
             let limit = number("max_referenced").filter(|l| *l > 0).unwrap_or(w.limit);
             Home::Limited { limit, used: number("referenced") }
         }
-        "later" => Home::Later { limit: w.limit, why },
+        "blocked" => Home::Blocked { why },
         "unlimited" => Home::Unlimited { why },
         _ => Home::Unknown,
     }
@@ -115,9 +116,20 @@ impl Home {
             Home::Limited { limit, used: Some(used) } if self.full() => format!("Full: {} of its limit of {} (`torq agent home limit`)", size(*used), size(*limit)),
             Home::Limited { limit, used: Some(used) } => format!("{} used of its limit of {} (`torq agent home limit`)", size(*used), size(*limit)),
             Home::Limited { limit, used: None } => format!("Limited to {} (`torq agent home limit`); how much it holds could not be read", size(*limit)),
-            Home::Later { limit, why } => format!("Not limited yet: {why} (to {}, `torq agent home limit`)", size(*limit)),
+            Home::Blocked { why } => format!("Its limit is not in place, so your agent does not run: {why}"),
             Home::Unlimited { why } => format!("No limit: {why}"),
             Home::Unknown => "Not known: nothing on this machine has said (an administrator can read why: journalctl -u torq-agent-homes)".to_string(),
+        }
+    }
+
+    /// Why the agent may not run now, if it may not (fail closed, ADR-060): its limit is set and not in place, or
+    /// nothing has said yet whether it is. The agent's service asks its engine nothing then, and `torq agent run`
+    /// runs nothing (modules/agent-run.sh reads the same file).
+    pub fn not_ready(&self) -> Option<String> {
+        match self {
+            Home::Limited { .. } | Home::Unlimited { .. } => None,
+            Home::Blocked { why } => Some(format!("Your agent does not run: {why}")),
+            Home::Unknown => Some("Your agent does not run: TorqOS has not said whether its home has its limit (torq-agent-homes has not finished, or failed). If it stays so, an administrator can read why: journalctl -u torq-agent-homes".to_string()),
         }
     }
 }
@@ -174,11 +186,16 @@ mod tests {
         assert!(usage_ok(USAGE));
     }
 
-    /// Later, none, or nothing said: each in words; what the unit wrote cleaned and cut.
+    /// Blocked, none, or nothing said: each in words; what the unit wrote cleaned and cut. Blocked and nothing said
+    /// keep the agent from running (fail closed); a limit in place or none to be had do not.
     #[test]
-    fn later_none_and_unknown_in_words() {
-        let h = parse(&written("later", "", "its home becomes a subvolume of its own at the machine's next start"), |_| None);
-        assert_eq!(h.line(), "Not limited yet: its home becomes a subvolume of its own at the machine's next start (to 10 GB, `torq agent home limit`)");
+    fn blocked_none_and_unknown_in_words() {
+        let h = parse(&written("blocked", "", "your agent's home (/var/lib/torq-agent-alice): it becomes a subvolume of its own at the machine's next start"), |_| None);
+        assert_eq!(h.line(), "Its limit is not in place, so your agent does not run: your agent's home (/var/lib/torq-agent-alice): it becomes a subvolume of its own at the machine's next start");
+        assert!(h.not_ready().unwrap().starts_with("Your agent does not run: your agent's home"));
+        assert!(Home::Unknown.not_ready().unwrap().contains("journalctl -u torq-agent-homes"));
+        assert_eq!(Home::Limited { limit: 1, used: None }.not_ready(), None);
+        assert_eq!(Home::Unlimited { why: "off".into() }.not_ready(), None);
         let h = parse(&written("unlimited", "", "the disk is ext4 \u{1b}[2J"), |_| None);
         assert!(matches!(&h, Home::Unlimited { why } if !why.contains('\u{1b}')), "{h:?}");
         assert!(h.line().starts_with("No limit: the disk is ext4"));

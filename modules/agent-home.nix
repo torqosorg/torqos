@@ -5,14 +5,17 @@
 #   settings an account cannot override (`cleanupPeriodDays`, /etc/torq/claude-code/managed-settings.json:
 #   modules/model-proxy.nix); it sweeps its own transcripts. opencode has no such setting: the agent's service
 #   deletes its old conversations at its start, through opencode's own `session delete` (agent/src/service).
-# - `torq agent home limit` (10G): the most the agent's home (/var/lib/torq-agent-<person>) may hold, a hard
-#   limit, btrfs's own. torq-agent-homes.service makes each home a subvolume of its own, at a start of the
-#   machine, and sets that subvolume's quota (modules/agent-home.sh). On another file system there is no limit,
-#   and the person is told so (`show system agent`, the Agent page).
+# - `torq agent home limit` (10G; `off`): the most the agent's home (/var/lib/torq-agent-<person>) may hold, a hard
+#   limit, btrfs's own. torq-agent-homes.service makes each home a subvolume of its own from the start (one made
+#   before this TorqOS is converted at a start of the machine), and sets that subvolume's quota
+#   (modules/agent-home.sh); what the agent's service keeps, which its engine can write too, gets 256 MiB. On
+#   another file system there is no limit, and the person is told so (`show system agent`, the Agent page). Where
+#   the limit is set on btrfs and is not in place, the agent does not run (fail closed), and says why.
 #
 # Both are `torq.*`, so never the agent's to propose (ADR-041), and the agent cannot change its quota itself:
-# that is root's, and it may not make a subvolume of its own, whose writes the home's quota would not count
-# (modules/agent-socket-families.c).
+# that is root's; it may not make a subvolume of its own, nor share another file's blocks into its home (a clone),
+# neither of which the quota would count (modules/agent-socket-families.c); and it has no other place to write on
+# that disk (its /tmp and /var/tmp are in memory: modules/agent.nix, modules/agent-run.sh).
 { config, lib, pkgs, ... }:
 
 let
@@ -22,9 +25,12 @@ let
   sizeMatch = builtins.match "([1-9][0-9]*)([MGT])" cfg.home.limit;
   unit = { M = 1048576; G = 1073741824; T = 1099511627776; };
   limitBytes = lib.toInt (builtins.elemAt sizeMatch 0) * unit.${builtins.elemAt sizeMatch 1};
+  # What each agent's service keeps (/var/lib/torq-agent-memory/<person>: the conversation's name, its count), writable
+  # by its engine too (the same account): a limit of its own, 256 MiB, far more than it ever holds.
+  memoryLimit = 256 * unit.M;
   homes = pkgs.writeShellApplication {
     name = "torq-agent-homes";
-    runtimeInputs = [ pkgs.btrfs-progs pkgs.coreutils pkgs.util-linux pkgs.procps config.systemd.package ];
+    runtimeInputs = [ pkgs.btrfs-progs pkgs.coreutils pkgs.findutils pkgs.util-linux pkgs.procps config.systemd.package ];
     text = builtins.readFile ./agent-home.sh;
   };
 in
@@ -44,41 +50,48 @@ in
 
   options.torq.agent.home.limit = lib.mkOption {
     # At most six digits: in bytes, a number Nix holds whatever the unit (999999T is less than 2^63).
-    type = lib.types.strMatching "[1-9][0-9]{0,5}[MGT]";
+    type = lib.types.strMatching "off|[1-9][0-9]{0,5}[MGT]";
+    # On by default, at 10G: the owner's choice, 2026-11-22 (ADR-060).
     default = "10G";
     example = "20G";
     description = ''
       The most each agent's home (/var/lib/torq-agent-<person>: its conversations, its sign-in, what it
-      downloads or makes there) may hold: a number and M, G or T (a G is 1024 M), at least 100M. 10G by
-      default. Past it, what your agent writes there fails, and your agent says so; deleting still works. Only
-      on btrfs, the file system TorqOS installs: each agent's home is made a subvolume of its own when the
-      machine starts, and the disk's quotas are turned on, in their simple mode (only these homes have a
-      limit; nothing else on the disk does). Elsewhere there is no limit, and your agent's page says so. A
-      changed limit holds at once. The folders you share with your agent are yours, and not under it.
+      downloads or makes there) may hold: a number and M, G or T (a G is 1024 M), at least 100M; or `off`. 10G
+      by default. Past it, what your agent writes there fails, and your agent says so; deleting still works.
+      Only on btrfs, the file system TorqOS installs: each agent's home is a subvolume of its own (one made
+      before this TorqOS is made one when the machine starts), and the disk's quotas are turned on, in their
+      simple mode (only the agents' homes, and what their services keep, have a limit; nothing else on the
+      disk does). Elsewhere there is no limit, and your agent's page says so. Where the limit is set on btrfs
+      and cannot be put in place, your agent does not run, and says why. A changed limit holds at once. `off`:
+      no limit, and no quota is ever turned on. The folders you share with your agent are yours, and not
+      under it.
     '';
   };
 
   config = lib.mkIf (agents != { }) {
     assertions = [{
-      assertion = limitBytes >= 100 * unit.M;
-      message = "torq.agent.home.limit: ${cfg.home.limit} is less than an agent's home needs (its sign-in, its settings, a conversation): at least 100M.";
+      assertion = cfg.home.limit == "off" || limitBytes >= 100 * unit.M;
+      message = "torq.agent.home.limit: ${cfg.home.limit} is less than an agent's home needs (its sign-in, its settings, a conversation): at least 100M (or off).";
     }];
 
-    # Each agent's home made a subvolume of its own with its limit, at each start of the machine before anyone
-    # can log in (so nothing runs as an agent yet), and again at each change of the configuration (the limit,
-    # the people): a home made since the machine started is limited from its next start, and said so.
+    # Each agent's places (its home, what its service keeps) made, or made subvolumes of their own, with their
+    # limits: at each start of the machine and again at each change of the configuration (the limit, the people).
+    # People can log in meanwhile; only what runs as an agent waits for it: the agent's service (After=, in
+    # modules/agent.nix) and `torq agent run` (which refuses until this is active, modules/agent-run.sh).
     systemd.services.torq-agent-homes = {
       description = "TorqOS: each agent's home, with its limit (ADR-060)";
       wantedBy = [ "multi-user.target" ];
       after = [ "local-fs.target" ];
-      before = [ "systemd-user-sessions.service" ];
+      before = [ "multi-user.target" ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
+        # A home made a subvolume is copied: at most an hour, and what was cut short is undone at the next run.
+        TimeoutStartSec = "1h";
         # What it made of each home, one file a person, everyone's to read (torq-wire's home.rs).
         RuntimeDirectory = "torq-agent-home";
         RuntimeDirectoryMode = "0755";
-        ExecStart = "${homes}/bin/torq-agent-homes ${toString limitBytes} ${lib.concatStringsSep " " (lib.mapAttrsToList (agent: person: "${agent}:${person}") agents)}";
+        ExecStart = "${homes}/bin/torq-agent-homes ${if cfg.home.limit == "off" then "off" else toString limitBytes} ${toString memoryLimit} ${lib.concatStringsSep " " (lib.mapAttrsToList (agent: person: "${agent}:${person}") agents)}";
       };
     };
   };

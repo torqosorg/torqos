@@ -93,10 +93,11 @@ an agent account:
   agent. And no descriptor of the person's terminal reaches it but the ones the launcher names.
 - **What an agent keeps has a limit it cannot change** (ADR-060, built on `work/harness-p4h`): on btrfs, the
   file system TorqOS installs, each agent's home is a subvolume of its own with a quota (`torq agent home limit`,
-  10G by default), so an agent cannot fill the disk your files are on through its home. The quota is root's;
-  no program run as an agent may make a subvolume of its own (which the quota would not count); the setting is
-  `torq.*`, never an agent's to propose. Not under it: the service's private `/tmp` and the bridge's own folder
-  (KNOWN-GAPS 6zzz). On another file system there is no limit, and TorqOS says so.
+  10G by default), and so is what its service keeps (256 MiB), so an agent cannot fill the disk your files are
+  on. The quota is root's; no program run as an agent may make a subvolume of its own, or clone another file's
+  blocks into its home (neither of which the quota would count); its `/tmp` and `/var/tmp` are in memory; the
+  setting is `torq.*`, never an agent's to propose. Where the limit is set and cannot be put in place, the agent
+  does not run, and says why. On another file system there is no limit, and TorqOS says so (KNOWN-GAPS 6zzza).
 - **An agent is never the person at the machine.** polkit refuses every agent account every action, and
   `torq agent run` runs outside the person's login session: an agent cannot power the machine off, change
   its network through NetworkManager, or turn on lingering for itself (which would give it a user manager
