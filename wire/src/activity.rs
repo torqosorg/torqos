@@ -141,6 +141,10 @@ pub struct Request {
     /// (without its query), never a token.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<String>,
+    /// Whether the model asked is the one on this machine (`torq agent local model`, ADR-061: `POST
+    /// /local/v1/chat/completions`, the OpenAI shape of request), not Anthropic's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
 }
 
 /// A request's `system` field, the engine's instructions to its model.
@@ -174,7 +178,8 @@ pub enum Outcome {
     NoKey,
     /// Not passed on: TorqOS refused it (its words in `error`): it asked the model's service to reach the network for
     /// the agent (its own tools, MCP servers) while the agent's web is closed, or it was to be given the key and could
-    /// not be read.
+    /// not be read; or it asked the local model anything but its one way (ADR-061), or a local model where there is
+    /// none.
     Refused,
 }
 

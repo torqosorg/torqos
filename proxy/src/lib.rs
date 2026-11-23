@@ -17,6 +17,7 @@
 #![forbid(dead_code)]
 
 pub mod key;
+pub mod local;
 pub mod outside;
 pub mod policy;
 pub mod read;
@@ -103,6 +104,8 @@ pub const HOP: [&str; 9] = ["connection", "keep-alive", "proxy-authenticate", "p
 const SESSION: &str = "x-claude-code-session-id";
 const AGENT_ID: &str = "x-claude-code-agent-id";
 const PARENT_AGENT_ID: &str = "x-claude-code-parent-agent-id";
+/// opencode's name for its conversation (ADR-058, ADR-061): taken as the conversation where Claude Code's is not given.
+const OPENCODE_SESSION: &str = "x-session-affinity";
 
 /// An agent's account, and the person it serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +127,8 @@ pub struct Settings {
     pub hosts: Vec<String>,
     /// Whether the web is open to them.
     pub web: bool,
+    /// Whether a local model answers on this machine (ADR-061), at `local::SOCKET`.
+    pub local: bool,
 }
 
 /// The agents by uid, as `/etc/passwd` (its text) has them. Each must be what an agent's account is: named for
@@ -222,6 +227,8 @@ pub struct Proxy {
     pub conversations: Mutex<read::Conversations>,
     /// The model's key for each agent whose requests ask for TorqOS's (ADR-059), held a short while.
     pub keys: key::Keys,
+    /// Where the local model listens, where there is one (ADR-061, `local::SOCKET`).
+    pub local: Option<std::path::PathBuf>,
 }
 
 /// Words of the proxy's own, as an answer.
@@ -353,6 +360,8 @@ impl Proxy {
             self.connect(agent, port, permit, req).await
         } else if req.uri().scheme().is_some() {
             words(StatusCode::FORBIDDEN, "TorqOS: your agent reaches sites as HTTPS only. A plain HTTP address is refused.\n".to_string())
+        } else if local::is_local(req.uri().path()) {
+            self.local(agent, permit, req).await
         } else {
             self.relay(agent, permit, req).await
         }
@@ -419,18 +428,7 @@ impl Proxy {
         // passed on and recorded as a line (what, when, how much), not read.
         let messages = parts.method == Method::POST && (path == "/v1/messages" || path.starts_with("/v1/messages/"));
         let packed = parts.headers.contains_key(CONTENT_ENCODING);
-        let named = |h: &str| parts.headers.get(h).and_then(|v| v.to_str().ok()).and_then(activity::name);
-        let mut line = activity::Request {
-            time: time::rfc3339(time::now()),
-            agent: agent.account,
-            person: agent.person,
-            session: named(SESSION),
-            agent_id: named(AGENT_ID),
-            parent_agent_id: named(PARENT_AGENT_ID),
-            method: parts.method.as_str().chars().take(16).collect(),
-            path: path.chars().filter(|c| c.is_ascii_graphic()).take(activity::MAX_NAME).collect(),
-            ..Default::default()
-        };
+        let mut line = begun(agent, &parts);
         if messages && packed {
             line.unread.push("the request was not read: its body was compressed".to_string());
         }
@@ -531,6 +529,84 @@ impl Proxy {
     }
 }
 
+impl Proxy {
+    /// A request to the local model (ADR-061, `local`): `POST /local/v1/chat/completions` passed to its socket as `POST
+    /// /v1/chat/completions` with only the headers it needs, its answer passed back as it streams, one line recorded
+    /// when it has ended (the model marked as the local one). Anything else under `/local`, or a local model where
+    /// there is none, refused in words and recorded.
+    async fn local(self: Arc<Self>, agent: Agent, permit: OwnedSemaphorePermit, req: Request<Incoming>) -> Response<Passed> {
+        let (parts, body) = req.into_parts();
+        let mut line = begun(agent, &parts);
+        line.local = true;
+        let refused = match &self.local {
+            None => Some(local::NONE.to_string()),
+            Some(_) if !local::allowed(&parts.method, parts.uri.path()) => Some(local::refusal(&line.method, &line.path)),
+            Some(_) => None,
+        };
+        let (Some(socket), None) = (self.local.clone(), refused.as_ref()) else {
+            let why = refused.unwrap_or_default();
+            line.outcome = Outcome::Refused;
+            line.error = Some(why.trim_end().chars().take(activity::MAX_TEXT).collect());
+            let person = line.person.clone();
+            self.recorder.write(&person, Line::Request(line));
+            drop(permit);
+            return words(StatusCode::NOT_FOUND, why);
+        };
+        let mut out = Request::builder().method(Method::POST).uri(local::ASKED_AS).header(HOST, "localhost");
+        for h in local::PASSED {
+            for v in parts.headers.get_all(h) {
+                out = out.header(h, v);
+            }
+        }
+        let asked = Arc::new(Mutex::new(read::Asked::local(&self.budget)));
+        let Ok(out) = out.body(Asking { inner: Sent::streamed(body), asked: asked.clone() }) else {
+            return words(StatusCode::BAD_REQUEST, "TorqOS: the request could not be passed on as it is.\n".into());
+        };
+        let mut job = Job { proxy: self.clone(), line, asked, started: Instant::now(), _permit: permit };
+        match send_local(&socket, out).await {
+            Ok(answer) => {
+                let (mut parts, body) = answer.into_parts();
+                job.line.status = Some(parts.status.as_u16());
+                let said = |h| parts.headers.get(h).and_then(|v: &HeaderValue| v.to_str().ok());
+                let reading = read::Answer::local(said(CONTENT_TYPE), said(CONTENT_ENCODING), &self.budget);
+                for h in HOP {
+                    parts.headers.remove(h);
+                }
+                Response::from_parts(parts, Answering { inner: body, reading: Some((job, reading)) }.boxed())
+            }
+            Err(e) => {
+                job.finish(Outcome::NotReached, None);
+                words(StatusCode::BAD_GATEWAY, format!("TorqOS: the local model on this machine was not reached through the model proxy ({e}). It may still be starting; an administrator can look: systemctl status torq-llm.\n"))
+            }
+        }
+    }
+}
+
+/// The request sent to the local model's socket, and its answer's beginning: one connection for each request.
+async fn send_local(socket: &Path, req: Request<Asking>) -> Result<Response<Incoming>, String> {
+    let unix = tokio::time::timeout(CONNECT_WAIT, tokio::net::UnixStream::connect(socket)).await.map_err(|_| "it did not answer in time".to_string())?.map_err(|e| e.to_string())?;
+    let (mut sender, connection) = hyper::client::conn::http1::Builder::new().handshake(TokioIo::new(unix)).await.map_err(|e| e.to_string())?;
+    tokio::spawn(connection);
+    sender.send_request(req).await.map_err(|e| e.to_string())
+}
+
+/// A request's line as it begins: when, whose (by the kernel's word), the engine's names for its conversation and its
+/// helpers, what was asked (never the part after a `?`).
+fn begun(agent: Agent, parts: &hyper::http::request::Parts) -> activity::Request {
+    let named = |h: &str| parts.headers.get(h).and_then(|v| v.to_str().ok()).and_then(activity::name);
+    activity::Request {
+        time: time::rfc3339(time::now()),
+        agent: agent.account,
+        person: agent.person,
+        session: named(SESSION).or_else(|| named(OPENCODE_SESSION)),
+        agent_id: named(AGENT_ID),
+        parent_agent_id: named(PARENT_AGENT_ID),
+        method: parts.method.as_str().chars().take(16).collect(),
+        path: parts.uri.path().chars().filter(|c| c.is_ascii_graphic()).take(activity::MAX_NAME).collect(),
+        ..Default::default()
+    }
+}
+
 /// One request under way: what its line will say, and what is needed to write it.
 struct Job {
     proxy: Arc<Proxy>,
@@ -556,7 +632,7 @@ impl Job {
         // Set against what its conversation sent before: the instructions the same as last time (their text then
         // left out), and for a turn of the conversation itself (not a count of its tokens, say), what came before
         // changed.
-        let turn = self.line.method == "POST" && self.line.path == "/v1/messages";
+        let turn = self.line.method == "POST" && (self.line.path == "/v1/messages" || self.line.path == local::CHAT);
         self.proxy.conversations.lock().unwrap_or_else(|e| e.into_inner()).compare(&mut self.line, shape, turn);
         let person = self.line.person.clone();
         self.proxy.recorder.write(&person, Line::Request(self.line));
@@ -688,6 +764,10 @@ impl Body for Answering {
                 if let (Some(data), Some((_, answer))) = (frame.data_ref(), self.reading.as_mut()) {
                     answer.feed(data);
                 }
+                // An answer of a known length has ended with its last byte: hyper does not ask for more after it.
+                if self.inner.is_end_stream() {
+                    self.end(Outcome::Complete);
+                }
             }
             Poll::Ready(Some(Err(_))) => self.end(Outcome::Interrupted),
             Poll::Ready(None) => self.end(Outcome::Complete),
@@ -764,12 +844,13 @@ fn start(settings: &Path) -> Result<(), String> {
         budget: read::Budget::new(RECORD_BUDGET),
         conversations: Mutex::default(),
         keys: key::Keys::new(key::broker(), Duration::from_secs(torq_wire::secrets::MODEL_KEY_SECONDS), Duration::from_secs(key::NONE_SECONDS)),
+        local: settings.local.then(|| local::SOCKET.into()),
     });
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     let listener = inherited(listenfd::ListenFd::from_env().take_tcp_listener(0), port)?;
     runtime.block_on(async {
         let listener = TcpListener::from_std(listener).map_err(|e| format!("the listening socket from systemd: {e}"))?;
-        eprintln!("torq-model-proxy: listening on 127.0.0.1:{port} for {} agent account(s); the web is {} to them, {} site(s) listed", proxy.agents.len(), if proxy.policy.web { "open" } else { "closed" }, proxy.policy.hosts.len());
+        eprintln!("torq-model-proxy: listening on 127.0.0.1:{port} for {} agent account(s); the web is {} to them, {} site(s) listed; {}", proxy.agents.len(), if proxy.policy.web { "open" } else { "closed" }, proxy.policy.hosts.len(), if proxy.local.is_some() { "a local model is asked at /local/v1/chat/completions" } else { "no local model" });
         proxy.serve(listener).await.map_err(|e| e.to_string())
     })
 }
