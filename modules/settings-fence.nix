@@ -41,6 +41,9 @@ rec {
     # The model proxy's own (ADR-057): what it is built from, where it listens. The owner's settings for it
     # are `torq.agent.network.*`, which are the tree's.
     [ "torq" "modelProxy" ]
+    # The local model's own (ADR-061): what it runs with, the catalogue of models. The owner's settings for it are
+    # `torq.agent.local.*`, which are the tree's.
+    [ "torq" "localModel" ]
     [ "torq" "schema" ]
     [ "torq" "nixosSchema" ]
     [ "torq" "releases" ]

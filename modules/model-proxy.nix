@@ -39,6 +39,8 @@ let
     inherit (cfg) port;
     inherit agents;
     inherit (net) hosts web;
+    # Whether a local model answers here (modules/local-model.nix, ADR-061): where it is, the proxy's own constant.
+    local = config.torq.localModel.socket != null;
   });
   secretsPort = 7800; # wire/src/secrets.rs, `PORT`
   nft = lib.getExe pkgs.nftables;
@@ -360,8 +362,7 @@ in
       description = "TorqOS model proxy: what the agents ask their model, recorded; the sites they may reach (ADR-057)";
       wantedBy = [ "multi-user.target" ];
       requires = [ "torq-model-proxy.socket" ];
-      after = [ "torq-model-proxy.socket" "network.target" "systemd-tmpfiles-setup.service" ];
-      # Restarted for as long as it fails, never given up on: a service that reaches systemd's limit of starts
+      after = [ "torq-model-proxy.socket" "network.target" "systemd-tmpfiles-setup.service" ];      # Restarted for as long as it fails, never given up on: a service that reaches systemd's limit of starts
       # puts its socket in the failed state, and a failed socket's port is free again.
       unitConfig.StartLimitIntervalSec = 0;
       serviceConfig = {

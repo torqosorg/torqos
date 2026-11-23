@@ -16,6 +16,7 @@
     ./broker.nix
     ./agent.nix
     ./model-proxy.nix
+    ./local-model.nix
     ./strict.nix
     ./dev.nix
     ./packages.nix

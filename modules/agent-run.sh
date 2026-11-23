@@ -288,6 +288,12 @@ systemd-run --scope --slice=torq-agents.slice --expand-environment=no --quiet --
   while IFS="=" read -r name value; do
     sandbox+=(--setenv "$name" "$value")
   done < /etc/torq/agent-environment
+  # The socket of the local model, where there is one (ADR-061): asked through the model proxy, which records it,
+  # never directly. Its directory admits only its own account and the proxy, and is hidden here as well (it is there
+  # from boot wherever a local model is set, modules/local-model.nix).
+  if [ -d /run/torq-llm ]; then
+    sandbox+=(--tmpfs /run/torq-llm)
+  fi
   # TorqOS linked into the coding tools the owner chose (torq agent tools; ADR-051 5 and 7): its MCP server and
   # skill in the settings of Claude Code, in the home of the agent — done as the agent in its sandbox (the
   # memory of the services and the credentials hidden), never as root, so nothing is written there with

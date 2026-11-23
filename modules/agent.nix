@@ -172,7 +172,9 @@ let
       # still found, in /etc/passwd.
       # And avahi's own socket (mDNS: a name looked up on the local network, for anyone who asks; its bus name is
       # refused to the agents too, modules/model-proxy.nix).
-      InaccessiblePaths = [ "-/run/credentials" "-/run/nscd" "-/run/systemd/resolve" "-/run/avahi-daemon" ];
+      # And the local model's socket (ADR-061): asked through the model proxy, which records it, and never directly
+      # (its directory's group is the proxy's; this hides it as well).
+      InaccessiblePaths = [ "-/run/credentials" "-/run/nscd" "-/run/systemd/resolve" "-/run/avahi-daemon" "-/run/torq-llm" ];
       # Claude Code's settings for the agents, where Claude Code looks for the settings an account cannot
       # override (/etc/claude-code): shown there in this unit only, never to a person's own Claude Code.
       BindReadOnlyPaths = [ "/etc/torq/claude-code:/etc/claude-code" ];
@@ -251,19 +253,40 @@ let
   #   sits at it to be asked. opencode's own defaults ask before it reads `.env` files, works outside its folder,
   #   or repeats a tool call: allowed here. (Its tools that reach other sites, repo_clone and repo_overview, stay
   #   as opencode has them: refused.)
-  opencodeSettings = builtins.toJSON {
+  # - Where a local model is set (`torq agent local model`, ADR-061): a second provider, `local`, the model on this
+  #   machine, asked through the model proxy too (`/local/v1`, its OpenAI-shaped API; no key), told the context
+  #   llama.cpp runs it with and the most it may ask for in one answer, and never timed out (a first question on the
+  #   processor alone can take minutes). Which of the two opencode starts with is `torq agent opencodeModel`; the
+  #   agent can choose the other in a conversation, and either way each request is recorded.
+  local = config.torq.localModel.opencode;
+  opencodeModel = if cfg.opencodeModel != null then cfg.opencodeModel else if local != null then "local" else "anthropic";
+  opencodeSettings = builtins.toJSON ({
     autoupdate = false;
     share = "disabled";
-    enabled_providers = [ "anthropic" ];
-    provider.anthropic.options = {
-      baseURL = "${proxy.agentEnvironment.ANTHROPIC_BASE_URL}/v1";
-      # The placeholder (wire/src/secrets.rs, MODEL_KEY_PLACEHOLDER: one file, read by both): the proxy puts the
-      # person's key in its place (ADR-059).
-      apiKey = lib.removeSuffix "\n" (builtins.readFile ../wire/model-key-placeholder);
+    enabled_providers = [ "anthropic" ] ++ lib.optional (local != null) "local";
+    provider = {
+      anthropic.options = {
+        baseURL = "${proxy.agentEnvironment.ANTHROPIC_BASE_URL}/v1";
+        # The placeholder (wire/src/secrets.rs, MODEL_KEY_PLACEHOLDER: one file, read by both): the proxy puts the
+        # person's key in its place (ADR-059).
+        apiKey = lib.removeSuffix "\n" (builtins.readFile ../wire/model-key-placeholder);
+      };
+    } // lib.optionalAttrs (local != null) {
+      local = {
+        npm = "@ai-sdk/openai-compatible";
+        name = "Local model (on this machine)";
+        options = { baseURL = "${proxy.agentEnvironment.ANTHROPIC_BASE_URL}/local/v1"; timeout = false; };
+        models.${local.name} = { name = local.title; tool_call = true; limit = { inherit (local) context output; }; };
+      };
     };
     mcp.torqos = { type = "local"; command = [ "/run/current-system/sw/bin/torq-mcp" ]; enabled = true; };
     permission = { read = "allow"; external_directory = "allow"; doom_loop = "allow"; };
-  };
+  } // lib.optionalAttrs (opencodeModel == "local" && local != null) {
+    # The local model for the conversation and for its titles (its small model): else opencode asks Anthropic's
+    # for a conversation's title.
+    model = "local/${local.name}";
+    small_model = "local/${local.name}";
+  });
   # What every program run as an agent is told for opencode, where it is installed for the agents (the agent's
   # service, and the launcher of `torq agent run`): its settings, and its switches for reaching the network by
   # itself, each judged (opencode 1.15.10's source, ADR-058):
@@ -438,7 +461,8 @@ in
       has TorqOS's tools. It needs an Anthropic API key, kept as a TorqOS secret that the agent never sees:
       `request system secret set anthropic user <you>`, then `request system secret allow anthropic model
       anthropic user <you>` (or the Secrets page of TorqOS Settings). TorqOS adds it to the agent's requests to
-      Anthropic, and to nothing else. Without one, your agent says what to do.
+      Anthropic, and to nothing else. Without one, your agent says what to do. Or it asks a model that runs on this
+      machine, with no key and no network (`torq agent local model`), through the same proxy and record.
 
       Whichever it is, what it proposes always waits for the person (ADR-051 7).
     '';
@@ -457,8 +481,21 @@ in
       in once, in a terminal: `claude`, then type /login (`torq agent run -- claude` where `torq agent
       plainCommand` is off); starting a program as the agent is an administrator's command today: someone who
       is not one asks an administrator. opencode needs an Anthropic API key, kept as a TorqOS secret (see `torq
-      agent tools`): until one is given it answers nothing, and says what to do. Not set, the default: the machine has no
+      agent tools`), or a model on this machine (`torq agent local model`): until it has one it answers nothing,
+      and says what to do. Not set, the default: the machine has no
       agent to ask.
+    '';
+  };
+
+  options.torq.agent.opencodeModel = lib.mkOption {
+    type = lib.types.nullOr (lib.types.enum [ "local" "anthropic" ]);
+    default = null;
+    example = "anthropic";
+    description = ''
+      Which model opencode starts a conversation with: `local`, the model on this machine (`torq agent local
+      model`), or `anthropic`, Anthropic's (with an API key kept as a TorqOS secret). Not set: the local one where
+      one is set, else Anthropic's. Either way the other stays offered to it within a conversation, and each request
+      is recorded (`show system agent activity`).
     '';
   };
 
@@ -582,6 +619,11 @@ in
       # The engine is one of the coding tools installed for the agents: without its program there is nothing to run.
       assertion = cfg.engine == null || builtins.elem cfg.engine cfg.tools;
       message = "torq.agent.engine: ${toString cfg.engine} is not installed for the agents. Install it first: `set torq agent tools ${toString cfg.engine}`, then `set torq agent engine ${toString cfg.engine}`.";
+    }
+    {
+      # opencode's first model, the local one, is there only where one is set (ADR-061).
+      assertion = cfg.opencodeModel != "local" || config.torq.localModel.opencode != null;
+      message = "torq.agent.opencodeModel: `local` is the model on this machine, and none is set. Set one first (`set torq agent local model qwen3-4b-instruct-2507-q4km`), or leave this unset.";
     }
     {
       # The build TorqOS pins is upstream's for x86_64 (opencode/package.nix).
