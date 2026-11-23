@@ -117,16 +117,16 @@ pkgs.testers.runNixOSTest {
     with subtest("each agent's places: subvolumes of their own from the start, with their limits"):
         machine.wait_for_unit("torq-agent-homes.service")
         assert "subvol=/@var-lib" in machine.succeed("findmnt -n -o OPTIONS /var/lib"), "the install's layout: /var/lib a subvolume of its own"
-        log = machine.succeed("journalctl -b -u torq-agent-homes -o cat")
+        said = machine.succeed("journalctl -b -u torq-agent-homes -o cat")
         for person in ["alice", "bob"]:
             for path, limit in [(f"/var/lib/torq-agent-{person}", 100 << 20), (f"/var/lib/torq-agent-memory/{person}", 256 << 20)]:
                 assert a_subvolume(path), f"{path} is not a subvolume"
                 assert machine.succeed(f"stat -c %U:%a {path}").strip() == f"torq-agent-{person}:700"
-                assert f"{path}: made, a subvolume of its own" in log, log
+                assert f"{path}: made, a subvolume of its own" in said, said
                 assert int(machine.succeed(f"btrfs qgroup show -reF --raw {path} | tail -n 1").split()[3]) == limit
             w = written(person)
             assert w["state"] == "limited" and w["limit"] == 100 << 20 and w["usage"].startswith("/sys/fs/btrfs/"), w
-        assert "converted" not in log and "with all it held" not in log, "a new home is never converted"
+        assert "converted" not in said and "with all it held" not in said, "a new home is never converted"
         assert "squota" in machine.succeed("btrfs quota status /var/lib")
         # Only the agents' places have a limit: nothing else on the disk does.
         rows = machine.succeed("btrfs qgroup show -re --raw /var/lib").splitlines()[2:]
