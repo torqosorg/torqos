@@ -13,6 +13,7 @@
 #   output    the most tokens opencode asks for in one answer (its `limit.output`)
 #   memory    the unit's memory limit, unless `torq agent local memory` says: the weights and the context's cache
 #   template  a chat template of llama.cpp's own by name, where the file carries none (null: the file's)
+#   contextKey (optional) the file's own word for its context, where it says less than `context` (a test's tiny model)
 {
   qwen3-4b-instruct-2507-q4km = {
     title = "Qwen3 4B Instruct 2507 (Q4_K_M)";
@@ -21,10 +22,10 @@
     bytes = 2497281120;
     licence = "Apache-2.0";
     # Measured on the check host (2026-11-22): 5.0 GB resident at 16384 tokens (2.3 GiB of weights, the rest the
-    # context's cache).
+    # context's cache), with no earlier prompt kept; up to 1 GiB more of those (`--cache-ram`, modules/local-model.nix).
     context = 16384;
     output = 4096;
-    memory = "6G";
+    memory = "7G";
     template = null;
   };
   # Smaller, for a machine with less memory: half the download, about a third of the memory. Its hash was
@@ -37,7 +38,7 @@
     licence = "Apache-2.0";
     context = 16384;
     output = 4096;
-    memory = "3G";
+    memory = "4G";
     template = null;
   };
 }

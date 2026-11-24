@@ -227,6 +227,8 @@
         model-proxy = import ./tests/model-proxy.nix { inherit pkgs self; };
         # A model's API key as a TorqOS secret, added by the model proxy (ADR-059).
         model-key = import ./tests/model-key.nix { inherit pkgs self; };
+        # A local model for the agents (ADR-061): llama.cpp as torq-llm, no network, reached only through the proxy.
+        local-model = import ./tests/local-model.nix { inherit pkgs self; };
         image = import ./tests/image.nix { inherit pkgs self; };
         # Nothing nixpkgs marks unfree in what TorqOS distributes (ADR-039), for every platform it
         # releases (evaluation only, so x86_64's CI checks aarch64's too). nixpkgs refuses to

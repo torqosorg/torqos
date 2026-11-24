@@ -49,10 +49,16 @@ let
     "--no-slots"
     "-np" "1"
     "-c" (toString context)
+    # What it keeps of earlier prompts in memory besides the conversation under way (a conversation and its title
+    # are asked in turn, and each would otherwise be read again from its start): bounded, within the unit's memory.
+    "--cache-ram" "1024"
     "--jinja"
     "-a" cfg.model
   ] ++ lib.optionals (cfg.threads != null) [ "-t" (toString cfg.threads) ]
-    ++ lib.optionals (chosen.template != null) [ "--chat-template" chosen.template ];
+    ++ lib.optionals (chosen.template != null) [ "--chat-template" chosen.template ]
+    # A file that says it holds less than the context it is run with (a test's tiny model, whose file says 2048):
+    # llama.cpp would cut the context to that; told otherwise.
+    ++ lib.optionals (chosen.contextKey != null) [ "--override-kv" "${chosen.contextKey}=int:${toString context}" ];
   # As root, before it starts: its directory there, the account's, the proxy's group, set-group-id so that the
   # socket made in it is the proxy's group's too; and the socket a start before left (llama-server does not remove
   # it, and then cannot listen).
@@ -74,6 +80,7 @@ let
       output = lib.mkOption { type = lib.types.ints.positive; };
       memory = lib.mkOption { type = lib.types.strMatching "[1-9][0-9]*[MG]"; };
       template = lib.mkOption { type = lib.types.nullOr (lib.types.strMatching "[a-z0-9_.-]+"); };
+      contextKey = lib.mkOption { type = lib.types.nullOr (lib.types.strMatching "[a-z0-9_]+[.]context_length"); default = null; };
     };
   };
 in
@@ -118,8 +125,8 @@ in
         A model that runs on this machine, for the agents: opencode asks it (`torq agent engine opencode`), through
         TorqOS's model proxy, which records each request as it records Anthropic's. No account, no key and no
         network: what the agent asks stays on this machine. Only a model TorqOS knows: `qwen3-4b-instruct-2507-q4km`
-        (Qwen3 4B Instruct 2507, Apache-2.0, a 2.5 GB download, about 5 GB of memory while it runs) or
-        `qwen2.5-coder-1.5b-instruct-q4km` (Qwen2.5 Coder 1.5B Instruct, Apache-2.0, 1.1 GB, about 2 GB). The file
+        (Qwen3 4B Instruct 2507, Apache-2.0, a 2.5 GB download, 5 to 6 GB of memory while it runs) or
+        `qwen2.5-coder-1.5b-instruct-q4km` (Qwen2.5 Coder 1.5B Instruct, Apache-2.0, 1.1 GB, 2 to 3 GB). The file
         is downloaded when the system is built, from Hugging Face, and checked; it is part of the system from then
         on. Not set, the default: no model, nothing downloaded.
 
