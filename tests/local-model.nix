@@ -106,14 +106,14 @@ pkgs.testers.runNixOSTest {
         whole = json.loads(out.strip().splitlines()[-1])
         said = whole["choices"][0]["message"]["content"]
         assert said and whole["usage"]["completion_tokens"] > 0, whole
-        out = as_agent(ask({"model": "stories260k", "stream": True, "messages": [{"role": "user", "content": "The cat"}], "max_tokens": 16}, "-N"))
+        out = as_agent(ask({"model": "stories260k", "stream": True, "stream_options": {"include_usage": True}, "messages": [{"role": "user", "content": "The cat"}], "max_tokens": 16}, "-N"))
         assert "data: [DONE]" in out and '"delta"' in out, out
         mine = local_lines()
         assert len(mine) == 2, mine
         for l in mine:
             assert (l["agent"], l["person"], l["method"], l["path"], l["outcome"], l["status"], l["model"]) == ("torq-agent-alice", "alice", "POST", "/local/v1/chat/completions", "complete", 200, "stories260k"), l
             assert l["answer"] and l["answer"][0]["kind"] == "text" and l["answer"][0]["text"], l
-            assert l["tokens"]["output"] > 0, l
+            assert l.get("tokens", {}).get("output", 0) > 0, l
         assert mine[0]["new"][-1] == {"kind": "text", "text": "Once upon a time"} and mine[0]["system"]["text"] == "Tell a story.", mine[0]
         assert mine[0]["answer"][0]["text"] == said, "what was answered, as it was answered"
         assert mine[1]["new"] == [{"kind": "text", "text": "The cat"}], mine[1]
