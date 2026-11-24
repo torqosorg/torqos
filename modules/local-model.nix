@@ -89,9 +89,7 @@ in
     catalogue = lib.mkOption {
       type = lib.types.attrsOf entry;
       internal = true;
-      default = import ../local-model/catalogue.nix;
-      defaultText = lib.literalExpression "import ../local-model/catalogue.nix";
-      description = "The local models TorqOS knows, by name: the only ones `torq agent local model` takes (local-model/catalogue.nix). A VM test adds a tiny one; nothing a machine's configuration tree says can (modules/settings-fence.nix).";
+      description = "The local models TorqOS knows, by name: the only ones `torq agent local model` takes (local-model/catalogue.nix, defined below, so that another definition adds to them and cannot take them away). A VM test adds a tiny one; nothing a machine's configuration tree says can (modules/settings-fence.nix).";
     };
     package = lib.mkOption {
       type = lib.types.package;
@@ -152,7 +150,7 @@ in
     };
   };
 
-  config = lib.mkIf enabled {
+  config = lib.mkMerge [ { torq.localModel.catalogue = import ../local-model/catalogue.nix; } (lib.mkIf enabled {
     assertions = [
       {
         # Its account is what it is said to be, as the model proxy's is (modules/model-proxy.nix): each line is one way
@@ -258,5 +256,6 @@ in
         RestartSec = 5;
       };
     };
-  };
+  })
+  ];
 }
