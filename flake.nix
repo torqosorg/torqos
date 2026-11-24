@@ -277,7 +277,7 @@
             # (`pkgs.path`, `<nixpkgs>`, NixOS's modules' parent), however it is spelled. And no
             # licence set but TorqOS's own packages' (and opencode's, MIT as upstream says, ADR-058): a package
             # relabelled free passes nixpkgs' check.
-            src="${./modules} ${./hosts} ${./broker/package.nix} ${./cli/package.nix} ${./agent/package.nix} ${./proxy/package.nix} ${./opencode}"
+            src="${./modules} ${./hosts} ${./broker/package.nix} ${./cli/package.nix} ${./agent/package.nix} ${./proxy/package.nix} ${./opencode} ${./local-model}"
             if grep -rnE 'pkgs\.path|<nixpkgs>|import[[:space:]]*\(?[[:space:]]*(inputs\.)?nixpkgs([[:space:]]|\))|modulesPath[[:space:]]*\+[[:space:]]*"/\.\.|NIXPKGS_ALLOW' $src; then
               echo "nixpkgs' tree is reached above: a nixpkgs of its own would be out of the check (ADR-039)."
               exit 1

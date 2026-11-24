@@ -79,6 +79,46 @@ yet …", and `show system agent activity` shows each request it was not passed 
 within 30 seconds. There is no plain `opencode` command; at a terminal it is `torq agent run --share <a folder of
 yours> -- opencode`.
 
+### A model on this machine
+
+opencode can ask a model that runs on the machine itself instead: no account, no key, and nothing of what your
+agent asks leaves the machine. TorqOS knows two (only these names are taken):
+
+| Name | Model | Download | Memory while it runs |
+|---|---|---|---|
+| `qwen3-4b-instruct-2507-q4km` | Qwen3 4B Instruct 2507 (Apache-2.0) | 2.5 GB | 5 to 6 GB, at most 7 GB |
+| `qwen2.5-coder-1.5b-instruct-q4km` | Qwen2.5 Coder 1.5B Instruct (Apache-2.0) | 1.1 GB | 2 to 3 GB, at most 4 GB |
+
+```text
+alice@torq# set torq agent tools opencode
+alice@torq# set torq agent engine opencode
+alice@torq# set torq agent local model qwen3-4b-instruct-2507-q4km
+alice@torq# commit
+```
+
+The model's file is downloaded when the system is built, from Hugging Face at a fixed version, and checked
+against the fingerprint TorqOS keeps for it: a file that is not that one fails the build. It is part of the
+system from then on (`delete torq agent local model` takes it away at the next commit). Nothing is downloaded
+while it runs: it has no network at all.
+
+It runs as an account of its own, `torq-llm`, and listens on this machine only, in a place only the model proxy
+can reach. Your agent asks it through the proxy, which records each request as it records Anthropic's: `show
+system agent activity` and the Activity page show your agent's conversations with it, the model named as "the
+local model, on this machine". Your agent cannot reach it any other way.
+
+opencode starts each conversation with the local model where one is set, and can still be asked to use
+Anthropic's within one (with your key, as above). To start with Anthropic's instead: `set torq agent opencodeModel
+anthropic`. `torq agent local threads <n>` (how many of the processor's threads it uses), `context <tokens>`
+(how much of a conversation it holds, 16384 by default) and `memory <size>` (its limit, `8G`) are the rest.
+
+On the processor alone a model is slow. On TorqOS's check host, a processor without AVX2, the 4B model reads about
+13 tokens a second and writes about 6: opencode's first question, which carries its instructions and the
+description of every tool (about 7,000 tokens), takes some eight minutes before the first word. TorqOS's build of
+llama.cpp uses the fastest instructions the processor has (AVX2, AVX-512), so a recent laptop is faster; how much
+has not been measured yet. The smaller model is faster and less able. One question is answered at a time, for every
+person's agent on the machine. Your agent cannot choose or change its model: like everything under `torq`, that is
+a person's, at a terminal.
+
 ## Ask your agent
 
 ```text

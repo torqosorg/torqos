@@ -53,6 +53,7 @@ modules/               the distribution, as NixOS modules (torq.* options)
   dev.nix              development mode (ADR-009) — and the assertion that guards a path: source
   secrets.nix          torq-secrets: a program uses a secret and never reads it (ADR-052)
   model-proxy.nix      torq-model-proxy and the fence around the agents' network: what an agent asks its model, recorded; the sites it may reach, `torq.agent.network` (ADR-057)
+  local-model.nix      a local model for the agents: torq-llm, llama.cpp with no network on a socket only the model proxy reaches, `torq.agent.local` (ADR-061)
   agent.nix            each person's agent account torq-agent-<person>, what it may propose, `torq agent run`, the engine (`torq agent engine`) and torq-agent@<person>, the bridge to it, `torq agent journal` (ADR-041, ADR-051 3, ADR-055)
 hosts/
   image/               the release image's own system (`.#image`, `.#image-vmdk`)
@@ -66,6 +67,7 @@ agent/                 Rust crate: torq-agent-service — each person's agent on
                        torq-mcp — TorqOS's tools for a coding tool, an MCP server (ADR-051 7)
 proxy/                 Rust crate: torq-model-proxy — the relay to the model, its record, the sites an agent may reach (ADR-057; modules/model-proxy.nix)
 opencode/              opencode for the agents: upstream's baseline release, pinned (`torq agent tools opencode`, ADR-058)
+local-model/           the local models TorqOS knows (catalogue.nix: each file by commit and sha256) and its llama.cpp build (ADR-061)
 wire/                  Rust crate: torq-wire — the socket's types and the ledger's words, shared by the three (ADR-044); the record's words (`activity`, ADR-057)
 tests/                 NixOS VM tests
 release/               allowed_signers: the keys a machine trusts a release from
@@ -150,7 +152,7 @@ record with `show system agent activity` or the Agent Activity page in TorqOS Se
 `main` since its full check passed at 9625ac4, 2026-11-18) is opencode as the second engine (ADR-058:
 `torq agent engine opencode`, upstream's pinned baseline build, driven over ACP, its own port fenced for its agent
 alone). Phase 4's rest is being built: the model's API key as a TorqOS secret (ADR-059, `work/harness-p4b`), then a
-local model.
+local model (ADR-061, `work/harness-p4c`: `torq agent local model <name>`, `torq-llm`, the proxy's `/local/v1/chat/completions`).
 
 Milestones as built (`docs/ROADMAP.md`'s checkboxes are the most current record): M1, M1.5, M2 and M3
 are done. M3.5 (the install on real hardware) is partly done: the offline first build, network-first

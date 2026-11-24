@@ -17,6 +17,7 @@
 { pkgs, self }:
 
 let
+  hash = "$6$torqsocketsalt$Z7RLey3l5vKGfukhfuZYYM/EjWNo7QM8.65r88XmZ9z3/jBCY.NAnH7RwYpiLoE2fedxUd/I7UFcKDX1KEXDg/";
   stories = {
     title = "stories260K (a test's tiny model)";
     url = "https://huggingface.co/ggml-org/models-moved/resolve/499bc8821c6b12b4e53c5bffcb21ec206f212d81/tinyllamas/stories260K.gguf";
@@ -42,8 +43,8 @@ pkgs.testers.runNixOSTest {
     torq.user = "alice";
     torq.desktop.enable = false;
     users.users.root.hashedPasswordFile = lib.mkForce null;
-    users.users.alice.hashedPasswordFile = lib.mkForce null;
-    users.users.bob = { isNormalUser = true; hashedPasswordFile = lib.mkForce null; };
+    users.users.alice = { hashedPasswordFile = lib.mkForce null; hashedPassword = hash; };
+    users.users.bob = { isNormalUser = true; hashedPasswordFile = lib.mkForce null; hashedPassword = hash; };
     torq.broker.rebuildCommand = "true";
     nix.settings.min-free = 0;
     torq.agent.tools = [ "opencode" ];

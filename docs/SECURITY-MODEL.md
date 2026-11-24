@@ -126,6 +126,14 @@ an agent account:
   connector, any tool of the service's own) is refused and recorded, whether it would get the person's key or carries a
   sign-in of its own; one that would get the key and cannot be read is refused too. With the web open they pass, and
   are recorded (KNOWN-GAPS 6zzx says what is not read).
+- **A local model is reached through the proxy alone, and reaches nothing** (ADR-061, built 2026-11-24 on
+  `work/harness-p4c`, not on `main`): `torq agent local model <name>`, a name from TorqOS's own list, each file
+  fetched by Nix at a pinned commit and checked by its SHA-256 when the system is built, nothing at run time. It
+  runs as `torq-llm` (locked, alone in its group) in a unit with no network (its own empty namespace, unix sockets
+  only), its environment emptied, on a unix socket in a directory only that account, the model proxy's group and
+  root enter, and hidden from every program run as an agent. The proxy passes one request to it, `POST
+  /local/v1/chat/completions`, with only the headers it needs, and records it as Anthropic's requests are; every
+  other path and method under `/local` is refused and recorded. No key is involved (KNOWN-GAPS 6zzzb).
 
 What this does not do, said plainly (KNOWN-GAPS 6zzx):
 
@@ -200,6 +208,7 @@ Status (2026-11-11): **built** = in the code and tested; **opt-in** = built and 
 | Malware persistence across boots | Signed UKIs only; config rebuilt from repo | config rebuilt from the repository: built. Signed UKIs: not built | Optional impermanence later |
 | Prompt injection steering the AI | Broker tiers; every proposal of an agent's waits for a person | built, with limits | The broker cannot see what an agent reads, so it trusts none of it: each proposal is approved by a person, shown as the broker's diff, with what the agent reported reading (ADR-055 phase 2; KNOWN-GAPS 6zzu). A person can still be talked into approving |
 | An agent spending or leaking the person's model API key | The key is a TorqOS secret, handed to the model proxy alone and added to the agent's model requests to one host; never in the agent's account | built (ADR-059), not on `main` | The agent can ask the model as much as it likes on that key; spend is the provider's to limit (KNOWN-GAPS 6zzz) |
+| An agent reaching the local model past the record, or the model reaching the network | The model's socket is the proxy's group's and hidden from every agent; its unit has no network and an empty environment; the proxy passes one path to it | built (ADR-061), not on `main` | Every person's agent shares the one model, one question at a time; llama.cpp is C++ reading what the agents send (KNOWN-GAPS 6zzzb) |
 | An agent sending what it read to a stranger | The agent's account reaches only the model proxy; sites by the owner's list; each request and each site recorded | built (ADR-057) | Open where the owner lists a site or turns the web on; the model's own service receives what the agent sends it. The record is not tamper-evident (KNOWN-GAPS 6zzx) |
 | Compromised signing key on device | Only the db key lives on device (broker-only, TPM-sealed); PK/KEK exported offline then deleted | not built | Needs Secure Boot and the TPM |
 | Secure Boot bypass vulns (BlackLotus, LogoFAIL class) | fwupd firmware + dbx updates, applied via broker | not built | |

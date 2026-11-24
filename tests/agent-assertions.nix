@@ -30,7 +30,7 @@ let
     torq.agent.engine = "claude-code";
     torq.agent.claudeCode = pkgs.hello;
   };
-  ours = ms: lib.filter (m: lib.hasInfix "torq.agent" m || lib.hasInfix "torq-agent" m || lib.hasInfix "torq-check" m || lib.hasInfix "torq-model-proxy" m || lib.hasInfix "torq_agents" m || lib.hasInfix "ptrace_scope" m) ms;
+  ours = ms: lib.filter (m: lib.hasInfix "torq.agent" m || lib.hasInfix "torq-agent" m || lib.hasInfix "torq-llm" m || lib.hasInfix "torq-check" m || lib.hasInfix "torq-model-proxy" m || lib.hasInfix "torq_agents" m || lib.hasInfix "ptrace_scope" m) ms;
   # `name` fails evaluation with a message holding `text`.
   refuses = name: extra: text:
     let ms = failing extra; in
@@ -142,7 +142,7 @@ let
         # Through torq-agent-scope: the socket families' filter and Landlock's scopes first (the security reader, 2026-11-17).
         && builtins.match "/nix/store/[^ ]+/bin/torq-agent-scope --families /nix/store/[^ ]+-torq-agent-socket-families.bpf -- /nix/store/[^ ]+/bin/torq-agent-service dev claude-code" sc.ExecStart != null
         && sc.ProtectHome == true && sc.PrivateTmp && sc.NoNewPrivileges && sc.CapabilityBoundingSet == "" && sc.AmbientCapabilities == ""
-        && sc.ProtectSystem == "strict" && sc.ReadWritePaths == [ "/var/lib/torq-agent-dev" ] && sc.InaccessiblePaths == [ "-/run/credentials" "-/run/nscd" "-/run/systemd/resolve" "-/run/avahi-daemon" ]
+        && sc.ProtectSystem == "strict" && sc.ReadWritePaths == [ "/var/lib/torq-agent-dev" ] && sc.InaccessiblePaths == [ "-/run/credentials" "-/run/nscd" "-/run/systemd/resolve" "-/run/avahi-daemon" "-/run/torq-llm" ]
         # The model proxy and the fence (ADR-057): never started without the fence that closes the account's
         # network, told where its model is, Claude Code's own settings for it bound where Claude Code reads
         # them, and the services that look a name up for anyone hidden.
@@ -284,6 +284,56 @@ let
         if fence.fenced [ "torq" "modelProxy" "package" ] && fence.fenced [ "torq" "modelProxy" "port" ] && !(fence.fenced [ "torq" "agent" "network" "hosts" ]) && !(fence.fenced [ "torq" "agent" "network" "web" ])
         then "the proxy's own settings are fenced, the owner's are the tree's"
         else throw "agent-assertions: the settings fence does not hold torq.modelProxy, or holds the owner's own settings")
+    ])
+    # The local model (ADR-061): nothing of it unless set; set, its account locked and its unit without a network,
+    # each held by an assertion; only a name TorqOS knows; opencode told of it; its own settings not the tree's.
+    (let
+      said = "users.users.torq-llm: the local model's account (ADR-061) is a system account in its own group and no other, alone in that group, with no password, no shell, no home and no SSH key";
+      unitSaid = "systemd.services.torq-llm: the local model's unit has no network";
+      local = extra: { imports = [ extra ]; torq.agent.local.model = "qwen3-4b-instruct-2507-q4km"; };
+      opencode = { torq.agent.tools = [ "opencode" ]; torq.agent.engine = "opencode"; };
+      settingsOf = c: builtins.fromJSON c.systemd.services."torq-agent@dev".environment.OPENCODE_CONFIG_CONTENT;
+    in lib.concatStringsSep ", " [
+      (let c = configOf opencode; s = settingsOf c; in
+        if !(c.users.users ? torq-llm) && !(c.systemd.services ? torq-llm) && !(c.systemd.tmpfiles.settings ? "10-torq-llm") && c.torq.localModel.socket == null
+          && s.enabled_providers == [ "anthropic" ] && !(s.provider ? local) && !(s ? model)
+        then "no local model, nothing of it" else throw "agent-assertions: a machine with no local model has something of one")
+      (let c = configOf (local opencode); s = settingsOf c; unit = c.systemd.services.torq-llm.serviceConfig; m = s.provider.local.models.qwen3-4b-instruct-2507-q4km; in
+        if c.users.users.torq-llm.group == "torq-llm" && c.torq.localModel.socket == "/run/torq-llm/llm.sock"
+          && unit.PrivateNetwork && unit.RestrictAddressFamilies == [ "AF_UNIX" ] && unit.IPAddressDeny == "any" && unit.MemoryDenyWriteExecute
+          && unit.MemoryMax == "7G" && unit.WorkingDirectory == "/var/empty" && lib.hasInfix "/bin/env -i " unit.ExecStart
+          && lib.hasInfix " --offline " unit.ExecStart && lib.hasInfix " --host /run/torq-llm/llm.sock " unit.ExecStart && !(lib.hasInfix " -hf " unit.ExecStart)
+          && (let d = c.systemd.tmpfiles.settings."10-torq-llm"."/run/torq-llm".d; in d.mode == "2750" && d.user == "torq-llm" && d.group == "torq-model-proxy")
+          && builtins.elem "-/run/torq-llm" c.systemd.services."torq-agent@dev".serviceConfig.InaccessiblePaths
+          && s.enabled_providers == [ "anthropic" "local" ] && s.model == "local/qwen3-4b-instruct-2507-q4km" && s.small_model == s.model
+          && s.provider.local.options == { baseURL = "http://127.0.0.1:7801/local/v1"; timeout = false; } && m.limit == { context = 16384; output = 4096; }
+          && ours (failing (local opencode)) == [ ]
+        then "a local model: its account, its unit without a network, opencode told of it" else throw "agent-assertions: the local model is not as TorqOS's module sets it")
+      # opencode's first model chosen, Anthropic's: the local one is still offered, not started with.
+      (let s = settingsOf (configOf (local (opencode // { torq.agent.opencodeModel = "anthropic"; }))); in
+        if s.enabled_providers == [ "anthropic" "local" ] && !(s ? model) then "opencode starts with Anthropic's where it is told"
+        else throw "agent-assertions: torq.agent.opencodeModel = anthropic is not followed")
+      (let c = configOf (local { torq.agent.local = { threads = 3; context = 8192; memory = "5G"; }; }); unit = c.systemd.services.torq-llm.serviceConfig; in
+        if lib.hasInfix " -t 3" unit.ExecStart && lib.hasInfix " -c 8192 " unit.ExecStart && unit.MemoryMax == "5G" then "its threads, context and memory are settings"
+        else throw "agent-assertions: the local model's threads, context or memory are not followed")
+      # Only a name TorqOS knows: a file or an address is no model.
+      (if !(builtins.tryEval (configOf { torq.agent.local.model = "https://example.org/m.gguf"; }).torq.agent.local.model).success then "only a model TorqOS knows"
+        else throw "agent-assertions: torq.agent.local.model takes a name TorqOS does not know")
+      (refuses "opencode's first model the local one, where none is set" { torq.agent.opencodeModel = "local"; } "torq.agent.opencodeModel: `local` is the model on this machine, and none is set")
+      (refuses "a local model with no agent" (local { torq.agent.people = [ ]; }) "a local model is for the agents")
+      (refuses "a password for the model" (local { users.users.torq-llm.hashedPassword = lib.mkForce "$6$x$y"; }) said)
+      (refuses "a shell for the model" (local ({ pkgs, ... }: { users.users.torq-llm.shell = lib.mkForce pkgs.bash; })) said)
+      (refuses "the model in another group" (local { users.users.torq-llm.extraGroups = [ "wheel" ]; }) said)
+      (refuses "another account in the model's group" (local { users.users.dev.group = lib.mkForce "torq-llm"; }) said)
+      (refuses "an SSH key for the model" (local { users.users.torq-llm.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAsQmVpCCIItKDMwqNcgAQIAJH9uMP0VsxjvXJkusubc x" ]; }) said)
+      (refuses "the model given a network" (local { systemd.services.torq-llm.serviceConfig.PrivateNetwork = lib.mkForce false; }) unitSaid)
+      (refuses "the model given another kind of socket" (local { systemd.services.torq-llm.serviceConfig.RestrictAddressFamilies = lib.mkForce [ "AF_UNIX" "AF_INET" ]; }) unitSaid)
+      (refuses "the model given an address" (local { systemd.services.torq-llm.serviceConfig.IPAddressDeny = lib.mkForce ""; }) unitSaid)
+      (refuses "the model run as root" (local { systemd.services.torq-llm.serviceConfig.User = lib.mkForce "root"; }) unitSaid)
+      (let fence = import ../modules/settings-fence.nix { inherit lib; }; in
+        if fence.fenced [ "torq" "localModel" "catalogue" ] && fence.fenced [ "torq" "localModel" "package" ] && !(fence.fenced [ "torq" "agent" "local" "model" ])
+        then "the local model's own settings are fenced, the owner's are the tree's"
+        else throw "agent-assertions: the settings fence does not hold torq.localModel, or holds the owner's own settings")
     ])
     (refuses "SETENV in sudoers text" ({ config, ... }: {
       security.sudo.extraConfig = "%wheel ALL=(root) NOPASSWD: SETENV: ${config.torq.agent.launcher}/bin/torq-agent-run";

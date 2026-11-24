@@ -4209,3 +4209,99 @@ content at the next), and a proposal must be judged on what it does, not on what
   3. **A key replaced is ledgered again** (decision 7, as it now says).
   4. **The organisation the key is of is not passed back**: on the answers to requests that got the key, the proxy
      drops `anthropic-organization-id`. The rate-limit headers still pass (the engine paces itself by them).
+
+## ADR-061 — A local model for the agents: TorqOS's own unit with no network, asked through the model proxy
+- **Status:** built on `work/harness-p4c`, 2026-11-24 (the third item of phase 4 of `docs/HARNESS-AS-A-SYSTEM.md`,
+  which says what was run). Not merged, no full check. (ADR-060 is another branch's.)
+- **Context:** opencode (ADR-058) can ask any OpenAI-shaped service, and llama.cpp's server is one. A model on the
+  machine needs no account and no key, and what the agent asks need not leave the machine; but its server has many
+  routes besides a chat (raw completions, its slots and their files, its settings, an Anthropic-shaped API, tools of
+  its own that run commands and fetch pages, a fetcher of other sites), it downloads models by several flags and by
+  environment variables, and nixpkgs' module for it runs it with a dynamic account and the whole network. The research
+  brief of 2026-11-22 (the check host, llama.cpp b9190, opencode 1.15.10) has the facts this rests on.
+- **Decision:**
+  1. **`torq agent local model <name>`, a closed set** (`local-model/catalogue.nix`): each name a file at a commit of
+     its repository on Hugging Face, its SHA-256, its size, its licence, the context it is run with, the most opencode
+     asks for in one answer, the unit's memory limit, and a chat template where the file has none. Two now:
+     `qwen3-4b-instruct-2507-q4km` (Apache-2.0, 2.5 GB; non-thinking, trained for tool use; a tool call measured with
+     it, by the brief) and `qwen2.5-coder-1.5b-instruct-q4km` (Apache-2.0, 1.1 GB; its hash fetched with
+     `nix-prefetch-url` on 2026-11-23, matching Hugging Face's). The option's type is the catalogue's names, so the
+     module and torqcli's schema (`/etc/torq/nixos-schema.json`, from the option's type) take nothing else. The file
+     is fetched by Nix (`fetchurl`, a fixed-output derivation) when the system is built: what arrives is checked, and
+     nothing is fetched at run time. Not set, the default: no account, no unit, no file. With it: `threads`, `context`
+     and `memory` under the same `torq agent local`, each with the catalogue's default. Nothing of it is an agent's to
+     propose (`torq.*`, the broker's rule; its test names these settings), and the catalogue and the package are
+     `torq.localModel.*`, which the configuration tree cannot set (`modules/settings-fence.nix`).
+  2. **TorqOS's own unit, `torq-llm.service`, not nixpkgs' `services.llama-cpp`** (`modules/local-model.nix`): a fixed
+     system account `torq-llm`, alone in its group, with no password, shell, home or SSH key (asserted, as the proxy's
+     is). No network at all: `PrivateNetwork` (a namespace of its own with only its loopback), `RestrictAddressFamilies
+     = AF_UNIX`, `IPAddressDeny = any` (asserted, with its account and `ProtectSystem`). `ProtectSystem=strict`,
+     `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `PrivateUsers`, `PrivateIPC`, no capability, `NoNewPrivileges`,
+     `MemoryDenyWriteExecute` (llama.cpp runs with it: its CPU code is loaded from files), the system-service call
+     filter without the privileged calls, no core, `MemoryMax` from the setting. Its environment is emptied (`env -i`):
+     llama.cpp takes any of its flags from `LLAMA_ARG_*` (a download, its tools), and `HF_TOKEN`, `LLAMA_CACHE` and
+     `GGML_BACKEND_PATH` (a library to load) besides, and none of what the service manager gives every unit is read.
+     Its working directory is `/var/empty` (ggml also looks for its CPU libraries there). Its flags: `-m <store path>
+     --host /run/torq-llm/llm.sock --offline --no-ui --no-slots -np 1 -c <context> --cache-ram 1024 --jinja -a
+     <name>`, `-t` where set, a template where the catalogue names one; never a flag that downloads, its tools, its
+     fetcher, its settings' or slots' writing, metrics. One question at a time; a conversation and its title are asked
+     in turn, so up to 1 GiB of earlier prompts is kept in memory, within the limit.
+  3. **A unix socket in a directory the proxy's group enters**: `/run/torq-llm`, `2750 torq-llm:torq-model-proxy`
+     (the set-group-id makes the socket the proxy's group's; the unit's `UMask=0007` makes it `0770`). So only the
+     model's account, the proxy's and root reach it. Not TCP: any account could reach a port on 127.0.0.1, and take
+     it while the server is down (ADR-057 1's problem). The directory is made by tmpfiles at boot and kept, **not a
+     `RuntimeDirectory`**: systemd removes one at every stop and restart, and a directory removed takes away the mounts
+     that hide it inside the agents' sandboxes already running (Linux detaches the mounts on a removed directory), and
+     the new one would be seen there. As root before each start the unit makes it again if it is gone, sets its owner
+     and mode, and removes a socket a start before left (llama.cpp does not, and then cannot listen). And it is hidden
+     wherever an agent runs: `InaccessiblePaths` in the agent's service, a tmpfs over it under `torq agent run`.
+  4. **The proxy's one route to it**: `POST /local/v1/chat/completions` on 127.0.0.1:7801 (`proxy/src/local.rs`),
+     passed to the socket as `POST /v1/chat/completions`, with `content-type`, `content-length` and `accept` and
+     nothing else (no credential, no cookie, nothing the engine says of itself; the query left out). Every other path
+     under `/local`, and every other method, is answered 404 in words and recorded (`refused`), and nothing reaches the
+     socket; so is `/local` on a machine with none. Not `/v1/messages`: that is Anthropic's path, and llama.cpp answers
+     it too. The proxy's bounds hold as for Anthropic's requests (only agent accounts, by the kernel's word; 64 under
+     way for each; the record's budget; the bounds of what is read). Whether a local model answers is one word in the
+     proxy's settings (`local`), the socket the proxy's own constant.
+  5. **Recorded as Anthropic's requests are**, in the same line (`torq_wire::activity`), with `local: true`
+     (`proxy/src/read.rs`, the OpenAI shape): the model named, the `system` and `developer` messages as the engine's
+     instructions (their fingerprint and, where new, their words), what is new after the model's last message (the
+     person's words; each `tool` message with the tool's name, from the call it answers), a past rewritten marked;
+     from the answer, streamed or whole, its words (`delta.content`), each tool it calls with its arguments
+     (`tool_calls`, by index), its reasoning by its kind only, the tokens (`usage`, the cached part as read from the
+     cache), why it stopped, an error in its words. opencode's own name for its conversation (`x-session-affinity`) is
+     taken as the conversation where Claude Code's header is not given, for Anthropic's requests too.
+     `show system agent activity` and the Activity page say "the local model, on this machine".
+  6. **No key, and nothing like ADR-059's server tools.** llama.cpp's server runs tools of its own only with
+     `--tools` and fetches other sites only with `--ui-mcp-proxy`, or for an image given to a model with a vision
+     projector; TorqOS gives it none of those, and it has no network either way. So the proxy does not read the
+     request's tools for the local model: a tool there is the engine's to run.
+  7. **opencode**: where a local model is set, its settings (`OPENCODE_CONFIG_CONTENT`, modules/agent.nix) gain a
+     provider `local` (`@ai-sdk/openai-compatible`, opencode's own copy, no download), `baseURL
+     http://127.0.0.1:7801/local/v1`, `timeout: false` (a first question on a slow processor takes minutes), the model
+     with `limit.context` the server's `-c` and `limit.output` the catalogue's (at most a quarter of the context), and
+     `enabled_providers` gains `local`. **`torq agent opencodeModel local|anthropic`** says which it starts with; not
+     set, the local one where one is set, else Anthropic's (as before). One word beside `torq agent engine`, not a
+     container `torq agent opencode …`: `torq.agent.opencode` is the package already (internal), and the choice is one
+     value. With `local`, opencode's `model` and `small_model` (its titles) are the local one, so nothing goes to
+     Anthropic unasked; with `anthropic`, they are left to opencode as before. The bridge's words when opencode gets
+     no answer say the local model's case too.
+  8. **llama.cpp's build is nixpkgs', with every x86 CPU variant** (`local-model/package.nix`: `GGML_BACKEND_DL`,
+     `GGML_CPU_ALL_VARIANTS`, `GGML_BACKEND_DIR` its own `lib/`): nixpkgs' is for the plainest x86_64 (no AVX), which
+     runs everywhere and leaves an AVX2 or AVX-512 processor at a fraction of its speed. Fourteen variants, the plainest
+     among them, the best chosen at its start. Measured on the check host (2026-11-24): the build took 8 min 45 s with 8
+     cores, while another builder ran VM tests; it chose its AVX variant there (`sandybridge`, the host has AVX and no
+     AVX2) and ran the 4B model at 13.0 tokens a second reading and 6.5 writing with 4 threads, as the brief's AVX-only
+     build did (14.1 and 6.5), where nixpkgs' plain build does 7.7 and 2.0. A machine with AVX2 has not run it.
+- **Considered and not chosen:** *nixpkgs' `services.llama-cpp` with overrides* (a dynamic account, which the socket's
+  group cannot name; the network on; a cache directory; a model preset that downloads: each to be forced off, and kept
+  off as nixpkgs changes); *TCP on 127.0.0.1* (3, above); *Ollama* (a daemon that pulls models by name from its
+  registry at run time, the opposite of 1); *`--api-key`* (behind a directory only the proxy enters it adds nothing, and
+  its health and model list are public anyway); *a catalogue entry for tests in the catalogue itself* (a tiny story
+  model would be a choice on every machine: the VM test adds it to `torq.localModel.catalogue`, which no machine's tree
+  can set); *opencode's `small_model` left to opencode with the local model chosen* (it would ask Anthropic's for a
+  title, with no key, or with the person's).
+- **Consequences:** a person can have an agent with no account anywhere and nothing sent off the machine, at the cost
+  of the model's quality and speed on a processor. Every person's agent shares one model, one question at a time. The
+  file is part of the system's closure (2.5 GB for the 4B model), downloaded from Hugging Face by each machine that sets
+  it (no cache of our own, ADR-038/039). llama.cpp is C++ reading what the agents send; what limits it is its unit.

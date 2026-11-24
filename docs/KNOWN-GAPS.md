@@ -2245,3 +2245,28 @@ Its §5 lists claims without a test.
    - **Not seen with a real key or a real Anthropic**: the VM tests use a stand-in service (`tests/model-key.nix`,
      `tests/agent-opencode.nix`). Not seen on the laptop or a desktop; the Secrets page's model rows are type-checked
      only.
+
+6zzzb. **A local model for the agents: what is open (ADR-061, 2026-11-24).** (6zzza is another branch's.)
+   - **Slow on a processor alone, and not seen fast.** On the check host (AVX, no AVX2) the 4B model reads about 13
+     tokens a second and writes about 6 with 4 threads: opencode's first question (its instructions and every tool,
+     about 7,000 tokens) is some eight minutes before the first word. The build picks AVX2 or AVX-512 where the
+     processor has them; no such machine has run it yet. No GPU is used (the unit has no devices).
+   - **The real models were not run under the unit or with opencode.** The VM test uses a tiny story model (stories260K,
+     1.2 MB, which cannot call a tool) for the route, the record, the fence and the real opencode's request; the 4B
+     model's tool call was seen by the brief, by hand, outside a unit. Whether opencode's tools work well with either
+     model, and how often a small model's tool call fails to parse, is not known.
+   - **One model for every person's agent, one question at a time.** A question waits behind another person's
+     agent's; llama.cpp keeps up to 1 GiB of earlier prompts of every agent in memory and reuses a prompt's beginning
+     where another's is the same, so the time an answer takes could tell one agent that another asked the same
+     beginning. No bound per agent but the proxy's (64 under way).
+   - **The model's account owns its directory**: a llama.cpp made to run code by what an agent sends could change the
+     directory's mode. It still has no network, and every program run as an agent has the directory hidden (both
+     sandboxes); the agent's account outside them never runs a program.
+   - **The file is in the system's closure** (2.5 GB or 1.1 GB): each machine that sets it downloads it from Hugging
+     Face when it builds, and a garbage collection keeps it while a system that names it is kept. Hugging Face down,
+     the build fails.
+   - **Two models in the list**, both Apache-2.0 and from the Qwen family; adding one is a change to TorqOS. The memory
+     limits are from one measurement of the 4B model (5.0 GB at 16384 tokens) and the smaller one's size, not measured.
+   - **The record reads the OpenAI shape as opencode and llama.cpp write it**, unit-tested with lines in that shape and
+     seen in the VM with llama.cpp's own answers; other fields of the shape (a refusal, audio, logprobs) are not read.
+   - **Not seen on the laptop or a desktop**; the Activity page's "local" words are type-checked only.
