@@ -807,3 +807,23 @@ owner, 2026-11-18, "we do need to think about custom harnesses in the future but
   - *Not run:* `nix flake check`; Claude Code's sweep inside the agent's unit; the real Claude Code or opencode
     against a full home; a switch that changes the limit (by NixOS's rule the unit's changed command restarts it);
     anything on the laptop.
+- 2026-11-22 to 24, **the security reader's round on ADR-060** (ADR-060 amended; KNOWN-GAPS 6zzza; on
+  `work/harness-p4h`, no full check). No clone, dedupe or `copy_file_range` for anything run as an agent (a block
+  cloned into the home cost it nothing under simple quotas); the service's `/tmp` and `/var/tmp` in memory, and
+  `/var/tmp` and `/dev/shm` under `torq agent run`; what the service keeps a subvolume with 256 MiB of its own; new
+  places made subvolumes, never converted; a folder converted out of the agent's reach (staging, a room check, sync,
+  a mark, subvolumes inside it deleted), and any conversion cut short finished or undone at every run; fail closed
+  (the engine not started, `torq agent run` refused, with words); `TimeoutStartSec`, no wait for logins; `off`, and
+  the owner's choice of 10G on by default; opencode's listing read from its last `[` line, an unreadable one said.
+  - *What was run (the check host, one VM test at a time, `--max-jobs 1`).* Unit tests: wire 39, agent 72 (+2
+    ignored; new: a home without its limit starts no engine, an unreadable listing said), torqcli 520. `agent-home`
+    passed, 10 subtests, the disk in the install's layout (`@var-lib`), on its sixth try (two stopped in the broker's
+    own build at two secrets tests timing out under another builder's load, unchanged by this and passing on the
+    next; one at the test's name `log`, the driver's; one at the format of `btrfs subvolume list`). In it the
+    over-long path failed the copy ("File name too long") and the home was left as it was. `agent-service` passed
+    (29 subtests) and `agent-opencode` (13). Mutations, each alone, put back after: the clone ioctls allowed (the VM
+    test failed: `cp --reflink=always` succeeded as the agent); the put-back of a staged tree skipped (failed:
+    "something left behind"); the bridge's fail-closed check skipped (its unit test failed first, so the package did
+    not build); the launcher's taking `blocked` as ready (the VM test failed: `torq agent run -- true` ran).
+  - *Not run:* `nix flake check`; a conversion of a large home or one stopped by the timeout; a reload of quotas
+    already in full mode; anything on the laptop.
