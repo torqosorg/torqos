@@ -216,8 +216,9 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   Each use of a secret by an agent asks its
   person, unless the secret's rule says `without-asking` or a grant of that one secret covers it (ADR-052,
   amended 2026-11-16: two words, one kind of grant; a person reads no word about taint or sessions for it).
-- **Tests.** Unit tests are `#[test]` functions: torqcli 521, broker 339 (across its test binaries), wire 34,
-  secrets 15, agent 67 (+2 ignored), torq-model-proxy 61 (+1 ignored, by hand) (all run 2026-11-18 on
+- **Tests.** Unit tests are `#[test]` functions: torqcli 522, broker 339 (across its test binaries), wire 34,
+  secrets 15, agent 67 (+2 ignored), torq-model-proxy 70 (+1 ignored, by hand) (torqcli, broker, wire, agent and the proxy run 2026-11-24 on
+  `work/harness-p4c`, the local model, ADR-061; before that, all 2026-11-18 on
   `work/harness-p4b`, the model's key as a TorqOS secret, ADR-059; before it, torqcli and agent 2026-11-17 on
   `work/harness-p4`, opencode as the second engine, ADR-058; the others 2026-11-17 on
   `work/harness-p3`, after the security reader's second round of ADR-057, now on `main`). The
@@ -234,7 +235,7 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   `~/torq`; do not edit in another session's.
 - **Known limits** are in `docs/KNOWN-GAPS.md` (the desktop and launcher items 6zx and 6zy, and 6zz,
   `torq agent run`'s set-id sweep, are fixed; the agents' own are 6zzk to 6zzo, the approval flow's 6zzs, the bridge's 6zzt,
-  the old loop's removal 6zzu, the check of an agent's proposal 6zzv, what that check does not bound 6zzw, the model proxy and the agents' network 6zzx, opencode 6zzy, the model's key 6zzz).
+  the old loop's removal 6zzu, the check of an agent's proposal 6zzv, what that check does not bound 6zzw, the model proxy and the agents' network 6zzx, opencode 6zzy, the model's key 6zzz, the local model 6zzzb).
 
 ## Working here
 

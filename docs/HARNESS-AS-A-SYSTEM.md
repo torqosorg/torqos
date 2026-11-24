@@ -182,7 +182,10 @@ One consistent deletion, so nothing dead is left behind.
 - [x] The model's API key is a TorqOS secret (ADR-052): set on the Secrets page, added by the proxy,
       never in the agent's account. (Built 2026-11-18 on `work/harness-p4b`, ADR-059, KNOWN-GAPS 6zzz: unit tests and
       the VM test `model-key`; below.)
-- [ ] A local model (llama.cpp or Ollama) as opencode's provider.
+- [x] A local model as opencode's provider. (Built 2026-11-24 on `work/harness-p4c`, ADR-061, KNOWN-GAPS 6zzzb: llama.cpp as
+      TorqOS's own unit `torq-llm` with no network, a catalogue of two models fetched by hash, the proxy's
+      `/local/v1/chat/completions` recorded; unit tests and the VM test `local-model` with a tiny model and the real
+      opencode. Below.)
 - [x] A build of opencode that TorqOS can pin and that runs on the check host. (Upstream's baseline release,
       `opencode/package.nix`, ADR-058 1.)
 - [ ] One full check.
@@ -861,3 +864,49 @@ owner, 2026-11-18, "we do need to think about custom harnesses in the future but
     `anthropics_typed_client_tools_are_client_tools`. VM tests, one at a time, `--max-jobs 1`: `model-key` (8 subtests;
     the agent's 403 names no setting, the record's line names `torq agent network web`; the keys stopped 30.0 s after
     the deletion) and `model-proxy` (14) passed, each the first time.
+- 2026-11-24, phase 4, the local model, built on `work/harness-p4c` (from `work/harness-p4b` at 08c96bc; not merged, no
+  full check). ADR-061 has the choices, KNOWN-GAPS 6zzzb what is open. `torq agent local model <name>` (two models in
+  `local-model/catalogue.nix`), `torq-llm` with no network on `/run/torq-llm/llm.sock`, the proxy's `POST
+  /local/v1/chat/completions` read and recorded in the OpenAI shape, opencode's provider `local` and `torq agent
+  opencodeModel`.
+- **What was run for it** (2026-11-23 and 24, the check host, while another builder ran VM tests).
+  - *By hand, before the tests:* `nix-prefetch-url` of the smaller model (Qwen2.5 Coder 1.5B Instruct Q4_K_M at commit
+    f86cb2c1…): 1,117,320,768 bytes, sha256 `cc324af0…b046`, matching Hugging Face's own record. TorqOS's llama.cpp
+    (nixpkgs' b9190 with `GGML_CPU_ALL_VARIANTS`) built in 8 min 45 s with 8 cores; on the check host it loaded its
+    `sandybridge` (AVX) variant and `llama-bench` of the 4B model with 4 threads read 13.0 tokens a second and wrote
+    6.5 (the brief: nixpkgs' plain build 7.7 and 2.0, an AVX-only build 14.1 and 6.5; the 8-thread figures were
+    spoiled by the other builder's load). The real opencode 1.15.10 against llama-server with stories260K, in a network
+    namespace: its question was 6,226 tokens, past the file's 2,048, which llama.cpp refused ("exceeds the available
+    context size"); with the context told otherwise (`--override-kv`, the catalogue's `contextKey`, for that test
+    model only) it ended `end_turn`, 64 tokens written. Its default of up to 8 GiB of earlier prompts kept in memory
+    was found there, and bounded (`--cache-ram 1024`).
+  - *Unit tests*, each crate's whole suite: torq-model-proxy 70 (+1 ignored, by hand): the OpenAI shape's request and
+    answer, streamed in pieces of every size and whole, its error, a conversation rewritten; the one route, every
+    other path and method refused and not reaching the stand-in socket, no local model, a model not running; an answer
+    of a known length now ends `complete` (it was recorded `interrupted`, Anthropic's too). torqcli 522 (the activity
+    view's "local model" words; the schema refuses a name not in the list), agent 67 (+2 ignored), wire 34, broker:
+    339, its test of `torq.*` naming the local model's settings. The settings crate type-checks.
+    Mutation, put back after: the route's check loosened to anything under `/local/` failed
+    `only_post_to_chat_completions_is_the_agents` and `anything_else_asked_of_the_local_model_is_refused`.
+  - *Evaluation:* `agent-assertions` passed after two fixes of its own (the tmpfiles entry compared by its fields;
+    opencode's settings merged as a module): nothing of a local model where none is set; the unit's network, account,
+    socket directory and environment; opencode's settings; threads, context, memory; a name not in the list refused;
+    each change to the account or to the unit's network refused by its assertion.
+  - *VM tests*, one at a time, `--max-jobs 1`: `local-model` (7 subtests) passed on its fourth run. The first
+    failed at evaluation (no password for the test's people), the second because the test's catalogue entry
+    replaced TorqOS's two models instead of joining them (the catalogue is now a definition, not a default), the
+    third because a streamed request of the test's own asked no usage. In it: alice's agent's request answered whole
+    and streamed and recorded `local`; eleven other paths and methods answered 404 in words and recorded `refused`;
+    her agent's account, outside every sandbox, refused at the directory, the socket absent under `torq agent run`,
+    hidden in her service, bob and `nobody` refused, the proxy's account answered; `torq-llm`'s namespace holding its
+    loopback alone, a server on the machine's own address reached from outside it and not from inside; its environment
+    empty; the real opencode's two requests (its title, 2,449 bytes, 1.1 s; its question, 34,917 bytes, 6,104 tokens,
+    11.0 s) answered through the proxy and recorded with its conversation, nothing asked of Anthropic; and alice's
+    agent's `set torq agent local model …; commit` refused by the broker: "the agent may not change
+    torq.agent.local.model". Mutation, each in a copy of the tree: the directory 2755 and the unit's umask 0000 failed
+    "no agent connects to the model's socket itself" (alice's agent read `{"status":"ok"}`); `PrivateNetwork` taken
+    away (and its assertion) failed "torq-llm has no network" (eth0 and eth1 in its namespace). `model-proxy` (15
+    subtests, with a new one: no local model, nothing of it, and `/local` answered in words) and `agent-opencode` (12)
+    passed first time.
+  - *Not run:* `nix flake check`; either real model under the unit or with opencode; any machine with AVX2; the
+    laptop.
