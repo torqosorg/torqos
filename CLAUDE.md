@@ -218,7 +218,7 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   person, unless the secret's rule says `without-asking` or a grant of that one secret covers it (ADR-052,
   amended 2026-11-16: two words, one kind of grant; a person reads no word about taint or sessions for it).
 - **Tests.** Unit tests are `#[test]` functions: torqcli 520, broker 338 (across its test binaries), wire 39,
-  secrets 15, agent 71 (+2 ignored), torq-model-proxy 53 (+1 ignored, by hand) (torqcli, wire and agent run 2026-11-18 on `work/harness-p4h`, ADR-060; before that on
+  secrets 15, agent 72 (+2 ignored), torq-model-proxy 53 (+1 ignored, by hand) (torqcli, wire and agent run 2026-11-23 on `work/harness-p4h`, ADR-060 and its security round; before that on
   `work/harness-p4`, opencode as the second engine, ADR-058; the others 2026-11-17 on
   `work/harness-p3`, after the security reader's second round of ADR-057, now on `main`). The
   `settings/` crate has no tests of its own; it is type-checked with `nix develop .#torq-settings`.
