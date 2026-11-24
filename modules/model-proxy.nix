@@ -492,7 +492,11 @@ in
     # cannot override it. That file would hold for every account on the machine, so it is not put there: it is
     # kept here, and shown as /etc/claude-code only inside an agent's sandbox (the agent's service and `torq
     # agent run`, modules/agent.nix). A person's own Claude Code sees an /etc/claude-code with no settings in it.
-    environment.etc."torq/claude-code/managed-settings.json".text = builtins.toJSON { env = cfg.agentEnvironment; };
+    # And how long it keeps a conversation no one has touched (`torq agent history days`, ADR-060): Claude Code's
+    # own sweep deletes older transcripts (2.1.316: a few seconds after it starts, at most once a day). Set here,
+    # where the account cannot override it: Claude Code 2.1.316 then never skips the sweep for not knowing the value
+    # (it skips it where the value could also come from its organisation's settings and those could not be read).
+    environment.etc."torq/claude-code/managed-settings.json".text = builtins.toJSON { env = cfg.agentEnvironment; cleanupPeriodDays = config.torq.agent.history.days; };
     environment.etc."claude-code/README".text = ''
       TorqOS keeps no settings for Claude Code here: a Claude Code you run as yourself is not managed by it.
       Inside an agent's account this folder shows the agents' settings instead (/etc/torq/claude-code): the

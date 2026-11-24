@@ -90,9 +90,46 @@ alice@torq> request system agent forget               # the same, in torqcli (th
 
 The answer comes as it is written; what the agent does on the way is shown in plain words ("ran a
 command", "read a file", "looked at the configuration"), and each change it proposes by its number.
-**Ctrl-C** stops it. One question at a time. Your agent keeps your conversation until you delete it: a
+**Ctrl-C** stops it. One question at a time. Your agent keeps your conversation until you delete it, or until no
+one has asked anything in it for 30 days (below): a
 stop, closing the window, or a restart of the machine continues it. Only you can reach your agent: its
 socket is yours, and it answers no one else, root included.
+
+## What your agent keeps, and how much
+
+Your agent's engine writes down every conversation in your agent's home (`/var/lib/torq-agent-<you>`), with its
+sign-in, its settings and whatever it downloads or makes there. Two settings keep that from growing without end;
+both are an administrator's, and no agent can propose them:
+
+- **`torq agent history days`** (30 by default, 1 to 365): a conversation no one has touched for that long is
+  deleted. Claude Code deletes its own (TorqOS sets its `cleanupPeriodDays`, in the settings your agent's account
+  cannot change; it looks at most once a day, a few seconds after it starts). opencode has no such setting, so
+  your agent's service deletes opencode's old conversations when it starts, with opencode's own commands. The
+  conversation you are in is not deleted while you use it: each question touches it.
+- **`torq agent home limit`** (`10G` by default; a number and M, G or T, at least `100M`; or `off`): the most your agent's
+  home may hold. Past it, what your agent writes there fails; deleting still works. It is a limit of the disk's
+  own (btrfs, which TorqOS installs): your agent's home is a subvolume of its own, made when the machine starts,
+  and only the agents' homes have a limit, never your own files. On another file system there is no limit, and
+  TorqOS says so rather than pretend.
+
+```text
+alice@torq> show system agent
+Your agent:   torq-agent-alice (an account of its own: it proposes, you apply)
+What answers: Claude Code · what it reads goes to Anthropic
+Its home:     /var/lib/torq-agent-alice
+  Space:      1.2 GB used of its limit of 10 GB (`torq agent home limit`)
+  History:    A conversation no one has touched for 30 days is deleted (`torq agent history days`)
+What it did: show system agent activity
+```
+
+The Agent page shows the same under **What it keeps**. When the home is full your agent asks its engine nothing
+and says so: "Your agent's home is full: it holds all its limit allows, 10 GB …", with what to do: **Forget** the
+conversation, wait for old ones to go, have an administrator raise the limit (`set torq agent home limit 20G`,
+`commit`), or look at what it keeps (`torq agent run -- du -sh .[!.]* *`). A home made before this version of
+TorqOS is made one at the machine's next start; until then, and wherever the limit is set and cannot be put in
+place, your agent does not run and says why (and what an administrator can do). `torq agent home limit off` means
+no limit, and no quota at all.
+What the model proxy records of what your agent asked (below) is kept apart, with a size of its own.
 
 ## `claude`, in a terminal
 

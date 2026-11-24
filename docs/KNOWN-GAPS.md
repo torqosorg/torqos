@@ -2245,3 +2245,35 @@ Its §5 lists claims without a test.
    - **Not seen with a real key or a real Anthropic**: the VM tests use a stand-in service (`tests/model-key.nix`,
      `tests/agent-opencode.nix`). Not seen on the laptop or a desktop; the Secrets page's model rows are type-checked
      only.
+6zzza. **What an agent keeps, bounded: what is not (ADR-060, 2026-11-18; amended 2026-11-22).**
+   - **Only on btrfs, and only where it is on.** The limit is a btrfs quota. On any other file system (the dev VM's
+     and most VM tests' ext4) there is none, and `show system agent` and the Agent page say so; an install from
+     TorqOS's image or ISO is btrfs. With `torq agent home limit off` there is none either.
+   - **Simple quotas cannot be taken back by TorqOS.** Turning them on sets a btrfs feature (an incompatible one)
+     that kernels before 6.7 cannot mount; nothing TorqOS does turns it off again, `off` included (it only stops
+     TorqOS turning quotas on). An administrator who wants it gone runs `btrfs quota disable /` by hand (not tried
+     here, nor whether that clears the feature).
+   - **What is still writable under `torq agent run`** (bubblewrap binds the whole root, as the agent): `/tmp`,
+     `/var/tmp`, `/dev/shm` and `/run/user` are its own tmpfs (memory, as big as the kernel allows a tmpfs: half
+     the memory, no cap of TorqOS's); the home (limited) and a folder the person shares (the person's, not under
+     the limit); and any folder on the disk an administrator has made writable by every account (none in TorqOS's
+     own configuration but `/var/tmp`, hidden). A clone into the home from any of them is refused (the agents'
+     seccomp filter); a write there is not counted against the home. In the agent's service: its home, what the
+     service keeps (256 MiB), and its own `/tmp`, `/var/tmp` and `/dev/shm` (1G each, memory).
+   - **A home that is a folder is converted only during a start of the machine**, and until then the agent does
+     not run (fail closed, said). A conversion needs room for a second copy of the home, and at most an hour
+     (`TimeoutStartSec`); past it, it is undone at the next run and tried again at the next start. Something found
+     in a place beside a staged tree that is not an empty folder is left as it is, and the agent does not run until
+     an administrator looks (journalctl -u torq-agent-homes; the staging folder `/var/lib/.torq-agent-homes`).
+   - **opencode's old conversations are deleted only where opencode is the engine**, by the agent's service at its
+     start; one begun with `torq agent run -- opencode` inside a git repository is that repository's (opencode keeps
+     a list of conversations per project) and is not listed from the agent's home, so it is never deleted. Its
+     database does not shrink when conversations go (SQLite, no `VACUUM`): the room is reused.
+   - **Claude Code's sweep is Claude Code's**: at most once a day, a few seconds after it starts, and only in a
+     process that lives that long (the bridge's does; a quick `claude -p` at a terminal does not). Not seen deleting
+     inside the agent's unit; seen by hand on the check host, outside any unit (the decision says how).
+   - **An agent's home is not in the broker's snapshots** of `/var/lib` (a subvolume of its own): an agent's
+     sign-in and conversations are not restored from them.
+   - **Not seen on the laptop**, nor on a disk that already had full (not simple) quotas on: the script keeps the
+     mode it finds, and the limit is the same command in both. The VM test's disk has the install's layout
+     (`/var/lib` the subvolume `@var-lib`), made by `mkfs.btrfs`, not by the image's own build.

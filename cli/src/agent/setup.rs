@@ -47,6 +47,32 @@ pub struct Setup {
     pub plain: bool,
     /// The person's standing instructions for their agent, as they stood when this was read.
     pub instructions: super::instructions::Instructions,
+    /// How the agent's home is limited (ADR-060), and what it holds, as the machine says now.
+    pub home: torq_wire::home::Home,
+    /// How many days a conversation no one has touched is kept (`torq agent history days`).
+    pub history_days: u32,
+}
+
+/// How long the agent keeps a conversation, in a line.
+pub fn history_line(days: u32) -> String {
+    format!("A conversation no one has touched for {days} days is deleted (`torq agent history days`)")
+}
+
+/// `show system agent`: the person's agent in a few lines — its account, what answers, its home with what it
+/// holds of its limit, and how long it keeps a conversation.
+pub fn shown(s: &Setup) -> String {
+    let Some(agent) = &s.agent else {
+        return "You have no agent: `torq agent people` names who has one (an administrator's change).\n".to_string();
+    };
+    let engine = match &s.engine {
+        Some(e) => e.line(),
+        None => "Nothing yet: no program is chosen to answer (`torq agent engine`, an administrator's change)".to_string(),
+    };
+    format!(
+        "Your agent:   {agent} (an account of its own: it proposes, you apply)\nWhat answers: {engine}\nIts home:     /var/lib/{agent}\n  Space:      {}\n  History:    {}\nWhat it did: show system agent activity\n",
+        s.home.line(),
+        history_line(s.history_days)
+    )
 }
 
 /// A coding tool the agents may run (ADR-051 5): what it is, and whether this person's agent has it.
@@ -102,7 +128,8 @@ pub fn setup() -> anyhow::Result<Setup> {
     let service = std::path::Path::new(&torq_wire::agent::socket(&me)).exists();
     let written = std::fs::read_to_string(TOOLS_JSON).unwrap_or_default();
     let tools = tools_of(&written, agent.as_deref(), |p| p.exists());
-    Ok(Setup { me, agent, service, engine: engine(), tools, plain: plain_command_of(&written), instructions: super::instructions::mine() })
+    let home = if agent.is_some() { torq_wire::home::of(&me) } else { torq_wire::home::Home::Unknown };
+    Ok(Setup { me, agent, service, engine: engine(), tools, plain: plain_command_of(&written), instructions: super::instructions::mine(), home, history_days: torq_wire::home::history_days(&written) })
 }
 
 /// How long systemd has to say whether the service runs: a look is never held longer.
@@ -236,5 +263,34 @@ mod tests {
         let t = std::time::Instant::now();
         assert_eq!(output_within(c, std::time::Duration::from_secs(10)).as_deref(), Some("left\n"));
         assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
+    /// ADR-060: `show system agent` says the agent, what answers, its home with what it holds of its limit, and how
+    /// long it keeps a conversation; with no agent, who decides who has one.
+    #[test]
+    fn show_system_agent_in_a_few_lines() {
+        let mut s = Setup {
+            me: "alice".into(),
+            agent: Some("torq-agent-alice".into()),
+            service: true,
+            engine: engine_of(r#"{"engine":"claude-code"}"#),
+            tools: vec![],
+            plain: true,
+            instructions: super::super::instructions::Instructions::None,
+            home: torq_wire::home::Home::Limited { limit: 10 << 30, used: Some(1288490188) },
+            history_days: 30,
+        };
+        let out = shown(&s);
+        assert_eq!(
+            out,
+            "Your agent:   torq-agent-alice (an account of its own: it proposes, you apply)\nWhat answers: Claude Code · what it reads goes to Anthropic\nIts home:     /var/lib/torq-agent-alice\n  Space:      1.2 GB used of its limit of 10 GB (`torq agent home limit`)\n  History:    A conversation no one has touched for 30 days is deleted (`torq agent history days`)\nWhat it did: show system agent activity\n"
+        );
+        s.home = torq_wire::home::Home::Unlimited { why: "the disk it is on is ext2/ext3".into() };
+        s.engine = None;
+        let out = shown(&s);
+        assert!(out.contains("  Space:      No limit: the disk it is on is ext2/ext3\n") && out.contains("What answers: Nothing yet"), "{out}");
+        s.agent = None;
+        assert!(shown(&s).starts_with("You have no agent: `torq agent people`"));
+
     }
 }

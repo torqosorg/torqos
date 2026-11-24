@@ -12,6 +12,7 @@ pub mod agent;
 pub mod clean;
 pub mod peer;
 pub mod desktop;
+pub mod home;
 pub mod releases;
 pub mod secrets;
 pub mod socket;

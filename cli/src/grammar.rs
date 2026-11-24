@@ -286,7 +286,7 @@ static SHOW: &[Node] = &[
 ];
 
 static SHOW_SYSTEM: &[Node] = &[
-    fixed("agent", "Your agent (torq-agent-<you>)", In::Op).then(&[fixed("activity", "What your agent asked its model, what it read and the sites it asked for, by day: from the model proxy's record, which only you (and root) can read", In::Op).whole(activity).pipes(Pipes::Filters).then(&[
+    fixed("agent", "Your agent (torq-agent-<you>): what answers, its home and how full it is, how long it keeps a conversation", In::Op).whole(|_| Ok(Op::ShowAgent)).pipes(Pipes::Filters).then(&[fixed("activity", "What your agent asked its model, what it read and the sites it asked for, by day: from the model proxy's record, which only you (and root) can read", In::Op).whole(activity).pipes(Pipes::Filters).then(&[
         fixed("conversation", "One conversation in order: each question, each tool's name and what it returned, each answer", In::Op).then(&[value(Value::Conversation, "Its id, from show system agent activity (its first characters are enough)").whole(activity).pipes(Pipes::Filters)]),
         fixed("day", "One day's conversations and sites", In::Op).then(&[value(Value::Day, "The day: YYYY-MM-DD, in UTC as the record keeps them").whole(activity).pipes(Pipes::Filters)]),
     ])]),

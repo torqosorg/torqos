@@ -2090,6 +2090,16 @@ impl Settings {
         // how the person signs it in.
         let (engine, how) = app::agent_engine(s.engine.as_ref(), s.plain);
         page = page.push(settings::section().title("What answers").add(settings::item::builder("The program that answers when you ask").description(how).control(widget::text::body(engine))));
+        // What it keeps (ADR-060): its home, with what it holds of its limit, and how long a conversation is kept.
+        if s.agent.is_some() {
+            page = page.push(
+                settings::section().title("What it keeps").add(settings::item_row(vec![widget::column::with_capacity(2)
+                    .push(widget::text::body(format!("Its home: {}", s.home.line())))
+                    .push(widget::text::caption(torq::agent::setup::history_line(s.history_days)))
+                    .width(Length::Fill)
+                    .into()])),
+            );
+        }
         // Instructions for your agent: the person's own standing text, in their own home (their agent cannot
         // write it). Shown as it stood when the page was opened; edited in the desktop's text editor.
         let (text, trouble) = app::agent_instructions(&s.instructions);

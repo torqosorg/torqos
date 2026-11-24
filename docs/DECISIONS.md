@@ -4209,3 +4209,118 @@ content at the next), and a proposal must be judged on what it does, not on what
   3. **A key replaced is ledgered again** (decision 7, as it now says).
   4. **The organisation the key is of is not passed back**: on the answers to requests that got the key, the proxy
      drops `anthropic-organization-id`. The rate-limit headers still pass (the engine paces itself by them).
+## ADR-060 — What an agent keeps, bounded: its conversations by age, its home by a btrfs quota
+- **Status:** built on `work/harness-p4h`, 2026-11-18; amended 2026-11-22 (the security reader's round, below). Not
+  merged, no full check (what was run: below, and
+  `docs/HARNESS-AS-A-SYSTEM.md`). ADR-059 is another branch's.
+- **Context:** the owner asked how the agent's history does not grow without end. Each person's agent is the
+  account `torq-agent-<person>`, its home `/var/lib/torq-agent-<person>`, where its engine keeps everything: Claude
+  Code its transcripts (`~/.claude/projects/…/*.jsonl`, `file-history`, `session-env`, …), opencode its database
+  (`~/.local/share/opencode/opencode.db`, `storage/`, `log/`). The model proxy's record was already bounded
+  (`wire/src/activity.rs`, 256 MiB a person); the home was not, and nothing kept an agent (or a runaway tool) from
+  filling the disk the person's own files are on.
+  What the engines do by themselves, read from their code: Claude Code 2.1.316 has `cleanupPeriodDays` (default
+  30, at least 1): a background sweep, about 5 s after a process starts and at most once a day (`~/.claude/
+  .last-cleanup`), deletes transcripts older than that (tried by hand on the check host, 2026-11-18, outside any
+  unit and offline: a 40-day-old transcript deleted and a 10-day-old one kept at 30; the 10-day one deleted at 5;
+  a run that ends within a second never sweeps, the bridge's long-lived process does). Set only in the account's
+  own settings, it skips the sweep where its organisation's settings could not be read; set in the managed
+  settings (`policySettings`) it never skips for that. opencode 1.15.10 has no retention setting at all: it keeps
+  its last ten log files, deletes its tools' long outputs after seven days and `git gc`s its snapshots after
+  seven, and keeps every conversation forever (`compaction.prune` is about what it sends its model, not what it
+  keeps). Its database is SQLite with no `VACUUM`: what is deleted is reused, the file does not shrink.
+- **Decision:**
+  1. **`torq agent history days`** (1 to 365, 30 by default; `torq.agent.history.days`, `modules/agent-home.nix`).
+     Claude Code is given it as `cleanupPeriodDays` in the agents' managed settings
+     (`/etc/torq/claude-code/managed-settings.json`, shown as `/etc/claude-code` only inside an agent's sandbox:
+     never in a person's own `~/.claude`, never to a person's own Claude Code). For opencode the agent's service,
+     at its start and beside the first question, lists the conversations with opencode's own `opencode session list
+     --format json` and deletes each untouched for that long with `opencode session delete` (as Forget does), never
+     the one it is in, at most 100 a start; never by reading or writing opencode's database. The number is in
+     `/etc/torq/agent-tools.json` (`historyDays`) for the service and the person's programs.
+  2. **`torq agent home limit`** (`10G` by default; a number and M, G or T, at least 100M; `torq.agent.home.limit`):
+     a hard limit, btrfs's own. `torq-agent-homes.service` (root, a oneshot, before `systemd-user-sessions.service`,
+     and run again at each switch that changes it) turns on the disk's quota groups in their **simple mode**
+     (`btrfs quota enable --simple`, Linux 6.7 and later; a mode already on is kept), makes each agent's home a
+     **subvolume of its own** and sets the **limit on its quota group** (`btrfs qgroup limit`). A home that is a
+     **subvolume of its own** and sets the **limit on its quota group** (`btrfs qgroup limit`). (How a home that
+     was a folder is converted, and what a conversion cut short leaves, as first built here was wrong in two ways
+     the security reader found: the old tree was copied where the agent could still reach it, and a start cut
+     after the exchange left the old tree beside the home as a file of `.new`. Both are replaced by the amendment
+     below.) Writes past the limit fail (`EDQUOT`); deleting works when full (both seen in a VM, Linux 6.18).
+  3. **What it made of each home is said**, in `/run/torq-agent-home/<person>.json`, everyone's to read
+     (`wire/src/home.rs`): limited (and where the kernel counts the home's use: `/sys/fs/btrfs/<disk>/qgroups/0_<id>`,
+     world-readable), blocked (since the amendment below: the limit set and not in place), or no limit and why (another file system: the dev VM and the
+     VM tests are ext4). The person sees it where they look: `show system agent` (new: their agent, what answers,
+     its home with what it holds of its limit, how long it keeps a conversation) and the Agent page ("What it
+     keeps"). Nothing is faked where there is no limit: it says "No limit: the disk it is on is ext2/ext3, …".
+  4. **The bridge says when the home is full.** Before it hands the engine a question, and when an answer fails
+     or ends early, it writes 64 KiB into a file of no name in the home (`O_TMPFILE`, gone when closed): `EDQUOT`
+     is "Your agent's home is full: it holds all its limit allows, 10 GB (`torq agent home limit`), so Claude Code
+     cannot write down what it does, and nothing was asked", with what to do (Forget; the history setting; an
+     administrator's higher limit; what fills it); `ENOSPC` is the machine's disk full.
+  5. **The agent cannot change its limit.** Both settings are `torq.*`, never an agent's to propose (ADR-041; the
+     broker refuses them even where listed). The quota is root's (`btrfs qgroup limit`, `quota disable`: EPERM as the
+     agent, seen). And no program run as an agent may make a btrfs subvolume or snapshot (the agents' seccomp filter,
+     `modules/agent-socket-families.c`, refuses `BTRFS_IOC_SUBVOL_CREATE`, `_V2`, `SNAP_CREATE`, `_V2` with EPERM, in
+     the service and under `torq agent run`): Linux lets any account make one where it may write, and a subvolume
+     inside the home would have a quota group of its own, with no limit.
+- **Why these:** simple quotas count each subvolume's writes as they happen, cheaply, with no rescan and none of
+  full quotas' cost on snapshots (the broker snapshots `/home` and `/var/lib` before each change, ADR-038); only
+  the agents' homes get a limit, so nothing of a person's can be refused by it. A subvolume per home is what a
+  quota group limits. A loop-mounted image per agent was the other way that works on any file system; it needs a
+  mount of its own, a size chosen up front, a resize to change the limit and discard to give space back. 10G: an
+  engine's own transcripts are megabytes a day, and 30 days of them far less than that; the rest is room for what
+  an agent downloads or builds in its own home, while a runaway one cannot take more than a small part of a
+  laptop's disk. 30 days: Claude Code's own default.
+- **Consequences:** an agent's home is no longer in the broker's snapshots of `/var/lib` (a nested subvolume is an
+  empty folder in a snapshot of its parent). Turning on simple quotas sets a btrfs feature that kernels before 6.7
+  cannot mount (a generation booted with an older kernel could not mount the disk; every TorqOS release is on
+  nixos-26.05, whose kernel is 6.18, not checked release by release; whether `btrfs quota disable`
+  clears the feature again was not tried). `df` inside the
+  sandbox still shows the whole disk. What stays open is KNOWN-GAPS 6zzza.
+- **Amended, 2026-11-22 (an independent security reader's round, `work/harness-p4h`):**
+  1. **On by default: the owner's choice** (2026-11-22). `torq agent home limit` stays `10G` by default. `off` is the
+     way to have none: then no quota is ever turned on and nothing is made a subvolume (the places are plain
+     folders, as before), and the person reads "No limit: the limit is off".
+  2. **No block of another file is shared into the home** (the reader's M1). Simple quotas charge a block to the
+     subvolume that first wrote it, so a file cloned into the home from anywhere else on the disk (`/var/tmp`, the
+     service's own folder) cost the home nothing. The agents' seccomp filter (the service's and `torq agent run`'s,
+     `modules/agent-socket-families.c`) now refuses `FICLONE`, `FICLONERANGE` and `FIDEDUPERANGE` (btrfs's own
+     `CLONE`, `CLONE_RANGE` and `FILE_EXTENT_SAME` are the same numbers) with `EOPNOTSUPP`, and `copy_file_range`
+     with `EXDEV`, so a program copies by reading and writing, which is counted (`cp --reflink=auto` does: seen).
+     A rename or a hard link from another subvolume is refused by btrfs itself (`EXDEV`).
+  3. **No other place on that disk to write.** The service's `/tmp` and `/var/tmp` are its own tmpfs (1G each,
+     `TemporaryFileSystem=`), not systemd's `PrivateTmp` on the disk; under `torq agent run` `/var/tmp` and
+     `/dev/shm` are tmpfs too (as `/tmp` was). What the service keeps (`/var/lib/torq-agent-memory/<person>`) is
+     written by the engine as well (the same account; no way to keep it from the engine without a second account),
+     so it is made a subvolume with a limit of its own, 256 MiB (it holds a conversation's name and count).
+  4. **New places are made subvolumes, never converted.** The agent's account no longer has NixOS make its home
+     (`createHome = false`): `torq-agent-homes.service` makes each missing place, a subvolume from the start where
+     the limit is on and the disk is btrfs, a folder elsewhere, 0700 and the agent's.
+  5. **A folder is converted out of the agent's reach** (M2, M3, L5), only during the machine's start
+     (`systemctl is-system-running`: starting) and with nothing running as that agent: (1) moved, in one rename on
+     the same disk, into `/var/lib/.torq-agent-homes/` (root's, 0700); (2) if the disk has not room for a second
+     copy (`du --apparent-size`, plus a tenth and 256 MiB, against what `df` says is free), moved back; (3) copied
+     into a new subvolume there (`cp -a --reflink=never`), `sync -f`, and a mark that the copy is whole written and
+     synced; (4) the subvolume renamed into place, `sync -f`; (5) the old tree deleted, each subvolume inside it
+     first, deepest first (a folder at inode 256), then the rest. **Every run** (not only a conversion) first
+     finishes or undoes one cut short, from the staging folder: with the mark the copy is whole (put in place if it
+     is not, the old tree deleted); without it the old tree is put back and the part-made copy deleted. An empty
+     folder found in the place meanwhile (the service's StateDirectory makes one) is removed first; anything else
+     there with a staged tree beside it is left as it is, and the agent does not run.
+  6. **Fail closed** (M4). Where the limit is set, the disk is btrfs and the limit is not in place (the folder not
+     yet converted, the conversion failed, no room, the quota not set), the state is `blocked`, with why and what an
+     administrator can do (make room, move what cannot be copied, restart the machine, or `set torq agent home limit
+     off`). Then the agent's service starts no engine and answers each question with those words, and `torq agent
+     run` runs nothing and says them; nothing said yet (no file) is the same. `torq agent run` also refuses while
+     `torq-agent-homes` is not active. On another file system, or with `off`, the plain "No limit" state stays.
+  7. **People do not wait for it.** The unit is ordered before `multi-user.target` only (not before
+     `systemd-user-sessions.service`), with `TimeoutStartSec=1h`; what waits is what runs as an agent, above. A
+     conversion cut off by the timeout is undone at the next run.
+  8. **opencode's listing** is read from the last line that begins with `[`, and one that is not empty and not such
+     a list is said in the service's journal, not taken for no conversations (L6).
+  9. **The VM test's `/var/lib`** is the subvolume `@var-lib`, as an install's (`hosts/image/disk.nix`), so the
+     agents' places are nested in it as they are on a real disk.
+  Not changed: simple quotas set a btrfs feature that kernels before 6.7 cannot mount, and nothing TorqOS does
+  turns it off again (`off` stops TorqOS turning quotas on; it does not turn off what is on). KNOWN-GAPS 6zzza.

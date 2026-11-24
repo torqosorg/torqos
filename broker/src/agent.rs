@@ -273,6 +273,10 @@ mod tests {
         assert!(refusal(&net, VIPER, &[t("nixos/torq.json", Some(json!({})), Some(json!({"agent": {"network": {"web": true}}})))]).is_some());
         assert!(refusal(&net, VIPER, &[t("nixos/torq.json", Some(json!({})), Some(json!({"agent": {"network": {"hosts": ["evil.example"]}}})))]).is_some());
         assert!(refusal(&net, VIPER, &[t("nixos/torq.json", Some(json!({"agent": {"network": {"hosts": ["a.example"]}}})), Some(json!({"agent": {"network": {"hosts": ["a.example", "*.example"]}}})))]).is_some());
+        // Its home's limit and how long it keeps a conversation (ADR-060): no agent raises its own limit.
+        let kept = limits(&["torq.agent.home", "torq.agent.home.limit", "torq.agent.history.days"]);
+        assert!(refusal(&kept, VIPER, &[t("nixos/torq.json", Some(json!({})), Some(json!({"agent": {"home": {"limit": "1T"}}})))]).is_some());
+        assert!(refusal(&kept, VIPER, &[t("nixos/torq.json", Some(json!({})), Some(json!({"agent": {"history": {"days": 365}}})))]).is_some());
         // The secrets' rules (ADR-052), the system's and a person's own, even one whose packages it may propose.
         for f in ["flake.nix", "flake.lock", "config-files.json", "hardware-configuration.nix", "nixos/x.nix", "nixos/sub/services.json", "nixos/.json", "secrets/x.json", "secrets/system.json", "users/viper/secrets.json"] {
             assert!(refusal(&l, VIPER, &[t(f, None, Some(json!({})))]).is_some(), "{f}");

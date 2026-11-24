@@ -54,6 +54,7 @@ modules/               the distribution, as NixOS modules (torq.* options)
   secrets.nix          torq-secrets: a program uses a secret and never reads it (ADR-052)
   model-proxy.nix      torq-model-proxy and the fence around the agents' network: what an agent asks its model, recorded; the sites it may reach, `torq.agent.network` (ADR-057)
   agent.nix            each person's agent account torq-agent-<person>, what it may propose, `torq agent run`, the engine (`torq agent engine`) and torq-agent@<person>, the bridge to it, `torq agent journal` (ADR-041, ADR-051 3, ADR-055)
+  agent-home.nix       what an agent keeps, bounded: `torq agent history days`, `torq agent home limit` (each agent's home a btrfs subvolume with a quota, made at boot; ADR-060)
 hosts/
   image/               the release image's own system (`.#image`, `.#image-vmdk`)
   installer/           the ISO installer's system and the image it carries (`.#iso`)
@@ -150,7 +151,9 @@ record with `show system agent activity` or the Agent Activity page in TorqOS Se
 `main` since its full check passed at 9625ac4, 2026-11-18) is opencode as the second engine (ADR-058:
 `torq agent engine opencode`, upstream's pinned baseline build, driven over ACP, its own port fenced for its agent
 alone). Phase 4's rest is being built: the model's API key as a TorqOS secret (ADR-059, `work/harness-p4b`), then a
-local model.
+local model. And what an agent keeps, bounded (ADR-060, `work/harness-p4h`, not merged, no full check): `torq agent
+history days` (Claude Code's `cleanupPeriodDays`; opencode's old conversations deleted by the bridge) and `torq agent
+home limit` (each agent's home a btrfs subvolume with a simple-quota limit, `show system agent` says how full).
 
 Milestones as built (`docs/ROADMAP.md`'s checkboxes are the most current record): M1, M1.5, M2 and M3
 are done. M3.5 (the install on real hardware) is partly done: the offline first build, network-first
@@ -214,11 +217,9 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   Each use of a secret by an agent asks its
   person, unless the secret's rule says `without-asking` or a grant of that one secret covers it (ADR-052,
   amended 2026-11-16: two words, one kind of grant; a person reads no word about taint or sessions for it).
-- **Tests.** Unit tests are `#[test]` functions: torqcli 521, broker 339 (across its test binaries), wire 34,
-  secrets 15, agent 67 (+2 ignored), torq-model-proxy 61 (+1 ignored, by hand) (all run 2026-11-18 on
-  `work/harness-p4b`, the model's key as a TorqOS secret, ADR-059; before it, torqcli and agent 2026-11-17 on
-  `work/harness-p4`, opencode as the second engine, ADR-058; the others 2026-11-17 on
-  `work/harness-p3`, after the security reader's second round of ADR-057, now on `main`). The
+- **Tests.** Unit tests are `#[test]` functions: torqcli 522, broker 339 (across its test binaries), wire 40,
+  secrets 15, agent 72 (+2 ignored), torq-model-proxy 61 (+1 ignored, by hand) (all run 2026-11-24 on
+  `work/harness-p4bh`, phase 4's model key (ADR-059) and what an agent keeps (ADR-060) together; one agent test failed once under the host's load and passed in four runs after). The
   `settings/` crate has no tests of its own; it is type-checked with `nix develop .#torq-settings`.
   VM tests are `checks` in `flake.nix`, one file each in `tests/`. CI's `test` workflow runs on pull
   requests, by hand and inside each release, **not on pushes to `main`**, and GitHub does not run the
@@ -232,7 +233,7 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   `~/torq`; do not edit in another session's.
 - **Known limits** are in `docs/KNOWN-GAPS.md` (the desktop and launcher items 6zx and 6zy, and 6zz,
   `torq agent run`'s set-id sweep, are fixed; the agents' own are 6zzk to 6zzo, the approval flow's 6zzs, the bridge's 6zzt,
-  the old loop's removal 6zzu, the check of an agent's proposal 6zzv, what that check does not bound 6zzw, the model proxy and the agents' network 6zzx, opencode 6zzy, the model's key 6zzz).
+  the old loop's removal 6zzu, the check of an agent's proposal 6zzv, what that check does not bound 6zzw, the model proxy and the agents' network 6zzx, opencode 6zzy, the model's key 6zzz, what an agent keeps 6zzza).
 
 ## Working here
 
