@@ -310,7 +310,7 @@ let
           && ours (failing (local opencode)) == [ ]
         then "a local model: its account, its unit without a network, opencode told of it" else throw "agent-assertions: the local model is not as TorqOS's module sets it")
       # opencode's first model chosen, Anthropic's: the local one is still offered, not started with.
-      (let s = settingsOf (configOf (local (opencode // { torq.agent.opencodeModel = "anthropic"; }))); in
+      (let s = settingsOf (configOf (local { imports = [ opencode ]; torq.agent.opencodeModel = "anthropic"; })); in
         if s.enabled_providers == [ "anthropic" "local" ] && !(s ? model) then "opencode starts with Anthropic's where it is told"
         else throw "agent-assertions: torq.agent.opencodeModel = anthropic is not followed")
       (let c = configOf (local { torq.agent.local = { threads = 3; context = 8192; memory = "5G"; }; }); unit = c.systemd.services.torq-llm.serviceConfig; in
