@@ -53,6 +53,7 @@ modules/               the distribution, as NixOS modules (torq.* options)
   dev.nix              development mode (ADR-009) — and the assertion that guards a path: source
   secrets.nix          torq-secrets: a program uses a secret and never reads it (ADR-052)
   model-proxy.nix      torq-model-proxy and the fence around the agents' network: what an agent asks its model, recorded; the sites it may reach, `torq.agent.network` (ADR-057)
+  local-model.nix      a local model for the agents: torq-llm, llama.cpp with no network on a socket only the model proxy reaches, `torq.agent.local` (ADR-061)
   agent.nix            each person's agent account torq-agent-<person>, what it may propose, `torq agent run`, the engine (`torq agent engine`) and torq-agent@<person>, the bridge to it, `torq agent journal` (ADR-041, ADR-051 3, ADR-055)
   agent-home.nix       what an agent keeps, bounded: `torq agent history days`, `torq agent home limit` (each agent's home a btrfs subvolume with a quota, made at boot; ADR-060)
 hosts/
@@ -67,6 +68,7 @@ agent/                 Rust crate: torq-agent-service — each person's agent on
                        torq-mcp — TorqOS's tools for a coding tool, an MCP server (ADR-051 7)
 proxy/                 Rust crate: torq-model-proxy — the relay to the model, its record, the sites an agent may reach (ADR-057; modules/model-proxy.nix)
 opencode/              opencode for the agents: upstream's baseline release, pinned (`torq agent tools opencode`, ADR-058)
+local-model/           the local models TorqOS knows (catalogue.nix: each file by commit and sha256) and its llama.cpp build (ADR-061)
 wire/                  Rust crate: torq-wire — the socket's types and the ledger's words, shared by the three (ADR-044); the record's words (`activity`, ADR-057)
 tests/                 NixOS VM tests
 release/               allowed_signers: the keys a machine trusts a release from
@@ -233,7 +235,7 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   `~/torq`; do not edit in another session's.
 - **Known limits** are in `docs/KNOWN-GAPS.md` (the desktop and launcher items 6zx and 6zy, and 6zz,
   `torq agent run`'s set-id sweep, are fixed; the agents' own are 6zzk to 6zzo, the approval flow's 6zzs, the bridge's 6zzt,
-  the old loop's removal 6zzu, the check of an agent's proposal 6zzv, what that check does not bound 6zzw, the model proxy and the agents' network 6zzx, opencode 6zzy, the model's key 6zzz, what an agent keeps 6zzza).
+  the old loop's removal 6zzu, the check of an agent's proposal 6zzv, what that check does not bound 6zzw, the model proxy and the agents' network 6zzx, opencode 6zzy, the model's key 6zzz, what an agent keeps 6zzza, the local model 6zzzb).
 
 ## Working here
 

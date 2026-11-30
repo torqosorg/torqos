@@ -17,6 +17,7 @@
     ./agent.nix
     ./agent-home.nix
     ./model-proxy.nix
+    ./local-model.nix
     ./strict.nix
     ./dev.nix
     ./packages.nix

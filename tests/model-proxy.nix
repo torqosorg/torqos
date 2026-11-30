@@ -446,6 +446,14 @@ pkgs.testers.runNixOSTest {
         agent("alice", f"{direct} http://198.51.100.10:8080/", ok=False)
         agent("alice", f"{direct} https://web.example/", ok=False)
 
+    with subtest("no local model set: nothing of it on the machine, and the proxy says so to an agent that asks (ADR-061)"):
+        machine.fail("systemctl cat torq-llm.service")
+        machine.fail("getent passwd torq-llm")
+        machine.fail("test -e /run/torq-llm")
+        machine.fail("nix-store -qR /run/current-system | grep -q '[.]gguf$'")
+        out = agent("alice", "curl -s -w ' %{http_code}' -d '{}' http://127.0.0.1:7801/local/v1/chat/completions")
+        assert out.strip().endswith(" 404") and "this machine has no local model for the agents" in out, out
+
     with subtest("the proxy's unit has little, and its account less"):
         exposure = machine.succeed("systemd-analyze security torq-model-proxy.service | tail -1")
         print(exposure)

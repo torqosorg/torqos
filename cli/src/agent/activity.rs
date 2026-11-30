@@ -498,15 +498,19 @@ fn request(out: &mut String, day: &str, r: &Request, systems: &mut BTreeMap<Opti
     if let Some(h) = &r.agent_id {
         head.push_str(&format!(", its helper {}", short(h)));
     }
-    if let Some(m) = &r.model {
-        head.push_str(&format!(", {}", clean(m)));
+    match (&r.model, r.local) {
+        (Some(m), false) => head.push_str(&format!(", {}", clean(m))),
+        // The model on this machine (ADR-061), not Anthropic's.
+        (Some(m), true) => head.push_str(&format!(", {} (the local model, on this machine)", clean(m))),
+        (None, true) => head.push_str(", the local model, on this machine"),
+        (None, false) => {}
     }
     head.push_str(&format!(", {:.1} s", r.ms as f64 / 1000.0));
     if let Some(t) = &r.tokens {
         head.push_str(&format!(", {}", tokens(t)));
     }
     out.push_str(&format!("\n{head}\n"));
-    if !(r.method == "POST" && r.path.starts_with("/v1/messages")) {
+    if !(r.method == "POST" && (r.path.starts_with("/v1/messages") || (r.local && r.path == "/local/v1/chat/completions"))) {
         out.push_str(&format!("  Asked its model's service for {} {} (only that is recorded of it)\n", clean(&r.method), clean(&r.path)));
     }
     if r.rewritten {
@@ -541,6 +545,7 @@ fn request(out: &mut String, day: &str, r: &Request, systems: &mut BTreeMap<Opti
     match r.outcome {
         Outcome::Complete => {}
         Outcome::Interrupted => out.push_str("  The answer stopped before its end (your agent or the model's service went away).\n"),
+        Outcome::NotReached if r.local => out.push_str("  The local model on this machine was not reached (it may have been starting, or not running).\n"),
         Outcome::NotReached => out.push_str("  The model's service was not reached.\n"),
         Outcome::Refused => {
             out.push_str(&format!("  Not passed on: {}\n", r.error.as_deref().map(|e| one_line(e, 600)).unwrap_or_default()));
@@ -715,6 +720,30 @@ Each conversation, its id and the question it began with are as your agent's eng
         assert!(a < b && b < c, "{out}");
         let days = days_in(d.path(), None).unwrap().unwrap();
         assert_eq!((days.days[0].conversations[0].first.as_str(), days.days[0].conversations[0].last.as_str()), ("2026-11-17T09:00:00Z", "2026-11-17T10:00:00Z"));
+    }
+
+    /// A conversation with the local model (ADR-061) reads as one with Anthropic's, the model said to be the one on this
+    /// machine; a request refused, or the model not reached, is said in its words.
+    #[test]
+    fn a_conversation_with_the_local_model_says_so() {
+        let local = |time: &str, path: &str, outcome: Outcome, error: Option<&str>, new: Vec<Item>, answer: Vec<Item>| match req(time, Some("ses_0abc"), new, answer) {
+            Line::Request(r) => Line::Request(Request { local: true, path: path.into(), model: Some("qwen3-4b".into()), outcome, error: error.map(String::from), ..r }),
+            _ => unreachable!(),
+        };
+        let d = record(&[(
+            "2026-11-17.000.jsonl",
+            vec![
+                local("2026-11-17T09:00:00Z", "/local/v1/chat/completions", Outcome::Complete, None, vec![text("hello")], vec![text("Hi.")]),
+                local("2026-11-17T09:00:01Z", "/local/slots/0", Outcome::Refused, Some("TorqOS: the local model on this machine is asked one way only, POST /local/v1/chat/completions; POST /local/slots/0 is refused."), vec![], vec![]),
+                local("2026-11-17T09:00:02Z", "/local/v1/chat/completions", Outcome::NotReached, None, vec![text("again")], vec![]),
+            ],
+        )]);
+        let out = shown_in(d.path(), "alice", &View::Conversation("ses_0abc".into())).unwrap();
+        let first = out.split("\n\n").nth(1).unwrap();
+        assert!(first.starts_with("2026-11-17 09:00:00, qwen3-4b (the local model, on this machine), 1.5 s"), "{out}");
+        assert!(!first.contains("Asked its model's service for"), "its one way is a turn of the conversation: {out}");
+        assert!(out.contains("  Asked its model's service for POST /local/slots/0 (only that is recorded of it)\n  Not passed on: TorqOS: the local model on this machine is asked one way only"), "{out}");
+        assert!(out.contains("  The local model on this machine was not reached (it may have been starting, or not running).\n"), "{out}");
     }
 
     #[test]

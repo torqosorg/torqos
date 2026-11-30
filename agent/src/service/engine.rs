@@ -92,7 +92,7 @@ const OPENCODE_SETTINGS: [&str; 8] = [OPENCODE_PORT, OPENCODE_CONFIG, "OPENCODE_
 /// (ADR-059), so the model proxy answers each of its requests 401 itself, saying what to do — which opencode 1.15.10
 /// does not say over its protocol (it ends the question as if answered, with nothing said and no word used: seen
 /// 2026-11-17, a 401 from a stand-in). The proxy's own words say what to do as these do.
-const OPENCODE_NO_ANSWER: &str = "opencode got no answer from its model. Most often that is because TorqOS has no Anthropic API key for your agent yet: give it one at a terminal, `request system secret set anthropic user <you>`, then `request system secret allow anthropic model anthropic user <you>` (or on the Secrets page of TorqOS Settings). TorqOS adds it to your agent's requests to Anthropic; your agent never sees it. Each request and how it ended is in `show system agent activity`.";
+const OPENCODE_NO_ANSWER: &str = "opencode got no answer from its model. Most often that is because TorqOS has no Anthropic API key for your agent yet: give it one at a terminal, `request system secret set anthropic user <you>`, then `request system secret allow anthropic model anthropic user <you>` (or on the Secrets page of TorqOS Settings). TorqOS adds it to your agent's requests to Anthropic; your agent never sees it. Each request and how it ended is in `show system agent activity`. Where it asks the model on this machine instead (`torq agent local model`), that model may still be starting, or not running: an administrator can look, `systemctl status torq-llm`.";
 
 /// Whether `s` is shaped like a session's name of Claude Code's: at most 64 letters, digits and dashes, not
 /// beginning with a dash (it is never taken for an option).
@@ -1369,6 +1369,7 @@ mod tests {
         assert_eq!(steps_of(&mut asked("go"), &[update(json!({ "sessionUpdate": "usage_update", "used": 0 })), ended(3, 0)]), [end(false, Some(OPENCODE_NO_ANSWER), false)]);
         assert!(OPENCODE_NO_ANSWER.starts_with("opencode got no answer from its model. Most often that is because TorqOS has no Anthropic API key"));
         assert!(OPENCODE_NO_ANSWER.contains("request system secret set anthropic user <you>") && OPENCODE_NO_ANSWER.contains("Secrets page"));
+        assert!(OPENCODE_NO_ANSWER.ends_with("that model may still be starting, or not running: an administrator can look, `systemctl status torq-llm`."), "and the local model (ADR-061)");
         assert_eq!(steps_of(&mut asked("go"), &[failure(3, "Internal error")]), [end(false, Some("opencode could not finish its answer: Internal error (No models available)"), false)]);
         assert_eq!(steps_of(&mut asked("/compact"), &[answer(3, json!({ "stopReason": "end_turn", "_meta": {} }))]), [end(true, None, false)]);
         assert_eq!(steps_of(&mut asked("go"), &[chunk("m", "hi"), ended(3, 0)]), [Step::Say("hi".into()), end(true, None, false)], "it said something: answered");
