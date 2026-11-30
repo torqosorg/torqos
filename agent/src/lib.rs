@@ -13,4 +13,5 @@ pub use torq_wire::clean;
 pub mod link;
 pub mod machine;
 pub mod mcp;
+pub mod project;
 pub mod tools;
