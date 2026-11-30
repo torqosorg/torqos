@@ -1642,6 +1642,10 @@ fn run_shell(args: &[String]) -> Result<i32> {
     if args.first().map(String::as_str) == Some("agent") && args.get(1).map(String::as_str) == Some("claude") {
         return crate::agent::plain(&args[2..]);
     }
+    // A harness as the person's agent, in their project's VM (ADR-062 10).
+    if args.first().map(String::as_str) == Some("ai") {
+        return crate::agent::projects::ai(&args[1..]);
+    }
     // A person's standing instructions for their agent (ADR-055): shown, edited, removed.
     if args.first().map(String::as_str) == Some("agent") && args.get(1).map(String::as_str) == Some("instructions") {
         return crate::agent::instructions(&args[2..]);

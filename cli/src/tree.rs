@@ -763,7 +763,7 @@ fn render(entries: &[(Vec<String>, Val)], depth: usize, out: &mut String) {
 }
 
 /// A word as J style shows it: quoted if it has spaces or characters the syntax uses.
-fn quote(w: &str) -> String {
+pub(crate) fn quote(w: &str) -> String {
     // (`|` too: a line torqcli reads splits there.)
     if w.is_empty() || w.chars().any(|c| c.is_whitespace() || c.is_control() || ";{}[]\"#'\\|".contains(c)) {
         format!("\"{}\"", w.replace('\\', "\\\\").replace('"', "\\\""))

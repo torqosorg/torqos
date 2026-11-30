@@ -690,6 +690,26 @@ in
     # And how many days a conversation untouched is kept (`torq agent history days`, modules/agent-home.nix):
     # the agent's service deletes opencode's older ones, and the Agent page says it.
     environment.etc."torq/agent-harness.json".text = builtins.toJSON { inherit harnesses; inherit (cfg) assistant; plainCommand = claudeChosen && claudeAllowed && cfg.plainCommand; historyDays = cfg.history.days; };
+    # The harnesses in each project's VM (ADR-062 9): the same builds as the agents' own (the host's store paths, so
+    # nothing unfree is evaluated in the guest), told of the model proxy as the agents are, at the same address (the
+    # guest's forwarder); tmux, which keeps a session when its terminal closes; and root's home on the VM's own disk,
+    # so that a project's sign-in, settings and history are its own and outlive a restart.
+    torq.agent.guestModules = [ ({ pkgs, ... }: {
+      environment.systemPackages = [ pkgs.tmux ] ++ lib.optional (claudeChosen && claudeAllowed) cfg.claudeCode ++ lib.optional opencodeChosen cfg.opencode;
+      environment.etc."claude-code/managed-settings.json".text = config.environment.etc."torq/claude-code/managed-settings.json".text;
+      environment.variables = config.torq.modelProxy.agentEnvironment // cfg.opencodeEnvironment;
+      systemd.services.torq-root-home = {
+        description = "Root's home on the VM's own disk";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "var.mount" ];
+        requires = [ "var.mount" ];
+        before = [ "torq-session-key.service" "sshd-vsock.socket" "sshd.service" ];
+        unitConfig.DefaultDependencies = false;
+        serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
+        path = [ pkgs.util-linux pkgs.coreutils ];
+        script = "install -d -m 700 /var/lib/torq-root && mount --bind /var/lib/torq-root /root";
+      };
+    }) ];
     environment.etc."torq/skills/torqos/SKILL.md".source = ./agent-skill.md;
     # The kinds of socket a program run as an agent may open under `torq agent run` (unix, IPv4, IPv6, netlink: what
     # the agent's service allows), as the seccomp filter bubblewrap is given (modules/agent-socket-families.c).

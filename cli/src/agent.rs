@@ -27,6 +27,7 @@ pub mod crash;
 pub mod handoff;
 pub mod instructions;
 pub mod launcher;
+pub mod projects;
 pub mod setup;
 /// What the agent says, as its service streams it (torq-wire's, for the programs built on this library).
 pub use torq_wire::agent::Event;
@@ -245,7 +246,7 @@ fn acl_many(args: &[&str], paths: &[PathBuf]) -> Result<()> {
 /// what it makes there, the person may rename and delete, and (default ACLs) read and write unless
 /// the agent narrows it — the agent owns what it makes. What the agent made is not the person's to set
 /// ACLs on. No link is followed.
-fn share_acls(dir: &Path, uid: u32, agent: &str, me: &str) -> Result<()> {
+pub(crate) fn share_acls(dir: &Path, uid: u32, agent: &str, me: &str) -> Result<()> {
     let (dirs, files) = owned(dir, uid)?;
     for chunk in files.chunks(200) {
         acl_many(&["-m", &format!("u:{agent}:rwX")], chunk)?;
@@ -304,7 +305,7 @@ pub(crate) fn has_entry(acl: &str, agent: &str) -> bool {
 
 /// Whether `dir` itself already has an entry for `agent` (asked of `getfacl`, the folder's own entries only).
 /// Not known (getfacl could not be run): taken as not shared before, so the sharing is said.
-fn shared_before(dir: &Path, agent: &str) -> bool {
+pub(crate) fn shared_before(dir: &Path, agent: &str) -> bool {
     let mut c = Command::new(GETFACL);
     c.args(["-p", "-c", "--"]).arg(dir);
     setup::output_within(c, std::time::Duration::from_secs(10)).is_some_and(|acl| has_entry(&acl, agent))
