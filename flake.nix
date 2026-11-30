@@ -210,6 +210,8 @@
         agent-home = import ./tests/agent-home.nix { inherit pkgs self; };
         # A project's micro-VM (ADR-062 2): the guest, started by torq-project-vm from a build, its folder at its own path.
         agent-guest = import ./tests/agent-guest.nix { inherit pkgs self; };
+        # A project's VM on the host (ADR-062 2): its unit, root's part, what the VM's programs see; the hypervisor stands in.
+        agent-projects = import ./tests/agent-projects.nix { inherit pkgs self; };
         # torq-mcp and Claude Code as a tool (ADR-051 5 and 7): a stand-in client; its proposal waits for the person.
         agent-mcp = import ./tests/agent-mcp.nix { inherit pkgs self; };
         remote = import ./tests/remote.nix { inherit pkgs self; };

@@ -32,6 +32,12 @@ path = "src/scope/main.rs"
 name = "torq-project-vm"
 path = "src/project/main.rs"
 
+# Root's part of a project's VM (ADR-062 2): the folder checked and bound for the VM's unit, and undone. The only part
+# that runs as root.
+[[bin]]
+name = "torq-project-prepare"
+path = "src/prepare/main.rs"
+
 [dependencies]
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
