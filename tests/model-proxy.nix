@@ -149,8 +149,8 @@ pkgs.testers.runNixOSTest {
     users.users.carol = { isNormalUser = true; hashedPasswordFile = lib.mkForce null; hashedPassword = hash; };
     torq.agent.people = [ "alice" "bob" ];
     torq.unfree.packages = [ "claude-code" ];
-    torq.agent.tools = [ "claude-code" ];
-    torq.agent.engine = "claude-code";
+    torq.agent.harness.claude-code.enable = true;
+    torq.agent.assistant = "claude-code";
     torq.agent.claudeCode = claude;
     torq.broker.rebuildCommand = "true";
     # What the owner set: one site. And the same machine with the web opened, to switch to.

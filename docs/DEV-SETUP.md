@@ -117,7 +117,7 @@ a `switch` restarts sshd, and a dropped connection would otherwise kill the run.
 cd ~/torq
 nix develop --command bash -c 'cd broker && cargo test'   # the broker's unit tests
 nix develop --command bash -c 'cd cli    && cargo test'   # torqcli's
-nix develop --command bash -c 'cd agent  && cargo test'   # the agent's service (a stand-in engine) and torq-mcp
+nix develop --command bash -c 'cd agent  && cargo test'   # the agent's service (a stand-in harness) and torq-mcp
 nix develop --command bash -c 'cd wire   && cargo test'   # torq-wire, the words the three share (ADR-044)
 nix flake check                                           # evaluation, tree checks, VM tests
 nix build .#checks.x86_64-linux.trust-loop                # one VM test
@@ -210,14 +210,14 @@ Fast here, now that KVM is available.
 
 ## The agent (ADR-055)
 
-Off by default: a machine has an agent once an engine is chosen. On a machine, the owner allows Claude Code,
-installs it for the agents and makes it the engine, in the tree:
+Off by default: a machine has an agent once an assistant is chosen. On a machine, the owner allows Claude Code,
+enables it for the agents and makes it the assistant, in the tree:
 
 ```
 configure
 set torq unfree packages claude-code
-set torq agent tools claude-code
-set torq agent engine claude-code
+set torq agent harness claude-code enable true
+set torq agent assistant claude-code
 commit
 claude            # once, to sign in: then type /login
 torq ask "why is my wifi flaky?"
@@ -226,6 +226,6 @@ torq ask "why is my wifi flaky?"
 TorqOS ships no agent program and no model (the local model, `torq doctor` and the settings under `torq agent
 doctor` and `torq agent model` were removed in phase 2 of ADR-055; a local model returns with opencode, phase 4
 of `docs/HARNESS-AS-A-SYSTEM.md`). The journal is off unless `set torq agent journal true` (then every program
-run as an agent reads it). What the engine reads goes to its maker's service. The agent crate's unit tests need
-no engine and no model (a stand-in engine, a stand-in MCP client): `nix develop --command bash -c 'cd agent &&
+run as an agent reads it). What the assistant reads goes to its maker's service. The agent crate's unit tests need
+no harness and no model (a stand-in harness, a stand-in MCP client): `nix develop --command bash -c 'cd agent &&
 cargo test'`.

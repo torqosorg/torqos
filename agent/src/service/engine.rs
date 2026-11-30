@@ -1,4 +1,4 @@
-//! The engine (ADR-055 1): the coding tool a person's agent is — Claude Code or opencode. Everything that is one
+//! The engine (ADR-055 1): the harness a person's agent answers with, the assistant — Claude Code or opencode. Everything that is one
 //! engine's own is here: where its program is, how it is started and continued, how a question is written to it,
 //! and what each line it writes means. The service (main.rs) knows none of it: it hands questions over and is
 //! handed `Step`s, and writes to the engine what `Hearing` gives it to write, so another engine is another arm
@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use torq_agent::{link, mcp};
 
-/// The engines `torq agent engine` may name.
+/// The harnesses `torq agent assistant` may name.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Engine {
     ClaudeCode,
@@ -201,7 +201,7 @@ fn given_value<'a>(given: &'a [(String, String)], name: &str) -> Option<&'a str>
 const ERASE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Engine {
-    /// The engine `torq agent engine` names by this word.
+    /// The harness `torq agent assistant` names by this word.
     pub fn named(word: &str) -> Option<Engine> {
         match word {
             "claude-code" => Some(Engine::ClaudeCode),
@@ -210,7 +210,7 @@ impl Engine {
         }
     }
 
-    /// Its word in the configuration (`torq agent engine`, `torq agent tools`).
+    /// Its word in the configuration (`torq agent assistant`, `torq agent harness <word>`).
     pub fn word(self) -> &'static str {
         match self {
             Engine::ClaudeCode => "claude-code",
@@ -226,7 +226,7 @@ impl Engine {
         }
     }
 
-    /// Its program, in the agent account's own profile (`torq agent tools` puts it there).
+    /// Its program, in the agent account's own profile (`torq agent harness <word> enable` puts it there).
     pub fn program(self, account: &str) -> PathBuf {
         let name = match self {
             Engine::ClaudeCode => "bin/claude",
@@ -416,9 +416,9 @@ impl Engine {
     }
 
     /// Whether `claude`, typed plainly, is a command on this machine, as its configuration wrote it
-    /// (`tools`: /etc/torq/agent-tools.json's text, modules/agent.nix). Not said, or not read: it is not.
-    pub fn plain_command(tools: &str) -> bool {
-        serde_json::from_str::<Value>(tools).is_ok_and(|v| v["plainCommand"] == true)
+    /// (`written`: /etc/torq/agent-harness.json's text, modules/agent.nix). Not said, or not read: it is not.
+    pub fn plain_command(written: &str) -> bool {
+        serde_json::from_str::<Value>(written).is_ok_and(|v| v["plainCommand"] == true)
     }
 
     /// Delete the engine's conversations in the agent's `home` that no one has touched for `days` days, but

@@ -3,7 +3,7 @@
 //! `torq-agent-<person>` in its sandbox (modules/agent.nix), started by its socket
 //! (`/run/torq-agent/<person>.sock`, handed over as its standard input) the first time it is asked.
 //!
-//! It runs the engine the machine's configuration names (`torq agent engine`; engine.rs) as one long-lived
+//! It runs the assistant the machine's configuration names (`torq agent assistant`; engine.rs) as one long-lived
 //! process for the conversation, in a process group of its own, hands it each question, and passes on what it
 //! says as torq-wire's `agent` events, then `done`. It decides nothing, holds no credential and runs no tool:
 //! the engine does, as the same account, inside the same sandbox. One question at a time. `stop` ends the
@@ -420,7 +420,7 @@ impl Agent {
         use std::os::unix::process::CommandExt;
         let name = self.engine.name();
         if !self.program.is_file() {
-            bail!("{name} is not installed for your agent ({} is not there). An administrator installs it: `set torq agent tools {}` in the configuration, then commit", self.program.display(), self.engine.word());
+            bail!("{name} is not installed for your agent ({} is not there). An administrator enables it: `set torq agent harness {} enable true` in the configuration, then commit", self.program.display(), self.engine.word());
         }
         // TorqOS's tools, linked into the engine's settings before it starts. Advice only: if they cannot be,
         // the engine answers without them, and this unit's journal says why.
@@ -770,11 +770,11 @@ fn account_of(passwd: &str, name: &str) -> Option<(u32, PathBuf)> {
 /// The agent of `person`, with `engine` (its arguments), as this machine says it is: the person a person
 /// (uid 1000 and up), this process their agent account.
 fn agent(args: &[String]) -> Result<Agent> {
-    let [person, engine] = args else { bail!("usage: torq-agent-service <person> <engine> (started by torq-agent@<person>.socket)") };
+    let [person, engine] = args else { bail!("usage: torq-agent-service <person> <harness> (started by torq-agent@<person>.socket)") };
     if !person.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') || !person.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-') {
         bail!("{person}: not a person's name");
     }
-    let engine = Engine::named(engine).with_context(|| format!("{engine}: not an engine this TorqOS knows (torq agent engine)"))?;
+    let engine = Engine::named(engine).with_context(|| format!("{engine}: not a harness this TorqOS knows (torq agent assistant)"))?;
     let passwd = std::fs::read_to_string("/etc/passwd").context("reading /etc/passwd")?;
     let uid = account_of(&passwd, person).map(|(uid, _)| uid).filter(|u| *u >= 1000).with_context(|| format!("{person} is not a person of this machine"))?;
     // The person's one agent account (ADR-055 2): the engine runs as it, and so does this.
@@ -786,14 +786,14 @@ fn agent(args: &[String]) -> Result<Agent> {
     let state = std::env::var_os("STATE_DIRECTORY").context("no STATE_DIRECTORY: where the conversation's name is kept (the unit's StateDirectory)")?;
     let kept = kept::Kept::new(Path::new(&state));
     let now = Now { conversation: kept.conversation(), generation: kept.generation(), starts: 0, engine: None, asking: None, early: 0 };
-    let tools = std::fs::read_to_string("/etc/torq/agent-tools.json").unwrap_or_default();
+    let written = std::fs::read_to_string("/etc/torq/agent-harness.json").unwrap_or_default();
     Ok(Agent {
         person: person.clone(),
         uid,
         engine,
         program: engine.program(&account),
-        plain: Engine::plain_command(&tools),
-        history_days: torq_wire::home::history_days(&tools),
+        plain: Engine::plain_command(&written),
+        history_days: torq_wire::home::history_days(&written),
         home_file: PathBuf::from(torq_wire::home::path(person)),
         account,
         home,
@@ -1424,11 +1424,11 @@ echo $$ $(cat "$HOME/own-group") $(cat "$HOME/undumpable") > "$HOME/procs""#,
         assert_eq!(account_of(passwd, "torq-agent-alice"), Some((990, PathBuf::from("/var/lib/torq-agent-alice"))));
         assert_eq!(account_of(passwd, "bob"), None);
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        for bad in [&["Alice", "claude-code"][..], &[], &["a;b", "claude-code"], &["alice"], &["alice", "some-engine"]] {
+        for bad in [&["Alice", "claude-code"][..], &[], &["a;b", "claude-code"], &["alice"], &["alice", "some-harness"]] {
             assert!(super::agent(&args(bad)).is_err(), "{bad:?}");
         }
-        let unknown = super::agent(&args(&["alice", "some-engine"])).err().unwrap().to_string();
-        assert!(unknown.contains("not an engine this TorqOS knows"), "{unknown}");
+        let unknown = super::agent(&args(&["alice", "some-harness"])).err().unwrap().to_string();
+        assert!(unknown.contains("not a harness this TorqOS knows"), "{unknown}");
     }
 
     /// Never a process outside the person's agent's own unit: here (a test, in no such unit), no sweep.
@@ -1541,7 +1541,7 @@ fi"#;
         let sock = d.path().join("s.sock");
         serving(&a, &sock);
         let seen = talk(&sock, &[ask("hi")], done);
-        assert!(matches!(&seen[0], Event::Error { text } if text.starts_with("Claude Code is not installed for your agent") && text.contains("`set torq agent tools claude-code`")), "{seen:?}");
+        assert!(matches!(&seen[0], Event::Error { text } if text.starts_with("Claude Code is not installed for your agent") && text.contains("`set torq agent harness claude-code enable true`")), "{seen:?}");
         assert_eq!(seen[1..], [Event::Done { exit: 1 }]);
         assert_eq!(status(&sock), standing(false, 0, 1));
     }

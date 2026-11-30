@@ -47,8 +47,8 @@ pkgs.testers.runNixOSTest {
     users.users.bob = { isNormalUser = true; hashedPasswordFile = lib.mkForce null; hashedPassword = hash; };
     torq.broker.rebuildCommand = "true";
     nix.settings.min-free = 0;
-    torq.agent.tools = [ "opencode" ];
-    torq.agent.engine = "opencode";
+    torq.agent.harness.opencode.enable = true;
+    torq.agent.assistant = "opencode";
     # The catalogue's own two, and the test's tiny one.
     torq.localModel.catalogue.stories260k = stories;
     torq.agent.local.model = "stories260k";

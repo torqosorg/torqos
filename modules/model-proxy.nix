@@ -88,7 +88,7 @@ let
   # byte, the conntrack mark's top one (0xff000000), a value of its own for each agent (its index + 1), set with the
   # rest of the mark kept as it was: no other user of the mark is clobbered (none in TorqOS; NixOS's own firewall uses
   # none; tools that use one, a VPN's, use low bits), and one agent's mark is no use on another's port.
-  opencodeBridged = config.torq.agent.engine == "opencode";
+  opencodeBridged = config.torq.agent.assistant == "opencode";
   agentNames = lib.attrNames agents;
   firstOwnPort = 7810;
   lastOwnPort = 7999;

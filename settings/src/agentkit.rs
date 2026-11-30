@@ -9,7 +9,7 @@ use cosmic::prelude::*;
 use cosmic::widget::icon;
 use torq::agent::client::{Client, Status, Unreachable};
 use torq::agent::conversation::Fate;
-use torq::agent::setup::{self, Engine};
+use torq::agent::setup::{self, Assistant};
 use torq::agent::conversation::Mood;
 use torq::agent::Event;
 
@@ -91,8 +91,8 @@ pub struct Look {
     pub client: Result<Client, Unreachable>,
     /// Its status, asked only of a service that runs (`None`: not running) — looking never starts it.
     pub reach: Result<Option<Status>, Unreachable>,
-    /// What answers, where an engine is chosen.
-    pub engine: Option<Engine>,
+    /// What answers, where an assistant is chosen.
+    pub assistant: Option<Assistant>,
     /// What became of the proposals the conversation named.
     pub fates: Vec<(u64, Fate)>,
 }
@@ -100,7 +100,7 @@ pub struct Look {
 /// Look at the agent, off the drawing thread: `client` as it was, `seqs` the proposals to look up, `known` the fates
 /// found before (a final one is not looked up again, and with none to look up the ledger is not read).
 pub async fn look(client: Result<Client, Unreachable>, seqs: Vec<u64>, known: Vec<(u64, Fate)>) -> Look {
-    let failed = |e: String| Look { client: Err(Unreachable::Broken(e.clone())), reach: Err(Unreachable::Broken(e)), engine: None, fates: vec![] };
+    let failed = |e: String| Look { client: Err(Unreachable::Broken(e.clone())), reach: Err(Unreachable::Broken(e)), assistant: None, fates: vec![] };
     off(move || {
         let client = client.or_else(|_| Client::mine());
         let reach = match &client {
@@ -118,7 +118,7 @@ pub async fn look(client: Result<Client, Unreachable>, seqs: Vec<u64>, known: Ve
             todo.iter().map(|&s| (s, Fate::Unread)).collect()
         });
         let fates = torq::app::merge_fates(&seqs, &known, looked);
-        Look { client, reach, engine: setup::engine(), fates }
+        Look { client, reach, assistant: setup::assistant(), fates }
     })
     .await
     .unwrap_or_else(failed)

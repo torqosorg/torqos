@@ -316,8 +316,8 @@ let
   # stand-in) and named as the engine.
   engineOn = {
     torq.unfree.packages = [ "claude-code" ];
-    torq.agent.tools = [ "claude-code" ];
-    torq.agent.engine = "claude-code";
+    torq.agent.harness.claude-code.enable = true;
+    torq.agent.assistant = "claude-code";
     torq.agent.claudeCode = stub;
   };
   carried = config: lib.filter (c: (c.name or "") == "torq-agent-units-its-own") config.system.checks;
@@ -360,7 +360,7 @@ let
       else throw "agent-units: the system's build does not depend on the check (${it} is not among its checks)";
   # Only where the agent has a service, as the assertions are: with no engine chosen there is no such unit.
   notWithout =
-    if carried (configOf { torq.agent.engine = lib.mkForce null; }) == [ ] then "not carried where no agent has a service"
+    if carried (configOf { torq.agent.assistant = lib.mkForce null; }) == [ ] then "not carried where no agent has a service"
     else throw "agent-units: the check is carried where no agent has a service";
   # What the check is told to expect is what the module writes: the two units of each person. Read at
   # evaluation; were one dropped from the list, the check would call it another's.

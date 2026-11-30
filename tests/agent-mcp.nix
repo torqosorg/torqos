@@ -1,5 +1,5 @@
 # NixOS VM test: torq-mcp and Claude Code as a tool (ADR-051 5 and 7). alice has an agent and has chosen
-# Claude Code (`torq agent tools`, allowed by `torq unfree`) — here a stand-in `claude`, a scripted MCP client: the
+# Claude Code (`torq agent harness claude-code`, allowed by `torq unfree`) — here a stand-in `claude`, a scripted MCP client: the
 # real one is unfree and large. Each claim fails if its guard is taken out:
 # - the tool is in alice's agent's own profile, on its PATH under `torq agent run`, on no person's;
 # - the launcher links TorqOS into its settings in the agent's home, as the agent (the files are the agent's,
@@ -97,7 +97,7 @@ pkgs.testers.runNixOSTest {
     nix.settings.min-free = 0;
     # Claude Code chosen, allowed, and standing in.
     torq.unfree.packages = [ "claude-code" ];
-    torq.agent.tools = [ "claude-code" ];
+    torq.agent.harness.claude-code.enable = true;
     torq.agent.claudeCode = claude;
     # `claude` typed plainly is off here (it is on by default, and is TorqOS's own command, tried in
     # tests/agent-service.nix): this test's claim is where the tool itself is, on no person's PATH.
@@ -144,8 +144,8 @@ pkgs.testers.runNixOSTest {
         machine.fail("su - bob -c 'command -v claude'")
         assert as_alice("torq agent run -- sh -c 'command -v claude'").strip() == "/etc/profiles/per-user/torq-agent-alice/bin/claude"
         machine.succeed("test -x /run/current-system/sw/bin/torq-mcp")
-        assert json.loads(machine.succeed("cat /etc/torq/agent-tools.json")) == {"tools": ["claude-code"], "engine": None, "plainCommand": False, "historyDays": 30}
-        # No engine is chosen here: Claude Code is a tool at a terminal, and the agent has no service.
+        assert json.loads(machine.succeed("cat /etc/torq/agent-harness.json")) == {"harnesses": ["claude-code"], "assistant": None, "plainCommand": False, "historyDays": 30}
+        # No assistant is chosen here: Claude Code is a tool at a terminal, and the agent has no service.
         machine.fail("systemctl cat torq-agent@alice.service")
 
     with subtest("the launcher links TorqOS into its settings, as the agent, keeping what was there"):

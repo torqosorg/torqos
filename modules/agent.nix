@@ -3,17 +3,17 @@
 # its map, /etc/torq/broker.json, says which person each agent serves). An agent proposes, and only
 # what `torq.agent.mayPropose` lists and its own person's packages; a person applies.
 #
-# What runs as the account is the person's coding tool (ADR-055): Claude Code, the one TorqOS knows so far.
+# What runs as the account is a harness (ADR-055, ADR-062): Claude Code or opencode.
 # Three ways, one fence:
-# - the agent's service (`torq-agent@<person>`, where `torq.agent.engine` names an engine): the bridge that
-#   runs the engine for the desktop's AI and `torq ask`;
+# - the agent's service (`torq-agent@<person>`, where `torq.agent.assistant` names a harness): the bridge that
+#   runs the assistant for the desktop's AI and `torq ask`;
 # - `torq agent run [--share <folder>] -- <program>`: any program at a terminal, as the agent;
 # - `claude`, typed plainly (`torq.agent.plainCommand`): Claude Code as the agent, in the folder the person is in.
-# TorqOS's tools for it (`torq-mcp`: reading the machine, proposing a change) are installed with the coding tools;
+# TorqOS's tools for it (`torq-mcp`: reading the machine, proposing a change) are installed with the harnesses;
 # whether they may read the system journal is `torq.agent.journal`. TorqOS has no agent loop or model of its
 # own (removed in phase 2 of ADR-055, with the settings under `torq agent doctor` and `torq agent model`).
 #
-# All of `torq.*` is never the agent's to propose (ADR-041): it cannot change its own engine, tools or journal
+# All of `torq.*` is never the agent's to propose (ADR-041): it cannot change its own harnesses, assistant or journal
 # access.
 { config, lib, pkgs, utils, ... }:
 
@@ -34,8 +34,8 @@ let
     ++ lib.filter (l: lib.hasInfix "torq-agent-run" l && lib.hasInfix "SETENV" l) (lib.splitString "\n" config.security.sudo.extraConfig);
   personsLikeAgents = lib.attrNames (lib.filterAttrs (n: u: u.isNormalUser && lib.hasPrefix "torq-agent" n) config.users.users);
   agents = lib.listToAttrs (map (p: lib.nameValuePair (agentOf p) p) (lib.filter fits cfg.people));
-  # Where the agent's service is (its socket, its unit): where an engine is chosen (ADR-055 1).
-  bridged = cfg.engine != null;
+  # Where the agent's service is (its socket, its unit): where an assistant is chosen (ADR-055 1).
+  bridged = cfg.assistant != null;
   # Any torq-agent@ unit this configuration writes (an instance or the template) whose text delegates its control
   # group. A unit file a package brings (systemd.packages) is not in systemd.units, so not seen here: it is a file
   # inside a built package, which evaluation cannot read. Those are read in the units as built (unitsCheck).
@@ -107,7 +107,7 @@ let
     description = "${person}'s TorqOS agent (proposes; a person applies)";
     # Never without the fence that closes the account's network (ADR-057, modules/model-proxy.nix): the unit
     # is not started where it is not up, and is stopped where it goes. The model proxy is wanted, not
-    # required: without it the engine reaches no model and says so.
+    # required: without it the assistant reaches no model and says so.
     # And never before the model proxy's port is held for it (its socket), whoever else would listen there.
     requires = [ "torq-agent@${person}.socket" proxy.fence ];
     bindsTo = [ "torq-model-proxy.socket" ];
@@ -115,13 +115,13 @@ let
     # cannot be limited is said, not a reason for the agent not to answer.
     wants = [ "torq-model-proxy.service" "torq-agent-homes.service" ];
     after = [ "torq-agent@${person}.socket" "torq-broker.socket" proxy.fence "torq-model-proxy.socket" "torq-model-proxy.service" "torq-agent-homes.service" ];
-    # Where the engine's model is and how a site is reached: TorqOS's model proxy (ADR-057). Said here for
-    # every program the engine starts; for Claude Code itself the settings below say the same, and it cannot
+    # Where the assistant's model is and how a site is reached: TorqOS's model proxy (ADR-057). Said here for
+    # every program the assistant starts; for Claude Code itself the settings below say the same, and it cannot
     # override those.
     environment = proxy.agentEnvironment
       # opencode (ADR-058): its settings and switches, and the port its own server listens on, this agent's
       # alone (modules/model-proxy.nix): the bridge puts it on opencode's command line.
-      // lib.optionalAttrs opencodeEngine (opencodeEnvironment // { TORQ_OPENCODE_PORT = toString proxy.opencodePorts.${agent}; });
+      // lib.optionalAttrs opencodeAssistant (opencodeEnvironment // { TORQ_OPENCODE_PORT = toString proxy.opencodePorts.${agent}; });
     # No limit on how often it may be started. systemd's own (5 starts in 10 s) would otherwise be reached by a
     # person asking a few times while its start fails, and a socket whose service has reached it is stopped
     # for good ("service-start-limit-hit"): what was wrong put right, the agent would still not answer until an
@@ -132,40 +132,40 @@ let
     # asking by hand does not reach.
     unitConfig.StartLimitIntervalSec = 0;
     serviceConfig = {
-      # The bridge (agent/src/service): it runs the engine named here, hands it each question, and passes on
-      # what it says. `bridged` (below) says this unit is only where an engine is chosen.
+      # The bridge (agent/src/service): it runs the assistant named here, hands it each question, and passes on
+      # what it says. `bridged` (below) says this unit is only where an assistant is chosen.
       # Started through torq-agent-scope (agent/src/scope), as everything under `torq agent run` is: the socket
       # families' filter (modules/agent-socket-families.c: socketpair of unix alone, which systemd's own filter
       # below does not judge), then Landlock's scopes: no abstract unix socket and no signal but its own. On a
       # kernel without those (before Linux 6.12) it starts nothing, and says so.
-      ExecStart = "${cfg.package}/bin/torq-agent-scope --families ${socketFamilies} -- ${cfg.package}/bin/torq-agent-service ${person} ${toString cfg.engine}";
+      ExecStart = "${cfg.package}/bin/torq-agent-scope --families ${socketFamilies} -- ${cfg.package}/bin/torq-agent-service ${person} ${toString cfg.assistant}";
       # The fence by the kernel's word, not by its unit's (which stays active through a `nft flush ruleset`): its
       # table loaded and naming this account, or nothing starts. As root (`+`: reading the packet filter needs it),
       # before anything runs as the agent.
       ExecStartPre = [ "+${proxy.fenceCheck}/bin/torq-agent-fence-check ${agent}" ]
         # opencode's own server: this unit's control group named as the one place its port may lead (the fence,
         # modules/model-proxy.nix), as root, and taken away when the unit stops.
-        ++ lib.optional opencodeEngine "+${proxy.ownPort}/bin/torq-agent-own-port add ${agent}";
-      ExecStopPost = lib.optional opencodeEngine "-+${proxy.ownPort}/bin/torq-agent-own-port remove ${agent}";
+        ++ lib.optional opencodeAssistant "+${proxy.ownPort}/bin/torq-agent-own-port add ${agent}";
+      ExecStopPost = lib.optional opencodeAssistant "-+${proxy.ownPort}/bin/torq-agent-own-port remove ${agent}";
       # And of opencode's ports (modules/model-proxy.nix) it binds its own alone: another person's agent cannot
       # stand where this person's opencode listens. (The allow takes precedence over the deny, systemd.resource-control.)
-      SocketBindAllow = lib.optional opencodeEngine "tcp:${toString proxy.opencodePorts.${agent}}";
-      SocketBindDeny = lib.optional opencodeEngine "tcp:${proxy.opencodePortRange}";
+      SocketBindAllow = lib.optional opencodeAssistant "tcp:${toString proxy.opencodePorts.${agent}}";
+      SocketBindDeny = lib.optional opencodeAssistant "tcp:${proxy.opencodePortRange}";
       # The listening socket as standard input (Accept=no): the program takes it from there.
       StandardInput = "socket";
       StandardOutput = "journal";
       StandardError = "journal";
-      # The person's one agent account (ADR-055 2): the engine runs as it, as every program `torq agent run`
+      # The person's one agent account (ADR-055 2): the assistant runs as it, as every program `torq agent run`
       # starts does, and so does the bridge that starts it. Whatever this account proposes at the broker
       # waits for the person, who reads and approves each proposal (broker/src/session.rs).
       User = agent;
       Group = agent;
-      # What the service keeps (the conversation's name at the engine, its count: agent/src/service/kept.rs),
+      # What the service keeps (the conversation's name at the assistant, its count: agent/src/service/kept.rs),
       # 0700, outside the agent's home, hidden from `torq agent run` (modules/agent-run.sh).
       WorkingDirectory = "/var/lib/torq-agent-memory/${person}";
       StateDirectory = "torq-agent-memory/${person}";
       StateDirectoryMode = "0700";
-      # The agent's own home: the engine's home and its working directory (its settings, its sign-in, its
+      # The agent's own home: the assistant's home and its working directory (its settings, its sign-in, its
       # conversations), and the one other place it may write (the system is read-only, below).
       ReadWritePaths = [ "/var/lib/${agent}" ];
       # What systemd gives other units as credentials: hidden, as `torq agent run` hides it.
@@ -188,8 +188,8 @@ let
       AmbientCapabilities = "";
       # And more than the launcher's: the system read-only but its home and what it keeps; no other user's
       # processes seen; the kernel's settings, modules, logs and clock, and the control groups, untouchable (no
-      # Delegate: nothing the engine starts can leave this unit's group, whose cgroup.procs is root's, so the
-      # service ends all of it when the engine is stopped).
+      # Delegate: nothing the assistant starts can leave this unit's group, whose cgroup.procs is root's, so the
+      # service ends all of it when the assistant is stopped).
       ProtectSystem = "strict";
       ProtectProc = "invisible";
       ProtectKernelTunables = true;
@@ -204,23 +204,23 @@ let
       LockPersonality = true;
       # Not MemoryDenyWriteExecute. Claude Code 2.1.316 itself runs with it (tried by hand, 2026-11-15); Node 24
       # does not (it crashes at its start: its runtime writes the code it then runs). It stays off because the
-      # engine runs a developer's programs (node and the like), which must work here as they do under `torq
+      # assistant runs a developer's programs (node and the like), which must work here as they do under `torq
       # agent run`, which never had it. (tests/agent-assertions.nix holds the decision.)
-      # Its own IPC namespace: what the engine makes there goes with the unit. Not RemoveIPC: that takes away
+      # Its own IPC namespace: what the assistant makes there goes with the unit. Not RemoveIPC: that takes away
       # the account's objects on the whole machine when this unit stops, and the account is also the one a
       # `torq agent run` session at a terminal runs as.
       PrivateIPC = true;
       # And a /dev/shm of its own, empty at each start and gone with the unit: the machine's is one every
-      # account can write to and read from, so a file another account left there is not the engine's to find,
-      # and what the engine leaves there is no one else's (PrivateIPC covers the message queues, not this).
+      # account can write to and read from, so a file another account left there is not the assistant's to find,
+      # and what the assistant leaves there is no one else's (PrivateIPC covers the message queues, not this).
       # And its /tmp and /var/tmp the same, not on the disk (systemd's PrivateTmp puts them there): the agent has no
       # place on the disk its home is on but that home, whose limit counts what it writes (ADR-060). At most 1G each,
       # in memory, gone with the unit.
       TemporaryFileSystem = [ "/dev/shm:mode=1777,nosuid,nodev,size=1G" "/tmp:mode=1777,nosuid,nodev,size=1G" "/var/tmp:mode=1777,nosuid,nodev,size=1G" ];
       KeyringMode = "private";
       UMask = "0077";
-      # Unix sockets (the broker), the network (the engine's own service), and netlink (a program reads the
-      # machine's interfaces through it: torq-mcp's `ip` and `iw`, the engine's runtime).
+      # Unix sockets (the broker), the network (the assistant's own service), and netlink (a program reads the
+      # machine's interfaces through it: torq-mcp's `ip` and `iw`, the assistant's runtime).
       RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
       # Not io_uring: a socket it makes is of any family (its own operation, not the `socket` call that
       # RestrictAddressFamilies filters), a way past the fence (the controller's review, 2026-11-17). A program
@@ -234,15 +234,17 @@ let
       # Not PrivateDevices: torq-mcp's rfkill and lsblk read devices.
     };
   }) agents;
-  # Claude Code for the agents (ADR-051 5, `torq agent tools`): the version dev mode pins (modules/dev.nix), unfree,
+  # Claude Code for the agents (ADR-051 5, `torq agent harness claude-code`): the version dev mode pins (modules/dev.nix), unfree,
   # so only where `torq unfree` allows it — else the assertion below says so, and nothing unfree is evaluated.
-  claudeChosen = builtins.elem "claude-code" cfg.tools;
+  claudeChosen = cfg.harness.claude-code.enable;
   claudeAllowed = config.torq.unfree.all || builtins.elem "claude-code" config.torq.unfree.packages;
   claudeCode = pkgs.claude-code.override { manifest = lib.importJSON ./claude-code-manifest.json; };
-  # opencode for the agents (ADR-058, `torq agent tools opencode`): upstream's release, pinned (opencode/package.nix
+  # opencode for the agents (ADR-058, `torq agent harness opencode`): upstream's release, pinned (opencode/package.nix
   # says why not nixpkgs'). Open-source (MIT): nothing to allow first. x86_64 only, as that build is.
-  opencodeChosen = builtins.elem "opencode" cfg.tools;
-  opencodeEngine = cfg.engine == "opencode";
+  opencodeChosen = cfg.harness.opencode.enable;
+  opencodeAssistant = cfg.assistant == "opencode";
+  # The harnesses enabled, by their words (`torq agent harness <word> enable`): what the launcher and the Agent page read.
+  harnesses = lib.attrNames (lib.filterAttrs (_: h: h.enable) cfg.harness);
   # TorqOS's settings for opencode, given to it in its environment (OPENCODE_CONFIG_CONTENT), never in
   # /etc/opencode, which every account's opencode reads (a person's own too). They come after the agent's own
   # files, so they hold whatever its home's settings say; they are advice for the tool all the same: the fence and
@@ -304,7 +306,7 @@ let
     OPENCODE_DISABLE_SHARE = "1";
     # Language servers it would download.
     OPENCODE_DISABLE_LSP_DOWNLOAD = "1";
-    # Claude Code's files in the agent's home (~/.claude/CLAUDE.md, its skills): the two engines' settings kept apart.
+    # Claude Code's files in the agent's home (~/.claude/CLAUDE.md, its skills): the two harnesses' settings kept apart.
     OPENCODE_DISABLE_CLAUDE_CODE = "1";
     # Plugins from outside (npm packages a configuration names, installed at its start).
     OPENCODE_PURE = "1";
@@ -380,22 +382,22 @@ in
       that person: list the people who get one in torq.agent.people (the owner, by default). No agent
       proposes another person's packages any more.'')
     # Removed, not renamed: the service was TorqOS's own loop, on wherever doctor mode was. It is now the
-    # bridge to the person's engine, and is there exactly where an engine is chosen (ADR-055).
+    # bridge to the person's assistant, and is there exactly where an assistant is chosen (ADR-055).
     (lib.mkRemovedOptionModule [ "torq" "agent" "service" "enable" ] ''
-      The agent's service is there where an engine is chosen: set torq.agent.engine (`set torq agent engine
+      The agent's service is there where an assistant is chosen: set torq.agent.assistant (`set torq agent assistant
       claude-code`) to have it, and leave it unset to have none.'')
     # Removed with TorqOS's own agent loop (ADR-055, phase 2): `torq doctor`, `torq agent propose`, the model
     # they asked and the local model's service. Each whole subtree is one removed option, so that any setting
     # left under it in a machine's configuration is refused with these words, and not as an unknown option.
     (removed [ "torq" "agent" "doctor" ] (set: ''
       TorqOS's own agent loop is gone (`torq doctor`, `torq agent propose`): the machine's agent is the coding
-      tool you choose (`set torq agent engine claude-code`).${lib.optionalString (lib.any (d: builtins.isAttrs d && (d.journal or false) == true) set) ''
+      harness you choose (`set torq agent assistant claude-code`).${lib.optionalString (lib.any (d: builtins.isAttrs d && (d.journal or false) == true) set) ''
        It let the agents read the system journal (`journal true`). That setting is now `torq agent journal`,
       which torqcli knows once the machine runs this TorqOS: `set torq agent journal true` is a commit of its
       own, after the update. Until then the agents do not read the journal.''}''))
     (removed [ "torq" "agent" "model" ] (_: ''
       TorqOS no longer runs a model of its own on the machine (llama.cpp, for `torq doctor`): the machine's
-      agent is the coding tool you choose (`set torq agent engine claude-code`), which asks its own service.
+      agent is the coding harness you choose (`set torq agent assistant claude-code`), which asks its own service.
       A model file it named by `path` is not removed from the disk: delete it yourself if you do not want it.''))
   ];
 
@@ -410,7 +412,7 @@ in
     description = ''
       Whether the agents may read the system journal. Off by default. On, every agent account (each
       person's, `torq-agent-<person>`) joins `systemd-journal`: every program run as the agent gains it,
-      the engine and any tool a person starts with `torq agent run` (Claude Code, which sends what it reads
+      the assistant and any tool a person starts with `torq agent run` (Claude Code, which sends what it reads
       to its own remote service), and TorqOS's own tool for it (torq-mcp's `read_journal`) is offered. What
       it gains is read access to every service's and every account's log; the group writes, rotates and
       deletes nothing. Off, the journal tool is not offered.
@@ -434,7 +436,7 @@ in
     description = ''
       The people who each get an agent of their own: an account `torq-agent-<name>` (ADR-051 3) with no
       password, no login, no group but its own, and a home of its own (/var/lib/torq-agent-<name>). The
-      coding tool chosen as the engine (`torq agent engine`) runs as it: for the desktop's AI and `torq ask`,
+      harness chosen as the assistant (`torq agent assistant`) runs as it: for the desktop's AI and `torq ask`,
       for `claude` typed in a terminal, and for `torq agent run`. Each person's agent proposes packages only
       for that person (`users <name> packages`), and settings only as `mayPropose.settings` allows. The
       owner, by default. Each must be a person of this machine (a normal user), with a name of at most 20
@@ -442,52 +444,64 @@ in
     '';
   };
 
-  options.torq.agent.tools = lib.mkOption {
-    type = lib.types.listOf (lib.types.enum [ "claude-code" "opencode" ]);
-    default = [ ];
-    example = [ "claude-code" ];
-    description = ''
-      The coding tools installed for each person's agent account (ADR-051 5, ADR-058): `claude-code`, Claude
-      Code; `opencode`, opencode. Each program is in the agent accounts' own profiles, and it runs as the
-      person's agent, never as the person.
+  options.torq.agent.harness = {
+    claude-code.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      example = true;
+      description = ''
+        Claude Code, a harness for every person's agent account (ADR-051 5, ADR-062): its program is in the agent
+        accounts' own profiles, and it runs as the person's agent, never as the person.
 
-      Claude Code: what people get on their PATH is a command `claude` (`torq agent plainCommand`, on by
-      default): typed in a terminal, it runs Claude Code as their agent with the folder they are in shared with
-      it; `torq agent run --share <folder> -- claude` is the same, spelled out. Its sign-in (a subscription's
-      too) is kept in the agent's home. At each start TorqOS's tools (torq-mcp) and skill are linked into its
-      settings there. Claude Code is unfree (its licence is not an open-source one, and nothing of that kind is
-      installed unasked): allow it first (`set torq unfree packages claude-code`).
+        What people get on their PATH is a command `claude` (`torq agent plainCommand`, on by default): typed in a
+        terminal, it runs Claude Code as their agent with the folder they are in shared with it; `torq agent run
+        --share <folder> -- claude` is the same, spelled out. Its sign-in (a subscription's too) is kept in the
+        agent's home. At each start TorqOS's tools (torq-mcp) and skill are linked into its settings there. Claude
+        Code is unfree (its licence is not an open-source one, and nothing of that kind is installed unasked):
+        allow it first (`set torq unfree packages claude-code`).
 
-      opencode: open-source, so nothing to allow first; x86_64 machines only. Start it as your agent with
-      `torq agent run --share <folder> -- opencode` (there is no plain `opencode` command). TorqOS gives it its
-      settings itself, in the agent's environment, never in /etc/opencode (which would change every person's
-      own opencode): it asks Anthropic's models through TorqOS's model proxy, which records each request, and it
-      has TorqOS's tools. It needs an Anthropic API key, kept as a TorqOS secret that the agent never sees:
-      `request system secret set anthropic user <you>`, then `request system secret allow anthropic model
-      anthropic user <you>` (or the Secrets page of TorqOS Settings). TorqOS adds it to the agent's requests to
-      Anthropic, and to nothing else. Without one, your agent says what to do. Or it asks a model that runs on this
-      machine, with no key and no network (`torq agent local model`), through the same proxy and record.
+        What it proposes always waits for the person (ADR-051 7).
+      '';
+    };
+    opencode.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      example = true;
+      description = ''
+        opencode, a harness for every person's agent account (ADR-058, ADR-062): open-source, so nothing to allow
+        first; x86_64 machines only. Its program is in the agent accounts' own profiles, and it runs as the
+        person's agent, never as the person. Start it as your agent with `torq agent run --share <folder> --
+        opencode` (there is no plain `opencode` command).
 
-      Whichever it is, what it proposes always waits for the person (ADR-051 7).
-    '';
+        TorqOS gives it its settings itself, in the agent's environment, never in /etc/opencode (which would
+        change every person's own opencode): it asks Anthropic's models through TorqOS's model proxy, which
+        records each request, and it has TorqOS's tools. It needs an Anthropic API key, kept as a TorqOS secret
+        that the agent never sees: `request system secret set anthropic user <you>`, then `request system secret
+        allow anthropic model anthropic user <you>` (or the Secrets page of TorqOS Settings). TorqOS adds it to the
+        agent's requests to Anthropic, and to nothing else. Without one, your agent says what to do. Or it asks a
+        model that runs on this machine, with no key and no network (`torq agent local model`), through the same
+        proxy and record.
+
+        What it proposes always waits for the person (ADR-051 7).
+      '';
+    };
   };
 
-  options.torq.agent.engine = lib.mkOption {
+  options.torq.agent.assistant = lib.mkOption {
     type = lib.types.nullOr (lib.types.enum [ "claude-code" "opencode" ]);
     default = null;
     example = "claude-code";
     description = ''
-      The engine: the program that answers when you ask your agent. `claude-code` is Claude Code; `opencode`
+      The assistant: the harness that answers when you ask your agent. `claude-code` is Claude Code; `opencode`
       is opencode. Every place in TorqOS that offers AI (the agent's window and panel applet, `torq ask` at a
       terminal) then reaches it. It runs as each person's own agent account, in the same sandbox as `torq agent
       run`: it sees its own home, not yours, and can only propose a change to the system, which you approve.
-      Install it for the agents first (`set torq agent tools claude-code`, or `opencode`). Claude Code is signed
-      in once, in a terminal: `claude`, then type /login (`torq agent run -- claude` where `torq agent
-      plainCommand` is off); starting a program as the agent is an administrator's command today: someone who
-      is not one asks an administrator. opencode needs an Anthropic API key, kept as a TorqOS secret (see `torq
-      agent tools`), or a model on this machine (`torq agent local model`): until it has one it answers nothing,
-      and says what to do. Not set, the default: the machine has no
-      agent to ask.
+      Enable it first (`set torq agent harness claude-code enable true`, or `opencode`). Claude Code is signed in
+      once, in a terminal: `claude`, then type /login (`torq agent run -- claude` where `torq agent plainCommand`
+      is off); starting a program as the agent is an administrator's command today: someone who is not one asks
+      an administrator. opencode needs an Anthropic API key, kept as a TorqOS secret (see `torq agent harness
+      opencode`), or a model on this machine (`torq agent local model`): until it has one it answers nothing, and
+      says what to do. Not set, the default: the machine has no assistant to ask.
     '';
   };
 
@@ -513,7 +527,7 @@ in
       your home, or in a hidden folder of your home (~/.ssh, ~/.config: keys and settings live there) nothing
       is shared: it says so in one line and works in the agent's own folder. Your instructions for your agent
       (`torq agent instructions`) are given to it. Off: `claude` is not a command; use `torq agent run`. Only
-      where Claude Code is one of `torq agent tools`. A Claude Code you installed in your own account is
+      where `torq agent harness claude-code` is enabled. A Claude Code you installed in your own account is
       found first, and runs as you, outside the agent's sandbox. (opencode has no such command: `torq agent
       run --share <folder> -- opencode`.)
     '';
@@ -524,7 +538,7 @@ in
     internal = true;
     default = pkgs.callPackage ../opencode/package.nix { };
     defaultText = lib.literalExpression "pkgs.callPackage ../opencode/package.nix { }, upstream's release that file pins";
-    description = "opencode, as `torq agent tools` installs it for the agents.";
+    description = "opencode, as `torq agent harness opencode` installs it for the agents.";
   };
 
   options.torq.agent.opencodeEnvironment = lib.mkOption {
@@ -532,7 +546,7 @@ in
     internal = true;
     readOnly = true;
     default = lib.optionalAttrs opencodeChosen opencodeEnvironment;
-    description = "What every program run as an agent is told for opencode, where it is one of `torq agent tools`: its settings and switches (the launcher of `torq agent run` sets them, modules/model-proxy.nix; the agent's service too, where it is the engine).";
+    description = "What every program run as an agent is told for opencode, where `torq agent harness opencode` is enabled: its settings and switches (the launcher of `torq agent run` sets them, modules/model-proxy.nix; the agent's service too, where it is the assistant).";
   };
 
   options.torq.agent.claudeCode = lib.mkOption {
@@ -540,7 +554,7 @@ in
     internal = true;
     default = claudeCode;
     defaultText = lib.literalExpression "pkgs.claude-code, the version modules/claude-code-manifest.json pins";
-    description = "Claude Code, as `torq agent tools` installs it for the agents (a VM test puts a stand-in here: the real one is unfree, and large).";
+    description = "Claude Code, as `torq agent harness claude-code` installs it for the agents (a VM test puts a stand-in here: the real one is unfree, and large).";
   };
 
   options.torq.agent.agents = lib.mkOption {
@@ -617,12 +631,12 @@ in
     {
       # ADR-039: nothing unfree in an image, and nothing unfree unasked. Claude Code is unfree in nixpkgs.
       assertion = !claudeChosen || claudeAllowed;
-      message = "torq.agent.tools: claude-code is unfree (nixpkgs' licence), and nothing unfree is installed unless allowed: allow it first with `set torq unfree packages claude-code` (or `set torq unfree all true`), then `set torq agent tools claude-code`.";
+      message = "torq.agent.harness.claude-code: Claude Code is unfree (nixpkgs' licence), and nothing unfree is installed unless allowed: allow it first with `set torq unfree packages claude-code` (or `set torq unfree all true`), then `set torq agent harness claude-code enable true`.";
     }
     {
-      # The engine is one of the coding tools installed for the agents: without its program there is nothing to run.
-      assertion = cfg.engine == null || builtins.elem cfg.engine cfg.tools;
-      message = "torq.agent.engine: ${toString cfg.engine} is not installed for the agents. Install it first: `set torq agent tools ${toString cfg.engine}`, then `set torq agent engine ${toString cfg.engine}`.";
+      # The assistant is one of the harnesses enabled for the agents: without its program there is nothing to run.
+      assertion = cfg.assistant == null || cfg.harness.${cfg.assistant}.enable;
+      message = "torq.agent.assistant: ${toString cfg.assistant} is not enabled for the agents. Enable it first: `set torq agent harness ${toString cfg.assistant} enable true`, then `set torq agent assistant ${toString cfg.assistant}`.";
     }
     {
       # opencode's first model, the local one, is there only where one is set (ADR-061).
@@ -632,7 +646,7 @@ in
     {
       # The build TorqOS pins is upstream's for x86_64 (opencode/package.nix).
       assertion = !opencodeChosen || pkgs.stdenv.hostPlatform.system == "x86_64-linux";
-      message = "torq.agent.tools: opencode is installed only on x86_64 machines (the build TorqOS takes is upstream's for those); this one is ${pkgs.stdenv.hostPlatform.system}.";
+      message = "torq.agent.harness.opencode: opencode is installed only on x86_64 machines (the build TorqOS takes is upstream's for those); this one is ${pkgs.stdenv.hostPlatform.system}.";
     }];
 
     # Static system users: the broker names its caller from /etc/passwd, where a DynamicUser is not.
@@ -649,7 +663,7 @@ in
       # the start, where its limit is on, so that it is never a folder to convert; 0700, the agent's.
       createHome = false;
       hashedPassword = "!";
-      # The coding tools chosen (ADR-051 5, `torq agent tools`), in the agent's own profile
+      # The harnesses enabled (ADR-051 5, `torq agent harness`), in the agent's own profile
       # (/etc/profiles/per-user/torq-agent-<person>, on the launcher's PATH): on no person's PATH.
       packages = lib.optional (claudeChosen && claudeAllowed) cfg.claudeCode ++ lib.optional opencodeChosen cfg.opencode;
       # The system journal, where `torq agent journal` gives it: read access, for everything run as the agent.
@@ -665,17 +679,17 @@ in
     # program runs with less than they have.
     environment.systemPackages = [ agentRun pkgs.acl ]
       ++ lib.optional (claudeChosen && claudeAllowed && cfg.plainCommand) plainClaude
-      # torq-mcp, where a coding tool run as the agent finds it (/run/current-system/sw/bin/torq-mcp).
-      ++ lib.optional (cfg.tools != [ ]) cfg.package;
+      # torq-mcp, where a harness run as the agent finds it (/run/current-system/sw/bin/torq-mcp).
+      ++ lib.optional (harnesses != [ ]) cfg.package;
     # What torq-mcp reads of this configuration: whether it offers its journal tool.
     environment.etc."torq/agent.json".text = builtins.toJSON { inherit (cfg) journal; };
-    # The coding tools chosen (the launcher links TorqOS into them at each start; the Agent page shows them),
+    # The harnesses enabled (the launcher links TorqOS into them at each start; the Agent page shows them),
     # and TorqOS's skill, linked into each (ADR-051 7): advice, which the tool may rewrite.
-    # And the engine among them, if one is chosen (ADR-055 1): what the person's programs say answers them.
+    # And the assistant among them, if one is chosen (ADR-055 1): what the person's programs say answers them.
     # And whether `claude`, typed plainly, is a command here (what a person is told to type to sign in).
     # And how many days a conversation untouched is kept (`torq agent history days`, modules/agent-home.nix):
     # the agent's service deletes opencode's older ones, and the Agent page says it.
-    environment.etc."torq/agent-tools.json".text = builtins.toJSON { inherit (cfg) tools engine; plainCommand = claudeChosen && claudeAllowed && cfg.plainCommand; historyDays = cfg.history.days; };
+    environment.etc."torq/agent-harness.json".text = builtins.toJSON { inherit harnesses; inherit (cfg) assistant; plainCommand = claudeChosen && claudeAllowed && cfg.plainCommand; historyDays = cfg.history.days; };
     environment.etc."torq/skills/torqos/SKILL.md".source = ./agent-skill.md;
     # The kinds of socket a program run as an agent may open under `torq agent run` (unix, IPv4, IPv6, netlink: what
     # the agent's service allows), as the seccomp filter bubblewrap is given (modules/agent-socket-families.c).
@@ -708,7 +722,7 @@ in
     }]
     # No agent account lingers: lingering is how an account gets a user manager, whose units would be its own
     # to make, outside its service's control group, its sandbox and the fence check. Off, by NixOS (its
-    # linger-users unit takes away a linger file of the account at each start), whether an engine is chosen or not.
+    # linger-users unit takes away a linger file of the account at each start), whether an assistant is chosen or not.
     ++ lib.mapAttrsToList (agent: _: {
       assertion = config.users.users.${agent}.linger == false;
       message = "users.users.${agent}.linger: the agent account has no user manager of its own (its units would be its own to make, outside its service's control group and its sandbox).";
@@ -717,15 +731,15 @@ in
 
   # Each person's agent, as a service (ADR-051 3, ADR-055 3): `torq-agent@<person>.service`, started by its
   # socket the first time the person asks (`torq ask`, the agent's window), so it costs nothing until then.
-  # It is the bridge to the engine: it runs the engine as one long-lived process for the person's
+  # It is the bridge to the assistant: it runs the assistant as one long-lived process for the person's
   # conversation, as the agent, in the sandbox below — at least the launcher's (every home hidden, the
   # people's runtime directories hidden, its own /tmp, no privilege, its home its own) and systemd's
-  # hardening besides. Only where an engine is chosen.
+  # hardening besides. Only where an assistant is chosen.
   (lib.mkIf bridged {
     # What the service's sandbox rests on besides the unit's own text, each said: the unit's control group is
     # root's to fill and nothing in it can leave (nothing delegated, in any torq-agent@ unit this configuration
-    # writes — an instance or the template), so stopping the engine ends all of it; no agent account has a
-    # user manager to make units with; a same-uid program may trace only its own descendants (the engine
+    # writes — an instance or the template), so stopping the assistant ends all of it; no agent account has a
+    # user manager to make units with; a same-uid program may trace only its own descendants (the assistant
     # cannot trace the bridge that started it, nor a `torq agent run` session).
     assertions = lib.concatLists (lib.mapAttrsToList (agent: person:
       let sc = config.systemd.services."torq-agent@${person}".serviceConfig; in [

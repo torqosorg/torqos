@@ -1,8 +1,8 @@
 //! A person's agent service (ADR-051 3, ADR-055 3): `torq-agent@<person>.service` on its socket
 //! `/run/torq-agent/<person>.sock`, one JSON line at a time each way. A client (`torq ask`, the panel's
 //! applet, the agent's window) sends a `Request`; the service answers with `Event`s, as they come. The
-//! service is the bridge to the person's engine (their coding tool, `torq agent engine`): it hands the
-//! question over and passes on what the engine says and does, then says `done`. Every request ends
+//! service is the bridge to the person's assistant (the harness `torq agent assistant` names): it hands the
+//! question over and passes on what it says and does, then says `done`. Every request ends
 //! with a last frame, on every way it can go: `done` (an ask; and any refusal or error, exit 1),
 //! `status` (status, stop) or `forgotten` (forget).
 //!

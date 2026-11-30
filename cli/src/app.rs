@@ -1994,20 +1994,20 @@ pub fn decline_line(seq: u64) -> String {
 }
 
 /// The Agent page's buttons (ADR-051 2 and 5, ADR-055, ADR-058), in the order the steps are done: allow Claude Code,
-/// install it, make it the agent; opencode instead; then how to have none; `claude` typed in a terminal; who has an agent.
+/// enable it, make it the assistant; opencode instead; then how to have none; `claude` typed in a terminal; who has an agent.
 /// Each is a line of the tree, into the draft and committed as every other change is.
 pub const AGENT_SETTINGS: &[Action] = &[
     // Claude Code is unfree in nixpkgs, and nothing unfree is installed unasked (ADR-039): what that means, said.
     draft("1. Allow Claude Code to be installed (it is not open-source software, and none of that kind is installed until you allow it)", "set torq unfree packages claude-code"),
-    draft("2. Install Claude Code for the agents", "set torq agent tools claude-code"),
-    // The engine (ADR-055): the program that answers, everywhere the desktop offers the agent.
-    draft("3. Make Claude Code the agent: the program that answers when you ask", "set torq agent engine claude-code"),
-    // opencode (ADR-058): open-source, so nothing to allow first. It asks Anthropic's service with an API key,
-    // which TorqOS does not give it yet: the label says so.
-    draft("Install opencode for the agents (open-source; it has no API key yet, so its model answers nothing until a later TorqOS adds one)", "set torq agent tools opencode"),
-    draft("Make opencode the agent instead", "set torq agent engine opencode"),
-    draft("No agent: nothing answers when you ask", "delete torq agent engine"),
-    draft("Uninstall the coding tools for the agents (all of them)", "delete torq agent tools"),
+    draft("2. Enable Claude Code for the agents", "set torq agent harness claude-code enable true"),
+    // The assistant (ADR-055): the harness that answers, everywhere the desktop offers the agent.
+    draft("3. Make Claude Code the assistant: the harness that answers when you ask", "set torq agent assistant claude-code"),
+    // opencode (ADR-058): open-source, so nothing to allow first. It asks Anthropic's service with an API key kept
+    // as a TorqOS secret (ADR-059), or a model on this machine (ADR-061): the label says so.
+    draft("Enable opencode for the agents (open-source; it needs an Anthropic API key kept as a TorqOS secret, or a model on this machine)", "set torq agent harness opencode enable true"),
+    draft("Make opencode the assistant instead", "set torq agent assistant opencode"),
+    draft("No assistant: nothing answers when you ask", "delete torq agent assistant"),
+    draft("Disable the harnesses for the agents (all of them)", "delete torq agent harness"),
     // Typing `claude` in a terminal (on by default where Claude Code is installed).
     draft("Typing `claude` in a terminal starts Claude Code as your agent, in the folder you are in (this is how it is unless changed)", "delete torq agent plainCommand"),
     draft("Typing `claude` in a terminal does nothing (start it with `torq agent run -- claude` instead)", "set torq agent plainCommand false"),
@@ -2762,14 +2762,14 @@ pub fn agent_service_line(agent: Option<&str>, service: bool, status: Option<&Re
 
 /// The Agent page's "What answers" section: what answers, in a line; and under it how the person signs it in
 /// (`plain`: whether `claude`, typed plainly, is a command here).
-pub fn agent_engine(engine: Option<&crate::agent::setup::Engine>, plain: bool) -> (String, String) {
-    match engine {
+pub fn agent_assistant(assistant: Option<&crate::agent::setup::Assistant>, plain: bool) -> (String, String) {
+    match assistant {
         None => ("Nothing yet: no program is chosen to answer (steps 1 to 3, below)".to_string(), String::new()),
         Some(e) => (e.line(), sign_in_line(plain)),
     }
 }
 
-/// How the person signs the engine in, as the Agent page says it.
+/// How the person signs the assistant in, as the Agent page says it.
 pub fn sign_in_line(plain: bool) -> String {
     format!(
         "You sign it in once, in a terminal: `{}`, then type /login (an administrator's command: if you are not one, ask one)",
@@ -4535,12 +4535,12 @@ mod moved_decisions {
         assert_eq!(agent_service_line(Some("a"), true, Some(&idle)), "Set up, and idle");
         assert_eq!(agent_service_line(Some("a"), true, Some(&Err("no".into()))), "Set up, but it did not answer: no");
         assert_eq!(agent_service_line(Some("a"), true, None), "Set up");
-        assert_eq!(agent_engine(None, true), ("Nothing yet: no program is chosen to answer (steps 1 to 3, below)".to_string(), String::new()));
-        let e = crate::agent::setup::Engine { name: "Claude Code", maker: "Anthropic" };
-        let (line, how) = agent_engine(Some(&e), true);
+        assert_eq!(agent_assistant(None, true), ("Nothing yet: no program is chosen to answer (steps 1 to 3, below)".to_string(), String::new()));
+        let e = crate::agent::setup::Assistant { name: "Claude Code", maker: "Anthropic" };
+        let (line, how) = agent_assistant(Some(&e), true);
         assert_eq!(line, "Claude Code · what it reads goes to Anthropic");
         assert_eq!(how, "You sign it in once, in a terminal: `claude`, then type /login (an administrator's command: if you are not one, ask one)");
-        assert!(agent_engine(Some(&e), false).1.contains("in a terminal: `torq agent run -- claude`, then type /login"), "where `claude` is not a command");
+        assert!(agent_assistant(Some(&e), false).1.contains("in a terminal: `torq agent run -- claude`, then type /login"), "where `claude` is not a command");
         // Instructions for your agent, as the page shows them: none, the text (cleaned), or why they are not used.
         use crate::agent::instructions::Instructions;
         assert_eq!(agent_instructions(&Instructions::None), ("None".to_string(), false));

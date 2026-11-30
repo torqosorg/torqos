@@ -2624,7 +2624,7 @@ vouches for, that only proposes, every change ledgered and undone in one command
   home, `ReadWritePaths` gone. **Claude Code**: `torq.agent.tools` (a list of `claude-code`), an assertion that
   `torq.unfree` allows it, `users.users.torq-agent-P.packages` (only when allowed: nothing unfree is evaluated
   otherwise) from `torq.agent.claudeCode` (internal: the pinned override; a test's stand-in), torq-agent's package
-  in systemPackages when a tool is chosen (for `/run/current-system/sw/bin/torq-mcp`), `/etc/torq/agent-tools.json`
+  in systemPackages when a tool is chosen (for `/run/current-system/sw/bin/torq-mcp`), `/etc/torq/agent-harness.json`
   and `/etc/torq/skills/torqos/SKILL.md` (modules/agent-skill.md); the launcher's PATH has
   `/etc/profiles/per-user/torq-agent-P/bin`, and, where agent-tools.json names `claude-code`, it runs `torq-mcp
   --link` with setpriv as the agent (`env -i`, HOME the agent's, inside the launcher's mount namespace with the
@@ -4237,7 +4237,7 @@ content at the next), and a proposal must be judged on what it does, not on what
      at its start and beside the first question, lists the conversations with opencode's own `opencode session list
      --format json` and deletes each untouched for that long with `opencode session delete` (as Forget does), never
      the one it is in, at most 100 a start; never by reading or writing opencode's database. The number is in
-     `/etc/torq/agent-tools.json` (`historyDays`) for the service and the person's programs.
+     `/etc/torq/agent-harness.json` (`historyDays`) for the service and the person's programs.
   2. **`torq agent home limit`** (`10G` by default; a number and M, G or T, at least 100M; `torq.agent.home.limit`):
      a hard limit, btrfs's own. `torq-agent-homes.service` (root, a oneshot, before `systemd-user-sessions.service`,
      and run again at each switch that changes it) turns on the disk's quota groups in their **simple mode**

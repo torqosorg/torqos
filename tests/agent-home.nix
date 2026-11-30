@@ -53,8 +53,8 @@ pkgs.testers.runNixOSTest {
     torq.broker.rebuildCommand = "true";
     nix.settings.min-free = 0;
     torq.unfree.packages = [ "claude-code" ];
-    torq.agent.tools = [ "claude-code" ];
-    torq.agent.engine = "claude-code";
+    torq.agent.harness.claude-code.enable = true;
+    torq.agent.assistant = "claude-code";
     torq.agent.claudeCode = claude;
     # The settings this test is about: not their defaults, so that what reaches each place is these.
     torq.agent.history.days = 7;
@@ -107,7 +107,7 @@ pkgs.testers.runNixOSTest {
         out = as_user("alice", "torq agent run -- jq -c .cleanupPeriodDays /etc/claude-code/managed-settings.json")
         assert out.strip().splitlines()[-1] == "7", out
         as_user("alice", "torq agent run -- sh -c 'echo {} > /etc/claude-code/managed-settings.json'", ok=False)
-        assert json.loads(machine.succeed("cat /etc/torq/agent-tools.json"))["historyDays"] == 7
+        assert json.loads(machine.succeed("cat /etc/torq/agent-harness.json"))["historyDays"] == 7
         # (Read with jq in the machine: the whole schema is megabytes.)
         days = json.loads(machine.succeed("jq -c '[.settings[] | select(.loc == [\"torq\", \"agent\", \"history\", \"days\"]) | .type.range]' /etc/torq/nixos-schema.json"))
         assert days == [[1, 365]], days

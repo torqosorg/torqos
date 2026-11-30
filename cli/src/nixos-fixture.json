@@ -526,7 +526,7 @@
       "default": false
     },
     {
-      "help": "A model that runs on this machine, for the agents: opencode asks it (`torq agent engine opencode`), through TorqOS's model proxy, which records each request as it record",
+      "help": "A model that runs on this machine, for the agents: opencode asks it (`torq agent assistant opencode`), through TorqOS's model proxy, which records each request as it record",
       "loc": [
         "torq",
         "agent",

@@ -1,7 +1,7 @@
-# NixOS VM test: opencode as the engine (ADR-058) — the real opencode (upstream's release, pinned:
+# NixOS VM test: opencode as the assistant (ADR-058) — the real opencode (upstream's release, pinned:
 # opencode/package.nix) run by the agent's service and driven through the Agent Client Protocol, its model a
 # stand-in reached through TorqOS's model proxy. The claims, each a subtest that fails if the claim breaks:
-# - `torq agent engine opencode`: a question asked with `torq ask` is answered with the model's words, through the
+# - `torq agent assistant opencode`: a question asked with `torq ask` is answered with the model's words, through the
 #   proxy, recorded as alice's agent's; the model's service is told alice's own API key (a TorqOS secret the proxy
 #   puts in place of the placeholder opencode is given, ADR-059) and nothing of a sign-in;
 #   a second question, after the service is started again, is asked in the same conversation (opencode is given
@@ -130,8 +130,8 @@ pkgs.testers.runNixOSTest {
     torq.broker.rebuildCommand = "true";
     nix.settings.min-free = 0;
     # The engine: opencode, the real one, installed for the agents.
-    torq.agent.tools = [ "opencode" ];
-    torq.agent.engine = "opencode";
+    torq.agent.harness.opencode.enable = true;
+    torq.agent.assistant = "opencode";
     # The model's service as this machine finds it: the test's authority trusted, its name by the hosts file.
     security.pki.certificateFiles = [ "${pki}/ca.pem" ];
     networking.hosts."192.168.1.1" = [ "api.anthropic.com" ];
@@ -178,10 +178,10 @@ pkgs.testers.runNixOSTest {
     assert broker("alice", {"args": ["--json", "secret-set", "--name", "anthropic", "--user", "alice"], "key": key}) == 0
     as_user("alice", "torq request system secret allow anthropic model anthropic user alice")
 
-    with subtest("opencode is a tool and an engine of the tree, installed in the agent's own profile"):
-        values = json.loads(machine.succeed("jq -c '[.settings[] | select(.loc == [\"torq\", \"agent\", \"engine\"]) | .type.elem.values]' /etc/torq/nixos-schema.json"))
+    with subtest("opencode is a harness and the assistant in the tree, installed in the agent's own profile"):
+        values = json.loads(machine.succeed("jq -c '[.settings[] | select(.loc == [\"torq\", \"agent\", \"assistant\"]) | .type.elem.values]' /etc/torq/nixos-schema.json"))
         assert values == [["claude-code", "opencode"]], values
-        assert json.loads(machine.succeed("cat /etc/torq/agent-tools.json")) == {"tools": ["opencode"], "engine": "opencode", "plainCommand": False, "historyDays": 30}
+        assert json.loads(machine.succeed("cat /etc/torq/agent-harness.json")) == {"harnesses": ["opencode"], "assistant": "opencode", "plainCommand": False, "historyDays": 30}
         assert machine.succeed("/etc/profiles/per-user/torq-agent-alice/bin/opencode --version").strip() == "1.15.10"
         machine.fail("test -e /etc/opencode")
         machine.fail("su - carol -c 'command -v opencode'")

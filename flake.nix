@@ -63,7 +63,7 @@
         iso = let iso = self.nixosConfigurations."installer-${pkgs.stdenv.hostPlatform.system}".config.system.build.isoImage; in
           pkgs.runCommand "torqos-iso-${pkgs.stdenv.hostPlatform.system}" { } "mkdir $out; ln -s ${iso}/iso/*.iso $out/";
       } // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
-        # opencode for the agents (`torq agent tools opencode`, ADR-058): upstream's release, pinned; why not
+        # opencode for the agents (`torq agent harness opencode`, ADR-058): upstream's release, pinned; why not
         # nixpkgs' is in the file. x86_64 only, as upstream's baseline build is.
         opencode = pkgs.callPackage ./opencode/package.nix { };
       }));

@@ -1,8 +1,8 @@
 # AI layer
 
 **Status (2026-11-16): experimental, and not released.** TorqOS does not write an AI agent (ADR-055,
-`docs/HARNESS-AS-A-SYSTEM.md`): the machine's agent is the person's coding tool, Claude Code first (`torq
-agent engine`), fenced by TorqOS. TorqOS's own agent loop is gone (phase 2 of ADR-055, 2026-11-16): there is
+`docs/HARNESS-AS-A-SYSTEM.md`): the machine's agent is a harness the person chooses, Claude Code first (`torq
+agent assistant`), fenced by TorqOS. TorqOS's own agent loop is gone (phase 2 of ADR-055, 2026-11-16): there is
 no `torq-doctor`, no `torq doctor` or `torq agent propose`, no settings under `torq agent doctor` or `torq
 agent model`, no local model's service, no second account `torq-resident-<person>`, no "resident agent" rule
 at the broker and no session trust. Every proposal from an agent waits for its person, who reads it and
@@ -55,8 +55,8 @@ could be added without a bypass. Each person's agent is an *account* of its own,
   nothing is shared, one line says so, and Claude Code runs in the agent's own folder: `claude --version`
   works anywhere. The long "Shared with your agent…" line is printed the first time a folder is shared only.
 - **Its service** (ADR-051 3, ADR-055): `torq-agent@<person>.service`, reached only by that person (`torq ask
-  "<question>"`, the agent's window and applet). It is there where an engine is chosen (`torq agent engine
-  claude-code`; the engine is the program that answers) and runs that engine, Claude Code, as one long-lived
+  "<question>"`, the agent's window and applet). It is there where an assistant is chosen (`torq agent assistant
+  claude-code`; the assistant is the harness that answers) and runs it, Claude Code, as one long-lived
   process for the person's conversation, as `torq-agent-<person>`, in a sandbox at least as strict as `torq
   agent run`'s: its own home and no other, no runtime directory, a /tmp and a /dev/shm of its own, no
   privilege, the rest of the system read-only. Stop ends the engine's process and the next question
@@ -100,7 +100,7 @@ in the owner's shell does not have; in a terminal it is torqcli's prompt, the sa
 
 | Component | Privilege | Language | Role |
 |---|---|---|---|
-| The engine: Claude Code, as the person's `torq-agent-<person>` | unprivileged, sandboxed (the agent's service, or `torq agent run`) | not TorqOS's | The agent itself. The person installs it (`torq agent tools`) and signs in; TorqOS ships none |
+| The assistant: Claude Code, as the person's `torq-agent-<person>` | unprivileged, sandboxed (the agent's service, or `torq agent run`) | not TorqOS's | The agent itself. An administrator enables it (`torq agent harness`) and the person signs in; TorqOS ships none |
 | `torq-agent@<person>.service` (`agent/`: `torq-agent-service`), as `torq-agent-<person>` (ADR-055) | unprivileged, the launcher's sandbox and systemd's hardening; socket-activated, its socket the person's alone, SO_PEERCRED checked | Rust | The bridge to the person's engine: runs Claude Code as one long-lived process for their conversation, hands it each question (with the person's standing instructions) and streams what it says to `torq ask`, the agent's window and the applet; `stop` ends the engine and everything it started, `forget` also deletes the engine's record of the conversation. It keeps the conversation's name, count and number, and nothing of what was said |
 | `torq-mcp` (`agent/`), as `torq-agent-<person>` | unprivileged, the same sandbox | Rust | TorqOS's tools for the engine (ADR-051 7): an MCP server on standard input and output with a closed set of tools, six that read and `propose_change`; linked into Claude Code's settings in the agent's home at each start |
 | `torq-broker` | privileged (root, minimal) | Rust | Only writer of the config repo; tiers, commits, rebuild, rollback, ledger |

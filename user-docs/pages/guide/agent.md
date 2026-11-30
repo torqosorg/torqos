@@ -1,6 +1,6 @@
 # The agent
 
-TorqOS does not come with an AI of its own. You choose a coding tool that already exists (today: Claude
+TorqOS does not come with an AI of its own. You choose a harness, an AI program that already exists (today: Claude
 Code, or opencode), and it becomes **your agent**: the one program that answers wherever TorqOS offers AI. TorqOS is the
 system around it. It gives the agent an account of its own, keeps it out of your home, and lets it change
 the machine in one way only: by *proposing* a change, which you read and approve.
@@ -24,13 +24,13 @@ open-source software, and TorqOS installs nothing of that kind until you allow i
 
 ```text
 alice@torq# set torq unfree packages claude-code
-alice@torq# set torq agent tools claude-code
-alice@torq# set torq agent engine claude-code
+alice@torq# set torq agent harness claude-code enable true
+alice@torq# set torq agent assistant claude-code
 alice@torq# commit
 ```
 
 (or the Agent page of TorqOS Settings: steps 1 to 3, then *Your Changes*). The first line allows it, the
-second installs it for the agents, the third makes it **the engine**: the program that answers when you
+second enables it for the agents (a **harness** is the AI program itself), the third makes it **the assistant**: the harness that answers when you
 ask. Then sign in once, in a terminal:
 
 ```text
@@ -42,7 +42,7 @@ never in yours. Starting a program as your agent is an administrator's command t
 ask one.
 
 What your agent reads when it works (logs, files in the folder you shared, the configuration) goes to the
-service of whoever makes the engine: for Claude Code, Anthropic. The Agent page and the agent's window say
+service of whoever makes the harness: for Claude Code, Anthropic. The Agent page and the agent's window say
 so.
 
 The system journal is off limits to the agents unless the owner sets `torq agent journal true`. Turning
@@ -54,8 +54,8 @@ it is off by default.
 opencode is open-source, so there is nothing to allow first (x86_64 machines only):
 
 ```text
-alice@torq# set torq agent tools opencode
-alice@torq# set torq agent engine opencode
+alice@torq# set torq agent harness opencode enable true
+alice@torq# set torq agent assistant opencode
 alice@torq# commit
 ```
 
@@ -90,8 +90,8 @@ agent asks leaves the machine. TorqOS knows two (only these names are taken):
 | `qwen2.5-coder-1.5b-instruct-q4km` | Qwen2.5 Coder 1.5B Instruct (Apache-2.0) | 1.1 GB | 2 to 3 GB, at most 4 GB |
 
 ```text
-alice@torq# set torq agent tools opencode
-alice@torq# set torq agent engine opencode
+alice@torq# set torq agent harness opencode enable true
+alice@torq# set torq agent assistant opencode
 alice@torq# set torq agent local model qwen3-4b-instruct-2507-q4km
 alice@torq# commit
 ```
@@ -137,7 +137,7 @@ socket is yours, and it answers no one else, root included.
 
 ## What your agent keeps, and how much
 
-Your agent's engine writes down every conversation in your agent's home (`/var/lib/torq-agent-<you>`), with its
+Your agent's harness writes down every conversation in your agent's home (`/var/lib/torq-agent-<you>`), with its
 sign-in, its settings and whatever it downloads or makes there. Two settings keep that from growing without end;
 both are an administrator's, and no agent can propose them:
 
@@ -162,7 +162,7 @@ Its home:     /var/lib/torq-agent-alice
 What it did: show system agent activity
 ```
 
-The Agent page shows the same under **What it keeps**. When the home is full your agent asks its engine nothing
+The Agent page shows the same under **What it keeps**. When the home is full your agent asks its harness nothing
 and says so: "Your agent's home is full: it holds all its limit allows, 10 GB …", with what to do: **Forget** the
 conversation, wait for old ones to go, have an administrator raise the limit (`set torq agent home limit 20G`,
 `commit`), or look at what it keeps (`torq agent run -- du -sh .[!.]* *`). A home made before this version of
@@ -215,7 +215,7 @@ one that is open.
 **The Agent page** of TorqOS Settings shows what your agent is: your agent account and whether its
 service is on this machine, what answers and how to sign it in, your instructions for it with **Edit…**,
 how long the conversation is with **Forget…**, and buttons to its window and to Proposals. Choosing the
-engine is a change to the system like any other: the page's buttons put the line in your draft, and you
+assistant is a change to the system like any other: the page's buttons put the line in your draft, and you
 commit it from *Your Changes*, recorded, undoable, with your approval. (`set torq agent people …` adds a
 person, except the first time: until the list is written its default is you, the owner, and the first `set`
 replaces that, so name yourself too.)

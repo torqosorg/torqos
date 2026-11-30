@@ -22,7 +22,7 @@ use std::time::Duration;
 use torq::agent::client::{Client, Status, Unreachable};
 use torq::agent::conversation::{self, Conversation, Ended, Fate, Turn};
 use torq::agent::handoff;
-use torq::agent::setup::{self, Engine};
+use torq::agent::setup::{self, Assistant};
 use torq::agent::Event;
 
 /// `--ask <file>`: open with a question and what it is about, handed over in a file of the person's own
@@ -74,7 +74,7 @@ fn check() -> std::process::ExitCode {
     let reach = Client::mine().and_then(|c| c.status()).map(Some);
     let (line, _) = conversation::glance(&reach, None);
     println!("{line}");
-    if let Some(e) = setup::engine() {
+    if let Some(e) = setup::assistant() {
         println!("{}", e.line());
     }
     match reach {
@@ -96,7 +96,7 @@ struct Window {
     core: cosmic::Core,
     client: Result<Client, Unreachable>,
     reach: Result<Option<Status>, Unreachable>,
-    engine: Option<Engine>,
+    assistant: Option<Assistant>,
     fates: Vec<(u64, Fate)>,
     /// Which conversation of the agent's, and how long, the last look saw: another one now is a Forget from elsewhere.
     remembered: Option<conversation::Seen>,
@@ -217,7 +217,7 @@ impl cosmic::Application for Window {
     }
 
     fn init(core: cosmic::Core, flags: Flags) -> (Self, Task<cosmic::Action<Message>>) {
-        let mut app = Window { core, client: Client::mine(), reach: Ok(None), engine: None, fates: vec![], remembered: None, looking: false, talk: Conversation::default(), question: String::new(), forgetting: false, note: None, attached: None, declining: Default::default() };
+        let mut app = Window { core, client: Client::mine(), reach: Ok(None), assistant: None, fates: vec![], remembered: None, looking: false, talk: Conversation::default(), question: String::new(), forgetting: false, note: None, attached: None, declining: Default::default() };
         let title = match app.core.main_window_id() {
             Some(id) => app.set_window_title("TorqOS Agent".into(), id),
             None => Task::none(),
@@ -297,7 +297,7 @@ impl cosmic::Application for Window {
                 }
                 self.client = l.client;
                 self.reach = l.reach;
-                self.engine = l.engine;
+                self.assistant = l.assistant;
                 self.fates = l.fates;
             }
             Message::Question(s) => self.question = s,
@@ -386,7 +386,7 @@ impl cosmic::Application for Window {
         let mut head = widget::row::with_capacity(3).spacing(spacing.space_s).align_y(Alignment::Center);
         head = head.push(widget::icon(agentkit::mark(mood)).width(Length::Fixed(24.0)).height(Length::Fixed(24.0)));
         let mut said = widget::column::with_capacity(2).push(widget::text::title4(line)).width(Length::Fill);
-        if let Some(e) = &self.engine {
+        if let Some(e) = &self.assistant {
             // Where what the agent reads goes: off the machine, said in the warning colour.
             let theme = cosmic::theme::active();
             said = said.push(widget::text::body(e.line()).class(cosmic::theme::Text::Color(theme.cosmic().warning_color().into())));

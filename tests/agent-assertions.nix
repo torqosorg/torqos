@@ -26,8 +26,8 @@ let
   withEngine = extra: {
     imports = [ extra ];
     torq.unfree.packages = [ "claude-code" ];
-    torq.agent.tools = [ "claude-code" ];
-    torq.agent.engine = "claude-code";
+    torq.agent.harness.claude-code.enable = true;
+    torq.agent.assistant = "claude-code";
     torq.agent.claudeCode = pkgs.hello;
   };
   ours = ms: lib.filter (m: lib.hasInfix "torq.agent" m || lib.hasInfix "torq-agent" m || lib.hasInfix "torq-llm" m || lib.hasInfix "torq-check" m || lib.hasInfix "torq-model-proxy" m || lib.hasInfix "torq_agents" m || lib.hasInfix "ptrace_scope" m) ms;
@@ -83,13 +83,13 @@ let
     (refuses "SETENV on the launcher's rule" ({ config, ... }: {
       security.sudo.extraRules = [{ groups = [ "wheel" ]; commands = [{ command = "${config.torq.agent.launcher}/bin/torq-agent-run"; options = [ "NOPASSWD" "SETENV" ]; }]; }];
     }) "a rule for torq-agent-run with SETENV")
-    # torq agent tools (ADR-051 5): Claude Code is unfree, so refused until `torq unfree` allows it — and then nothing
+    # torq agent harness claude-code (ADR-051 5): Claude Code is unfree, so refused until `torq unfree` allows it — and then nothing
     # unfree is put in the agent's packages; allowed, it is there, in the agent's own profile, not the system's.
-    (refuses "claude-code not allowed" { torq.agent.tools = [ "claude-code" ]; } "claude-code is unfree")
-    (let c = configOf { torq.agent.tools = [ "claude-code" ]; }; in
+    (refuses "claude-code not allowed" { torq.agent.harness.claude-code.enable = true; } "torq.agent.harness.claude-code: Claude Code is unfree")
+    (let c = configOf { torq.agent.harness.claude-code.enable = true; }; in
       if c.users.users.torq-agent-dev.packages == [ ] then "claude-code not allowed: not installed" else throw "agent-assertions: claude-code put in the agent's packages unallowed")
     (let
-      extra = { torq.agent.tools = [ "claude-code" ]; torq.unfree.packages = [ "claude-code" ]; };
+      extra = { torq.agent.harness.claude-code.enable = true; torq.unfree.packages = [ "claude-code" ]; };
       c = configOf extra;
       names = map lib.getName c.users.users.torq-agent-dev.packages;
       ms = ours (failing extra);
@@ -97,8 +97,8 @@ let
       if ms == [ ] && names == [ "claude-code" ] && !(lib.any (p: lib.getName p == "claude-code") c.environment.systemPackages)
       then "claude-code allowed: the agent's alone"
       else throw "agent-assertions: claude-code allowed: ${builtins.toJSON { inherit ms names; }}")
-    # The engine (ADR-055 1): one of the coding tools installed for the agents, or refused, saying what to set.
-    (refuses "an engine not installed" { torq.agent.engine = "claude-code"; } "torq.agent.engine: claude-code is not installed for the agents. Install it first: `set torq agent tools claude-code`")
+    # The assistant (ADR-055 1): one of the harnesses enabled for the agents, or refused, saying what to set.
+    (refuses "an assistant not enabled" { torq.agent.assistant = "claude-code"; } "torq.agent.assistant: claude-code is not enabled for the agents. Enable it first: `set torq agent harness claude-code enable true`")
     (let ms = ours (failing (withEngine { })); in if ms == [ ] then "an engine installed" else throw "agent-assertions: an engine that is installed is refused: ${builtins.toJSON ms}")
     # The agent's service is where an engine is chosen, and nowhere else: not on a plain machine. And no
     # second account for the agent anywhere (the old loop's `torq-resident-<person>`, removed).
@@ -106,15 +106,15 @@ let
       if !(has plain) && has engine
         && !(plain.users.users ? torq-resident-dev) && !(engine.users.users ? torq-resident-dev)
         && (let settings = builtins.fromJSON (builtins.unsafeDiscardStringContext engine.environment.etc."torq/broker.json".text); in !(settings ? residents) && !(settings ? model) && settings.agent.agents == { torq-agent-dev = "dev"; })
-        && (builtins.fromJSON engine.environment.etc."torq/agent-tools.json".text) == { tools = [ "claude-code" ]; engine = "claude-code"; plainCommand = true; historyDays = 30; }
-        && (builtins.fromJSON plain.environment.etc."torq/agent-tools.json".text) == { tools = [ ]; engine = null; plainCommand = false; historyDays = 30; }
+        && (builtins.fromJSON engine.environment.etc."torq/agent-harness.json".text) == { harnesses = [ "claude-code" ]; assistant = "claude-code"; plainCommand = true; historyDays = 30; }
+        && (builtins.fromJSON plain.environment.etc."torq/agent-harness.json".text) == { harnesses = [ ]; assistant = null; plainCommand = false; historyDays = 30; }
       then "the service is where an engine is"
       else throw "agent-assertions: the agent's service is not exactly where an engine is chosen")
     # opencode as the engine (ADR-058): nothing to allow; its unit names its control group in the fence before it
     # starts and takes it out after, is told its own port and TorqOS's settings for it, and nothing is put in
     # /etc/opencode, which every account's opencode reads.
     (let
-      c = configOf { torq.agent.tools = [ "opencode" ]; torq.agent.engine = "opencode"; };
+      c = configOf { torq.agent.harness.opencode.enable = true; torq.agent.assistant = "opencode"; };
       sc = c.systemd.services."torq-agent@dev".serviceConfig;
       env = c.systemd.services."torq-agent@dev".environment;
     in
@@ -133,7 +133,7 @@ let
       then "opencode as the engine"
       else throw "agent-assertions: opencode as the engine: its unit, its port or its settings are not as ADR-058 says")
     # The old switch for the service is gone, and says what took its place.
-    (refuses "the old service switch" { torq.agent.service.enable = false; } "torq.agent.engine")
+    (refuses "the old service switch" { torq.agent.service.enable = false; } "torq.agent.assistant")
     # The unit is the bridge, as the person's one agent account, in the launcher's sandbox and more: who it
     # runs as, what it runs, what it may write, what it cannot see. (The whole text is held by the rule below
     # and tests/agent-units.nix; this says the lines the fence is.)
@@ -162,13 +162,13 @@ let
     # where Claude Code is installed for the agents and the setting is on (the default), and nowhere else. It
     # is not Claude Code: that stays in the agents' own profiles.
     (let
-      chosen = { torq.agent.tools = [ "claude-code" ]; torq.unfree.packages = [ "claude-code" ]; torq.agent.claudeCode = pkgs.hello; };
+      chosen = { torq.agent.harness.claude-code.enable = true; torq.unfree.packages = [ "claude-code" ]; torq.agent.claudeCode = pkgs.hello; };
       plain = c: lib.filter (p: lib.getName p == "claude") c.environment.systemPackages;
       on = plain (configOf chosen);
     in
       if lib.length on == 1 && lib.hasInfix "/bin/torq agent claude \"$@\"" (lib.head on).text
         && plain (configOf { imports = [ chosen ]; torq.agent.plainCommand = false; }) == [ ]
-        && plain (configOf { }) == [ ] && plain (configOf { torq.agent.tools = [ "claude-code" ]; }) == [ ]
+        && plain (configOf { }) == [ ] && plain (configOf { torq.agent.harness.claude-code.enable = true; }) == [ ]
       then "claude typed plainly: where it is installed and the setting is on"
       else throw "agent-assertions: the plain claude command is not exactly where Claude Code is installed and the setting is on")
     # What the service's sandbox rests on besides: said, where the agent has a service.
@@ -297,7 +297,7 @@ let
       bad = v: !(builtins.tryEval (builtins.deepSeq v v)).success;
     in
       if (managed plain).cleanupPeriodDays == 30 && (managed set).cleanupPeriodDays == 7
-        && (builtins.fromJSON set.environment.etc."torq/agent-tools.json".text).historyDays == 7
+        && (builtins.fromJSON set.environment.etc."torq/agent-harness.json".text).historyDays == 7
         && lib.hasSuffix "/bin/torq-agent-homes 10737418240 268435456 torq-agent-dev:dev" plain.systemd.services.torq-agent-homes.serviceConfig.ExecStart
         && lib.hasSuffix "/bin/torq-agent-homes 21474836480 268435456 torq-agent-dev:dev" set.systemd.services.torq-agent-homes.serviceConfig.ExecStart
         && !(builtins.elem "systemd-user-sessions.service" plain.systemd.services.torq-agent-homes.before) && builtins.elem "multi-user.target" plain.systemd.services.torq-agent-homes.before
@@ -321,7 +321,7 @@ let
       said = "users.users.torq-llm: the local model's account (ADR-061) is a system account in its own group and no other, alone in that group, with no password, no shell, no home and no SSH key";
       unitSaid = "systemd.services.torq-llm: the local model's unit has no network";
       local = extra: { imports = [ extra ]; torq.agent.local.model = "qwen3-4b-instruct-2507-q4km"; };
-      opencode = { torq.agent.tools = [ "opencode" ]; torq.agent.engine = "opencode"; };
+      opencode = { torq.agent.harness.opencode.enable = true; torq.agent.assistant = "opencode"; };
       settingsOf = c: builtins.fromJSON c.systemd.services."torq-agent@dev".environment.OPENCODE_CONFIG_CONTENT;
     in lib.concatStringsSep ", " [
       (let c = configOf opencode; s = settingsOf c; in

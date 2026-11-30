@@ -3,7 +3,7 @@
 # alice and bob each have an agent; the engine is Claude Code, standing in (tests/stand-in-engine.nix: the real
 # one is unfree and needs a sign-in). Each claim fails if
 # its guard is taken out:
-# - `torq agent engine` is in the configuration tree, and the service is there because an engine is chosen;
+# - `torq agent assistant` is in the configuration tree, and the service is there because an assistant is chosen;
 # - each person's socket is theirs alone; bob cannot connect to alice's, and the service itself refuses anyone
 #   but alice — root, or bob through a socket alice opened to all;
 # - the service and the engine run as alice's agent account, in the launcher's sandbox and more: from inside,
@@ -87,8 +87,8 @@ pkgs.testers.runNixOSTest {
     nix.settings.min-free = 0;
     # The engine: Claude Code chosen, allowed, installed for the agents, and standing in.
     torq.unfree.packages = [ "claude-code" ];
-    torq.agent.tools = [ "claude-code" ];
-    torq.agent.engine = "claude-code";
+    torq.agent.harness.claude-code.enable = true;
+    torq.agent.assistant = "claude-code";
     torq.agent.claudeCode = claude;
     environment.systemPackages = [ pkgs.socat pkgs.jq pkgs.tmux pkgs.procps pkgs.strace (lib.hiPrio torqcli) (lib.hiPrio setfacl) pkgs.nftables ];
     # avahi, as a desktop runs it (modules/cosmic/cosmic.nix): what it answers anyone, it must never answer an agent.
@@ -129,14 +129,16 @@ pkgs.testers.runNixOSTest {
     def starts(agent_home=home):
         return [json.loads(l) for l in machine.succeed(f"cat {agent_home}/.stand-in/starts").splitlines()]
 
-    with subtest("the engine is a setting of the tree, and nothing of TorqOS's own old loop is here"):
+    with subtest("the assistant is a setting of the tree, and nothing of TorqOS's own old loop is here"):
         schema = json.loads(machine.succeed("cat /etc/torq/nixos-schema.json"))
-        found = [e for e in schema["settings"] if e.get("loc") == ["torq", "agent", "engine"]]
+        found = [e for e in schema["settings"] if e.get("loc") == ["torq", "agent", "assistant"]]
         assert len(found) == 1 and found[0]["type"]["name"] == "nullOr" and found[0]["type"]["elem"]["values"] == ["claude-code", "opencode"], found
+        assert [e for e in schema["settings"] if e.get("loc") == ["torq", "agent", "harness", "claude-code", "enable"]], "a harness is enabled by its own setting (ADR-062)"
         assert not [e for e in schema["settings"] if e.get("loc") == ["torq", "agent", "service", "enable"]], "the old switch is gone"
-        assert json.loads(machine.succeed("cat /etc/torq/agent-tools.json")) == {"tools": ["claude-code"], "engine": "claude-code", "plainCommand": True, "historyDays": 30}
-        # Removed with the old loop (ADR-055, phase 2): its settings, its program, its second account.
-        gone = [e["loc"] for e in schema["settings"] if e.get("loc", [])[:3] in (["torq", "agent", "doctor"], ["torq", "agent", "model"])]
+        assert json.loads(machine.succeed("cat /etc/torq/agent-harness.json")) == {"harnesses": ["claude-code"], "assistant": "claude-code", "plainCommand": True, "historyDays": 30}
+        # Removed with the old loop (ADR-055, phase 2): its settings, its program, its second account. And the old
+        # names of the harnesses and the assistant (ADR-062: `torq agent tools`, `engine`), with no alias left.
+        gone = [e["loc"] for e in schema["settings"] if e.get("loc", [])[:3] in (["torq", "agent", "doctor"], ["torq", "agent", "model"], ["torq", "agent", "tools"], ["torq", "agent", "engine"])]
         assert gone == [], gone
         assert [e for e in schema["settings"] if e.get("loc") == ["torq", "agent", "journal"]], "the journal's setting is the agents' own now"
         assert json.loads(machine.succeed("cat /etc/torq/agent.json")) == {"journal": False}

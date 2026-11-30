@@ -32,8 +32,8 @@ pkgs.testers.runNixOSTest {
     # alice's agent, with an engine: Claude Code chosen, allowed, installed for the agents, and standing in.
     torq.agent.people = [ "alice" ];
     torq.unfree.packages = [ "claude-code" ];
-    torq.agent.tools = [ "claude-code" ];
-    torq.agent.engine = "claude-code";
+    torq.agent.harness.claude-code.enable = true;
+    torq.agent.assistant = "claude-code";
     torq.agent.claudeCode = claude;
   };
 

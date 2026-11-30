@@ -1,4 +1,4 @@
-//! `torq-mcp` (ADR-051 7, step 5): TorqOS's tools for a coding tool — an MCP server on standard input and
+//! `torq-mcp` (ADR-051 7, step 5): TorqOS's tools for a harness — an MCP server on standard input and
 //! output (agent/src/mcp.rs), started by the tool, run as the person's agent account under `torq agent run`.
 //! Its session at the broker is started before it reads a message.
 //!
@@ -14,7 +14,7 @@ use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use torq_agent::{clean::clean, link, machine::Machine, mcp};
 
-const USAGE: &str = "usage: torq-mcp (an MCP server on standard input and output, for a coding tool run as your agent: torq agent run) | torq-mcp --link (TorqOS's server and skill into Claude Code's settings, in this account's home)";
+const USAGE: &str = "usage: torq-mcp (an MCP server on standard input and output, for a harness run as your agent: torq agent run) | torq-mcp --link (TorqOS's server and skill into Claude Code's settings, in this account's home)";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

@@ -1,5 +1,5 @@
 //! TorqOS's agent, as a library its programs share (ADR-051, ADR-055): `torq-agent-service` (each person's
-//! agent as a service: the bridge to their engine) and `torq-mcp` (TorqOS's tools for a coding tool,
+//! agent as a service: the bridge to their assistant) and `torq-mcp` (TorqOS's tools for a harness,
 //! ADR-051 7). One closed set of tools (`tools`), one way of cleaning what is shown (`clean`), and the
 //! machine they run on (`machine`).
 

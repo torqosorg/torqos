@@ -8,8 +8,8 @@
 # the caller's own agent, torq-agent-<person> (setpriv: its uid and group, no capabilities, no new privileges) and runs the program in
 # bubblewrap, in a process namespace of its own (nothing it starts outlives it): the people's runtime
 # directories (their sockets: ssh-agent, D-Bus) hidden, /tmp, /var/tmp and /dev/shm its own (memory: nothing it writes there is on the disk, ADR-060),
-# its home the agent's, what the agent services keep hidden, the agent's own profile (its coding
-# tools, `torq agent tools`) on its PATH, TorqOS linked into those tools first, as the agent. Nothing the person asked for runs as root; the agent
+# its home the agent's, what the agent services keep hidden, the agent's own profile (its
+# harnesses, `torq agent harness`) on its PATH, TorqOS linked into those harnesses first, as the agent. Nothing the person asked for runs as root; the agent
 # has no way into the home. `--hold-frozen` holds the agent still while torqcli shares a directory (below).
 set -euo pipefail
 if [ "$(id -u)" != 0 ]; then
@@ -311,13 +311,13 @@ systemd-run --scope --slice=torq-agents.slice --expand-environment=no --quiet --
   if [ -d /run/torq-llm ]; then
     sandbox+=(--tmpfs /run/torq-llm)
   fi
-  # TorqOS linked into the coding tools the owner chose (torq agent tools; ADR-051 5 and 7): its MCP server and
+  # TorqOS linked into the harnesses the owner enabled (torq agent harness; ADR-051 5 and 7): its MCP server and
   # skill in the settings of Claude Code, in the home of the agent — done as the agent in its sandbox (the
   # memory of the services and the credentials hidden), never as root, so nothing is written there with
   # privilege and no link there is followed but as the agent. Advice only: it failing leaves the tool without
   # the tools of TorqOS, and the tool runs all the same. (No apostrophe in this script: it is one
   # single-quoted word.)
-  if jq -e ".tools | index(\"claude-code\")" /etc/torq/agent-tools.json >/dev/null 2>&1 && [ -x /run/current-system/sw/bin/torq-mcp ]; then
+  if jq -e ".harnesses | index(\"claude-code\")" /etc/torq/agent-harness.json >/dev/null 2>&1 && [ -x /run/current-system/sw/bin/torq-mcp ]; then
     "${sandbox[@]}" --chdir "$home" -- "$scope" -- /run/current-system/sw/bin/torq-mcp --link </dev/null 9</etc/torq/agent-socket-families.bpf \
       || echo "torq agent run: TorqOS is not linked into the settings of Claude Code this time (it runs without them)" >&2
   fi

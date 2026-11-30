@@ -1,4 +1,4 @@
-# opencode for the agents (ADR-058, `torq agent tools opencode`): the upstream release's own program, pinned by
+# opencode for the agents (ADR-058, `torq agent harness opencode`): the upstream release's own program, pinned by
 # its hash, not built here.
 #
 # Why not nixpkgs' opencode (1.15.10 in nixos-26.05, built from source): it does not start on a processor without

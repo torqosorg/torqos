@@ -1,4 +1,4 @@
-//! `torq-mcp` (ADR-051 7): TorqOS's tools for a coding tool (Claude Code), as an MCP server on MCP's
+//! `torq-mcp` (ADR-051 7): TorqOS's tools for a harness (Claude Code, opencode), as an MCP server on MCP's
 //! stdio transport — JSON-RPC 2.0, one message a line, on standard input and output — run by the tool as the
 //! person's agent account (in the agent's service, or under `torq agent run`).
 //!
@@ -256,7 +256,7 @@ fn broker_said(host: &dyn Host, broker: &str, seen: &mut BTreeSet<u64>) -> Resul
 
 /// The proposals a `propose_change` result names, by the broker's numbers: what `run` (above) wrote on the
 /// result's second line, under its heading, each part beginning `proposal #<n>`. The agent's service reads a
-/// coding tool's proposals from this (agent/src/service/engine.rs), so the two are kept, and tested, together.
+/// harness's proposals from this (agent/src/service/engine.rs), so the two are kept, and tested, together.
 /// Nothing further down is read: torqcli's own output follows there.
 pub fn proposals_told(result: &str) -> Vec<u64> {
     let mut lines = result.lines();
