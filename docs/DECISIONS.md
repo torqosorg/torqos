@@ -4420,3 +4420,55 @@ content at the next), and a proposal must be judged on what it does, not on what
   of the model's quality and speed on a processor. Every person's agent shares one model, one question at a time. The
   file is part of the system's closure (2.5 GB for the 4B model), downloaded from Hugging Face by each machine that sets
   it (no cache of our own, ADR-038/039). llama.cpp is C++ reading what the agents send; what limits it is its unit.
+
+## ADR-062 — Projects: a folder a person gives their agent, and what the agent may use there
+- **Status:** proposed, 2026-11-30, for the owner to read before it is built. Not built.
+- **Context:** On the laptop the owner found the AI tools hard to use (2026-11-30): "the claude sessions have no internet
+  and no tools access even when working on project that have nothing to do with the torqos". Today an agent's reach
+  is the machine's, set once by the owner for every agent and every folder (ADR-057 6, 7): the model, and sites only
+  by `torq agent network hosts` or `web`. A folder is shared for one run (`torq agent run --share`, `claude`), with
+  no network, no project tools (no dev shell) and no way to push. `claude` also runs a copy a person installed in
+  their own account, as them and unfenced, if one is found first, and opencode has no plain command at all. Splitting
+  "your tools, as you" from "the machine's agent" was put to the owner and refused: "this just means everyone will go
+  around it". The plan stands: Claude Code and other AI tools run deeply integrated, **as the person's agent account,
+  never as the person** (except in dev mode, ADR-009), and the fence has to be one real work fits in.
+- **Decision:**
+  1. **A project is a folder of the person's that they give their agent**, by name, in their own part of the tree:
+     `set users <you> agent project <name> folder <path>`, or by answering the question `claude` asks the first time
+     it starts in a folder that is no project ("~/code/myapp is not one of your agent's projects. Give it to your
+     agent? It will read and write this folder, and nothing else of yours."). It is the person's change to make, for
+     their own files: no administrator, ledgered like any other. Never the home itself, a hidden folder of it, a
+     folder holding another project, or a place outside the person's home.
+  2. **What a project grants, each for that project alone:**
+     - *its folder*, read and write; no other folder of the person's, no other project;
+     - *sites* (`… project <name> network hosts <name>`, or `web true`), through the model proxy as now, recorded;
+       TorqOS suggests the ones a project names (its flake's inputs, Cargo, npm, PyPI, Go registries) and asks;
+     - *tools*: the project's own dev shell (`shell true`: its `flake.nix` or `shell.nix`, built by the machine's Nix
+       daemon as an untrusted user, fetched by the daemon, never by the agent) and packages listed for it;
+     - *git*: a key of the project's own, kept as a TorqOS secret (ADR-052) and used through an SSH agent socket that
+       signs for it and never gives it out, only towards the project's remote host (`git remote <host>`), so the
+       agent can fetch and push and never reads the key.
+  3. **The owner sets the most a project may have** (`torq agent projects allow …`: web, hosts, shell, git; by
+     default sites the person lists, shell and git, not the whole web), so a machine's owner can still keep every
+     agent closed. A project asking for more is refused in words naming the setting.
+  4. **Which project asks is decided where the session starts, not by the agent.** Each project's sessions run in a
+     unit of their own (`torq-agent-<you>@<project>`), in a network namespace of their own whose one way out is that
+     project's socket of the model proxy (`/run/torq-model-proxy/<you>/<project>.sock`, presented inside as
+     127.0.0.1:7801); the proxy takes the person from the socket's owner and the project from which socket was used,
+     and the record says which project each request came from. One agent account per person stays: one sign-in, one
+     home, its limit (ADR-060).
+  5. **`claude` and `opencode` are always the agent.** Typed in a project, each starts as the person's agent with that
+     project's grants; typed elsewhere, it asks to make the folder a project, or works in the agent's own folder with
+     the machine's grants. A copy found in the person's own account is not run in its place; running one as the person
+     is dev mode's only. `torq ask`, the panel and the Agent page stay the machine's assistant, as now.
+  6. **Changes to the machine stay proposals** (ADR-055, ADR-056), in every project.
+- **Consequences:** ordinary work (build, test, fetch dependencies, commit, push) fits inside the fence, so going
+  around it buys nothing. A project's agent can send what it reads in that folder to the sites that project allows,
+  and push to its remote: the person grants that knowingly, for that project. One sign-in serves every project. New
+  pieces: the project's unit and namespace, the proxy's sockets, the signing SSH agent, the project's settings in the
+  tree and their ceiling, the question at `claude`. Removed: the "own copy runs first" rule, and "a person's own Claude
+  Code outside the fence" from HARNESS's later list.
+- **Open, to settle while building:** whether a git credential over HTTPS (a token) is needed as well as SSH (it would
+  need the proxy to add it inside TLS); Claude Code's own web search and fetch in a project with `web` off; how a
+  project's dev shell reaches the daemon's builds without the agent naming arbitrary builds (multi-user Nix allows an
+  untrusted user that already).
