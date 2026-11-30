@@ -13,9 +13,12 @@
 #   key      leaf: its key in that file's JSON object (a leaf-list is the whole file, a JSON list)
 #   tier     system | user (what the broker will call a change to it)
 #   values   the allowed values, if a closed set: { value = "help"; } (completion and checking)
-#   type     otherwise what a value must look like: package | flatpak | host-name | user-name (checked by
+#   type     otherwise what a value must look like: package | flatpak | host-name | user-name | folder (checked by
 #            the module; for a list, what its entry names must look like — the shell checks a
-#            name against it before putting it into a path)
+#            name against it before putting it into a path: user-name, project)
+#
+# A list may be inside a list's entry, once (`users <name> agent project <name> folder`): below it only leaves,
+# kept in the first entry's file under `<entry>.<key>` (cli/src/tree.rs).
 #
 # `set` and `delete` act on leaves (one key of one file) and leaf-lists (one element of one file's
 # list). `delete` of a container or a list entry ("delete users alice") deletes every setting below
@@ -33,7 +36,7 @@ let
       key = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; };
       tier = lib.mkOption { type = lib.types.enum [ "system" "user" ]; default = "system"; };
       values = lib.mkOption { type = lib.types.nullOr (lib.types.attrsOf lib.types.str); default = null; };
-      type = lib.mkOption { type = lib.types.nullOr (lib.types.enum [ "package" "flatpak" "host-name" "user-name" ]); default = null; };
+      type = lib.mkOption { type = lib.types.nullOr (lib.types.enum [ "package" "flatpak" "host-name" "user-name" "project" "folder" ]); default = null; };
     };
   };
   clean = lib.mapAttrs (_: n: lib.filterAttrs (_: v: v != null) n);

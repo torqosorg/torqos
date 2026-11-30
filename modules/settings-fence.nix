@@ -76,6 +76,8 @@ rec {
     [ "environment" "systemPackages" ]
     [ "users" "users" "*" "packages" ]
     [ "users" "users" "*" "flatpaks" ]
+    [ "users" "users" "*" "agent" "project" "*" "folder" ]
+    [ "users" "users" "*" "agent" "project" "*" "harness" ]
     [ "torq" "services" "enabled" ]
   ];
   keptElsewhere = path: builtins.any (pat:

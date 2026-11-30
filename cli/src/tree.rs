@@ -93,8 +93,20 @@ pub struct Target {
     pub words: Vec<String>,
     /// The list entry name, if the path passes through a list (`users alice …`).
     pub name: Option<String>,
+    /// The entry of a second list, inside the first's entry (`users alice agent project web …`): its leaves
+    /// are kept in the first entry's file, each under `<entry>.<key>` (`stored_key`).
+    pub entry: Option<String>,
     /// The words after the node: a leaf's value, a leaf-list's elements.
     pub values: Vec<String>,
+}
+
+/// One set leaf or leaf-list of a configuration: its node, the list entry and second list entry it is
+/// in, and what it holds.
+struct Instance {
+    key: String,
+    name: Option<String>,
+    entry: Option<String>,
+    val: Val,
 }
 
 /// What one entry of the tree holds: a leaf's value, or a leaf-list's elements.
@@ -113,6 +125,17 @@ impl Schema {
         // No setting may be named `all`: `delete <path> all` would mean two things.
         if let Some(key) = s.nodes.keys().find(|k| k.split(' ').any(|w| crate::syntax::RESERVED.contains(&w))) {
             bail!("schema: '{key}' uses a word torqcli keeps for commands");
+        }
+        // A list inside a list's entry (`users <name> agent project`): no deeper, and below it only leaves,
+        // kept in the first entry's file (its entries have no file of their own).
+        for (k, n) in &s.nodes {
+            let lists = k.matches("<name>").count() + usize::from(n.kind == Kind::List);
+            if lists > 2 {
+                bail!("schema: '{k}' is below more than two lists");
+            }
+            if k.matches("<name>").count() == 2 && (n.kind == Kind::LeafList || n.kind == Kind::Leaf && !n.file.as_deref().is_some_and(|f| f.contains("<name>"))) {
+                bail!("schema: '{k}' is inside a second list's entry: only leaves, in the first entry's file");
+            }
         }
         // Each file is one kind of thing: a leaf-list's alone, or leaves' (an object). No two file
         // patterns may match the same file unless they are the same pattern for leaves.
@@ -165,16 +188,20 @@ impl Schema {
     /// The same, also accepting list entries that have settings in `cfg` though they are not (or no
     /// longer) among the list's values — a removed user's folder can still be shown and deleted.
     pub fn resolve_in(&self, words: &[String], cfg: Option<&Config>) -> Result<Target> {
-        let (mut key, mut path, mut name) = (String::new(), Vec::new(), None);
+        let (mut key, mut path, mut name, mut entry) = (String::new(), Vec::new(), None, None);
         let mut i = 0;
         while i < words.len() {
             let w = &words[i];
             if !key.is_empty() && self.node(&key).kind == Kind::List {
                 let list = self.node(&key);
-                let existing = cfg.is_some_and(|c| self.entry_names(&key, c).contains(w));
+                let existing = cfg.is_some_and(|c| self.entry_names(&key, name.as_deref(), c).contains(w));
                 check_name(&key, list, w, existing)?;
+                if name.is_none() {
+                    name = Some(w.clone());
+                } else {
+                    entry = Some(w.clone());
+                }
                 key = format!("{key} <name>");
-                name = Some(w.clone());
             } else {
                 let next = if key.is_empty() { w.clone() } else { format!("{key} {w}") };
                 if !self.nodes.contains_key(&next) {
@@ -190,7 +217,22 @@ impl Schema {
                 break;
             }
         }
-        Ok(Target { node: key, words: path, name, values: words[i..].to_vec() })
+        Ok(Target { node: key, words: path, name, entry, values: words[i..].to_vec() })
+    }
+
+    /// Where leaf `key` keeps its value in its file: its key, or, inside a second list's `entry`,
+    /// `<entry>.<key>` (an entry's name may hold a dot; a key never does, so the last dot divides them).
+    fn stored_key(&self, key: &str, entry: Option<&str>) -> Option<String> {
+        let k = self.node(key).key.as_deref()?;
+        Some(match entry {
+            Some(e) => format!("{e}.{k}"),
+            None => k.to_string(),
+        })
+    }
+
+    /// Whether node `key` lies inside a second list's entry (two `<name>`s on its path).
+    fn in_entry(key: &str) -> bool {
+        key.matches("<name>").count() == 2
     }
 
     /// The repo file a node's data is in, for a list entry `name`.
@@ -218,6 +260,7 @@ impl Schema {
             Some("flatpak") => (flatpak_id_ok(value), "an application's id, like org.mozilla.firefox"),
             Some("host-name") => (host_name_ok(value), "letters, digits and -, at most 63, not starting or ending with -"),
             Some("user-name") => (user_name_ok(value), "small letters, digits, _ and -, starting with a letter or _"),
+            Some("folder") => (torq_wire::projects::folder_ok(value), "a folder's whole path, like /home/you/code/web (no . or .., no / at the end)"),
             // A value with no closed set and no type: still one plain word.
             _ => (!value.is_empty() && !value.chars().any(|c| c.is_whitespace() || c.is_control()), "one word"),
         };
@@ -249,7 +292,7 @@ impl Schema {
                     bail!("{}: takes exactly one value", t.words.join(" "));
                 };
                 self.check_value(&t.node, value)?;
-                let key = n.key.clone().context("schema: a leaf without a key")?;
+                let key = self.stored_key(&t.node, t.entry.as_deref()).context("schema: a leaf without a key")?;
                 match cfg.files.entry(file.clone()).or_insert_with(|| Data::Object(BTreeMap::new())) {
                     Data::Object(o) => {
                         o.insert(key, value.clone());
@@ -295,9 +338,9 @@ impl Schema {
                     bail!("{}: takes no value here (delete removes it whole)", t.words.join(" "));
                 }
                 let file = self.file_of(&t.node, t.name.as_deref()).context("schema: a leaf without a file")?;
-                let key = n.key.as_deref().context("schema: a leaf without a key")?;
-                let Some(Data::Object(o)) = cfg.files.get_mut(&file) else { return Err(gone(key)) };
-                o.remove(key).ok_or_else(|| gone(key))?;
+                let key = self.stored_key(&t.node, t.entry.as_deref()).context("schema: a leaf without a key")?;
+                let Some(Data::Object(o)) = cfg.files.get_mut(&file) else { return Err(gone(&key)) };
+                o.remove(&key).ok_or_else(|| gone(&key))?;
                 if o.is_empty() {
                     cfg.files.remove(&file);
                 }
@@ -326,20 +369,20 @@ impl Schema {
                 if !t.values.is_empty() {
                     bail!("delete {}: unexpected '{}'", t.words.join(" "), t.values[0]);
                 }
-                let below: Vec<(String, Option<String>)> = self
+                let below: Vec<(String, Option<String>, Option<String>)> = self
                     .instances(cfg)
                     .into_iter()
-                    .filter(|(key, name, _)| under(key, name.as_deref(), &t))
-                    .map(|(key, name, _)| (key, name))
+                    .filter(|i| under(&i.key, i.name.as_deref(), i.entry.as_deref(), &t))
+                    .map(|i| (i.key, i.name, i.entry))
                     .collect();
                 if below.is_empty() {
                     return Err(gone("anything below it"));
                 }
-                for (key, name) in below {
+                for (key, name, entry) in below {
                     let file = self.file_of(&key, name.as_deref()).expect("instances have files");
                     match (self.node(&key).kind, cfg.files.get_mut(&file)) {
                         (Kind::Leaf, Some(Data::Object(o))) => {
-                            o.remove(self.node(&key).key.as_deref().unwrap_or_default());
+                            o.remove(&self.stored_key(&key, entry.as_deref()).unwrap_or_default());
                             if o.is_empty() {
                                 cfg.files.remove(&file);
                             }
@@ -380,6 +423,7 @@ impl Schema {
                     Some("flatpak") => flatpak_id_ok(v),
                     Some("host-name") => host_name_ok(v),
                     Some("user-name") => user_name_ok(v),
+                    Some("folder") => torq_wire::projects::folder_ok(v),
                     _ => !v.is_empty() && !v.chars().any(|c| c.is_whitespace() || c.is_control()),
                 };
                 if !shaped {
@@ -404,8 +448,22 @@ impl Schema {
                 let obj = v.as_object().ok_or_else(|| bad("must be a JSON object".into()))?;
                 let mut o = BTreeMap::new();
                 for (k, x) in obj {
-                    let Some((key, _)) = nodes.iter().find(|(_, n)| n.key.as_deref() == Some(k.as_str())) else {
-                        bail!(bad(format!("\"{k}\" is not a setting")));
+                    // A leaf's own key, or `<entry>.<key>` for a leaf inside a second list's entry, whose
+                    // name must be one that list takes.
+                    let own = nodes.iter().find(|(key, n)| !Self::in_entry(key) && n.key.as_deref() == Some(k.as_str()));
+                    let inside = || {
+                        let (entry, leaf) = k.rsplit_once('.')?;
+                        let (key, n) = nodes.iter().find(|(key, n)| Self::in_entry(key) && n.key.as_deref() == Some(leaf))?;
+                        Some((*key, *n, entry))
+                    };
+                    let key = match (own, inside()) {
+                        (Some((key, _)), _) => *key,
+                        (None, Some((key, _, entry))) => {
+                            let list = key.rsplit_once(" <name>").map(|(l, _)| l).unwrap_or_default();
+                            check_name(list, self.node(list), entry, true).map_err(|e| bad(e.to_string()))?;
+                            key
+                        }
+                        (None, None) => bail!(bad(format!("\"{k}\" is not a setting"))),
                     };
                     let x = x.as_str().ok_or_else(|| bad(format!("\"{k}\" is not a string")))?;
                     value_ok(key, x)?;
@@ -422,37 +480,48 @@ impl Schema {
         Ok(cfg)
     }
 
-    /// The entry names of list `list_key` that have settings in `cfg`.
-    fn entry_names(&self, list_key: &str, cfg: &Config) -> BTreeSet<String> {
+    /// The entry names of list `list_key` that have settings in `cfg`; for a list inside a first list's
+    /// entry, those inside `name`'s.
+    fn entry_names(&self, list_key: &str, name: Option<&str>, cfg: &Config) -> BTreeSet<String> {
         let prefix = format!("{list_key} <name>");
+        let second = list_key.contains("<name>");
         self.instances(cfg)
             .into_iter()
-            .filter(|(key, _, _)| key == &prefix || key.starts_with(&format!("{prefix} ")))
-            .filter_map(|(_, name, _)| name)
+            .filter(|i| i.key == prefix || i.key.starts_with(&format!("{prefix} ")))
+            .filter_map(|i| if second { i.entry.filter(|_| i.name.as_deref() == name) } else { i.name })
             .collect()
     }
 
-    /// Every set leaf and leaf-list in `cfg`: (node key, list entry name, value).
-    fn instances(&self, cfg: &Config) -> Vec<(String, Option<String>, Val)> {
+    /// Every set leaf and leaf-list in `cfg`.
+    fn instances(&self, cfg: &Config) -> Vec<Instance> {
         let mut out = Vec::new();
         for (key, n) in &self.nodes {
             let Some(pattern) = &n.file else { continue };
             for (file, data) in &cfg.files {
                 let Some(name) = matches_file(pattern, file) else { continue };
-                let val = match (n.kind, data) {
-                    (Kind::Leaf, Data::Object(o)) => match o.get(n.key.as_deref().unwrap_or_default()) {
-                        Some(v) => Val::One(v.clone()),
-                        None => continue,
-                    },
+                match (n.kind, data) {
+                    // Inside a second list's entries: each `<entry>.<key>` of the file.
+                    (Kind::Leaf, Data::Object(o)) if Self::in_entry(key) => {
+                        let k = n.key.as_deref().unwrap_or_default();
+                        for (stored, v) in o {
+                            if let Some((entry, _)) = stored.rsplit_once('.').filter(|(_, leaf)| *leaf == k) {
+                                out.push(Instance { key: key.clone(), name: name.clone(), entry: Some(entry.to_string()), val: Val::One(v.clone()) });
+                            }
+                        }
+                    }
+                    (Kind::Leaf, Data::Object(o)) => {
+                        if let Some(v) = o.get(n.key.as_deref().unwrap_or_default()) {
+                            out.push(Instance { key: key.clone(), name, entry: None, val: Val::One(v.clone()) });
+                        }
+                    }
                     (Kind::LeafList, Data::List(l)) if !l.is_empty() => {
                         let mut l = l.clone();
                         l.sort();
                         l.dedup();
-                        Val::Many(l)
+                        out.push(Instance { key: key.clone(), name, entry: None, val: Val::Many(l) });
                     }
-                    _ => continue,
-                };
-                out.push((key.clone(), name, val));
+                    _ => {}
+                }
             }
         }
         out
@@ -463,13 +532,7 @@ impl Schema {
         let mut out: Vec<(Vec<String>, Val)> = self
             .instances(cfg)
             .into_iter()
-            .map(|(key, name, val)| {
-                let words = key
-                    .split(' ')
-                    .map(|w| if w == "<name>" { name.clone().unwrap_or_default() } else { w.to_string() })
-                    .collect();
-                (words, val)
-            })
+            .map(|i| (words_of(&i.key, i.name.as_deref(), i.entry.as_deref()), i.val))
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
@@ -507,29 +570,15 @@ impl Schema {
     /// The files behind what `show <prefix>` shows (`| display detail`): each config repo file, and
     /// the settings it holds there (those set, not every one it could hold).
     pub fn files_of(&self, cfg: &Config, prefix: &[String]) -> Vec<(String, Vec<String>)> {
-        let mut out = Vec::new();
-        for (path, data) in &cfg.files {
-            let mut settings = Vec::new();
-            for (key, node) in &self.nodes {
-                let Some(name) = node.file.as_deref().and_then(|p| matches_file(p, path)) else { continue };
-                let set = match data {
-                    Data::Object(o) => node.key.as_deref().is_some_and(|k| o.contains_key(k)),
-                    Data::List(l) => !l.is_empty(),
-                };
-                if !set {
-                    continue;
-                }
-                let words: Vec<String> =
-                    key.split(' ').map(|k| if k == "<name>" { name.clone().unwrap_or_default() } else { k.to_string() }).collect();
-                if words.starts_with(prefix) || prefix.starts_with(&words) {
-                    settings.push(words.join(" "));
-                }
-            }
-            if !settings.is_empty() {
-                out.push((path.clone(), settings));
+        let mut by_file: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for i in self.instances(cfg) {
+            let words = words_of(&i.key, i.name.as_deref(), i.entry.as_deref());
+            if words.starts_with(prefix) || prefix.starts_with(&words) {
+                let file = self.file_of(&i.key, i.name.as_deref()).expect("instances have files");
+                by_file.entry(file).or_default().insert(words.join(" "));
             }
         }
-        out
+        by_file.into_iter().map(|(file, settings)| (file, settings.into_iter().collect())).collect()
     }
 
     /// `show configuration | display set`: one `set` command per value.
@@ -616,6 +665,7 @@ pub fn render_entries(entries: &[(Vec<String>, Val)]) -> String {
 fn check_name(key: &str, list: &Node, name: &str, existing: bool) -> Result<()> {
     let shaped = match list.ty.as_deref() {
         Some("user-name") => user_name_ok(name),
+        Some("project") => torq_wire::projects::name_ok(name),
         // Any other list: a plain word, never a path or an option.
         _ => {
             let mut c = name.chars();
@@ -659,10 +709,16 @@ fn matches_file(pattern: &str, file: &str) -> Option<Option<String>> {
     }
 }
 
-/// Whether node `key` (for list entry `name`) lies below the target's container or list entry.
-fn under(key: &str, name: Option<&str>, t: &Target) -> bool {
+/// Whether node `key` (for list entry `name`, and a second list's `entry`) lies below the target's container or entry.
+fn under(key: &str, name: Option<&str>, entry: Option<&str>, t: &Target) -> bool {
     let inside = key.starts_with(&format!("{} ", t.node));
-    inside && (t.name.is_none() || name == t.name.as_deref())
+    inside && (t.name.is_none() || name == t.name.as_deref()) && (t.entry.is_none() || entry == t.entry.as_deref())
+}
+
+/// The words naming node `key` for list entry `name` and, inside it, a second list's `entry`.
+fn words_of(key: &str, name: Option<&str>, entry: Option<&str>) -> Vec<String> {
+    let mut names = [name, entry].into_iter();
+    key.split(' ').map(|w| if w == "<name>" { names.next().flatten().unwrap_or_default().to_string() } else { w.to_string() }).collect()
 }
 
 /// A leaf-list's values: `a b` or `[ a b ]`.
@@ -817,7 +873,7 @@ mod tests {
         assert!(err(s.set(&mut c, &w("system packages"))).contains("needs a value"));
         assert!(err(s.set(&mut c, &w("system packages [ htop"))).contains("missing ']'"));
         let e = err(s.set(&mut c, &w("users dev")));
-        assert!(e.contains("incomplete; one of: flatpaks, packages"), "{e}");
+        assert!(e.contains("incomplete; one of: agent, flatpaks, packages"), "{e}");
         assert_eq!(c, Config::default(), "nothing invalid was written");
     }
 
@@ -1069,6 +1125,62 @@ mod tests {
         s.delete(&mut c, &w("users dev")).unwrap();
         let users: Vec<&String> = c.files.keys().filter(|f| f.starts_with("users/")).collect();
         assert_eq!(users, ["users/ana/packages.json"]);
+    }
+
+    /// A list inside a list's entry (ADR-062, `users <name> agent project <name> …`): its leaves are kept in the
+    /// person's one file, each under `<entry>.<key>`; set, shown, written, read back and deleted, entry by entry.
+    #[test]
+    fn a_list_inside_an_entry() {
+        let mut v: serde_json::Value = serde_json::from_str(include_str!("schema-fixture.json")).unwrap();
+        let leaf = |key: &str, ty: &str| serde_json::json!({"kind":"leaf","help":"x","tier":"user","file":"users/<name>/projects.json","key":key,"type":ty});
+        v["nodes"]["users <name> agent"] = serde_json::json!({"kind":"container","help":"x","tier":"user"});
+        v["nodes"]["users <name> agent project"] = serde_json::json!({"kind":"list","help":"x","tier":"user","type":"project"});
+        v["nodes"]["users <name> agent project <name>"] = serde_json::json!({"kind":"container","help":"x","tier":"user"});
+        v["nodes"]["users <name> agent project <name> folder"] = leaf("folder", "folder");
+        v["nodes"]["users <name> agent project <name> harness"] = leaf("harness", "word");
+        let s = Schema::parse(&v.to_string()).unwrap();
+        let mut c = Config::default();
+        for cmd in ["users dev agent project web folder /home/dev/web", "users dev agent project web harness claude-code", "users dev agent project api.v2 folder /home/dev/api"] {
+            s.set(&mut c, &w(cmd)).unwrap();
+        }
+        let file = |pairs: &[(&str, &str)]| Data::Object(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        assert_eq!(c.files["users/dev/projects.json"], file(&[("api.v2.folder", "/home/dev/api"), ("web.folder", "/home/dev/web"), ("web.harness", "claude-code")]));
+        assert_eq!(
+            s.display_set(&c),
+            "set users dev agent project api.v2 folder /home/dev/api\nset users dev agent project web folder /home/dev/web\nset users dev agent project web harness claude-code\n"
+        );
+        assert_eq!(s.show(&c, &w("users dev agent project web")).unwrap(), "folder /home/dev/web;\nharness claude-code;\n");
+        assert_eq!(s.files_of(&c, &w("users dev agent project web")), vec![("users/dev/projects.json".to_string(), vec!["users dev agent project web folder".to_string(), "users dev agent project web harness".to_string()])]);
+        // Read back from the file as torqcli writes it: the same configuration.
+        let text = c.files["users/dev/projects.json"].render();
+        assert_eq!(s.load([("users/dev/projects.json", text.as_bytes())]).unwrap(), c);
+        // One entry's leaf, then a whole entry: only that.
+        s.delete(&mut c, &w("users dev agent project web harness")).unwrap();
+        s.delete(&mut c, &w("users dev agent project web")).unwrap();
+        assert_eq!(c.files["users/dev/projects.json"], file(&[("api.v2.folder", "/home/dev/api")]));
+        assert!(err(s.delete(&mut c, &w("users dev agent project web"))).contains("is not set"));
+        // A file that names no entry, an entry no list takes, or a key that is no setting: not read.
+        for bad in [r#"{"folder":"/a"}"#, r#"{"../x.folder":"/a"}"#, r#"{"config.folder":"/a"}"#, r#"{"web.colour":"red"}"#, r#"{".folder":"/a"}"#] {
+            assert!(s.load([("users/dev/projects.json", bad.as_bytes())]).is_err(), "{bad}");
+        }
+        // Not set with such a name either.
+        for bad in ["../x", "config", "-x"] {
+            assert!(s.set(&mut Config::default(), &w(&format!("users dev agent project {bad} folder /a"))).is_err(), "{bad}");
+        }
+        // A folder is a whole path in its plain form, a space in it included (one word, as the shell reads a quoted one).
+        for bad in ["code/web", "/home/dev/../x", "/home/dev/web/"] {
+            assert!(err(s.set(&mut Config::default(), &w(&format!("users dev agent project web folder {bad}")))).contains("a folder's whole path"), "{bad}");
+        }
+        let mut spaced = Config::default();
+        s.set(&mut spaced, &[w("users dev agent project notes folder"), vec!["/home/dev/My Notes".to_string()]].concat()).unwrap();
+        assert_eq!(s.load([("users/dev/projects.json", spaced.files["users/dev/projects.json"].render().as_bytes())]).unwrap(), spaced);
+        // No list deeper, and nothing but leaves in the first entry's file inside one.
+        let mut deeper = v.clone();
+        deeper["nodes"]["users <name> agent project <name> part"] = serde_json::json!({"kind":"list","help":"x","tier":"user"});
+        assert!(format!("{:#}", Schema::parse(&deeper.to_string()).unwrap_err()).contains("more than two lists"));
+        let mut own_file = v.clone();
+        own_file["nodes"]["users <name> agent project <name> notes"] = serde_json::json!({"kind":"leaf-list","help":"x","tier":"user","file":"users/<name>/notes.json"});
+        assert!(format!("{:#}", Schema::parse(&own_file.to_string()).unwrap_err()).contains("only leaves"));
     }
 
     #[test]

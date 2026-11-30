@@ -36,6 +36,21 @@ let
   unfreeInstalled = case: tryValue (builtins.any (p: lib.getName p == "unrar") (configOf case).environment.systemPackages);
   unfreeSaid = (builtins.tryEval (builtins.deepSeq (configOf "unfree-refused").environment.systemPackages null)).success;
   usersInvalid = [ "users-leftover-cli" "users-bad-leaf" "users-bad-symlink" "users-bad-user" ];
+  # A person's projects (ADR-062 1, modules/agent-projects.nix): read from their own file into NixOS's word for it,
+  # and set nowhere else — a NixOS file that gives a person's agent a folder is refused.
+  projectsOf = c: c.users.users.dev.agent.project;
+  projectsFailing = c: lib.filter (a: !a.assertion && lib.hasPrefix "users.users.dev.agent.project" a.message) c.assertions;
+  projectsForced = (self.lib.mkSystem {
+    system = pkgs.stdenv.hostPlatform.system;
+    configDir = ./tree/users-projects;
+    modules = [ { torq.user = "dev"; } { users.users.dev.agent.project.x.folder = "/home/dev/x"; } ];
+  }).config;
+  projectsMismatches =
+    lib.optional (projectsOf (configOf "users-projects") != { "api.v2" = { folder = "/home/dev/api"; harness = null; }; web = { folder = "/home/dev/code/web"; harness = "claude-code"; }; })
+      "users-projects: not read from users/dev/projects.json: ${builtins.toJSON (projectsOf (configOf "users-projects"))}"
+    ++ lib.optional (projectsFailing (configOf "users-projects") != [ ]) "users-projects: refused, though only the file sets them"
+    ++ lib.optional (projectsOf (configOf "host-good") != { }) "host-good: projects with no file"
+    ++ lib.optional (projectsFailing projectsForced == [ ]) "users-projects: a NixOS file gave dev's agent a folder, and it was not refused";
 
   # The tree's NixOS settings (nixos/*.json, modules/nixos-settings.nix) reach NixOS as they are,
   # package names as packages; a wrong value, package or setting fails evaluation.
@@ -251,6 +266,7 @@ let
 
   mismatches =
     ruleMismatches
+    ++ projectsMismatches
     ++ fixtureMismatch
     ++ schemaMismatches
     ++ lib.optional (defaults == null) "host-empty: does not evaluate"

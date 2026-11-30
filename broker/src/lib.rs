@@ -67,6 +67,8 @@ pub struct Broker {
     /// Restore an anchor system with that system's own commands and PATH
     /// (`<system>/etc/torq/broker.json`), not those the change being undone installed.
     anchor_settings: bool,
+    /// The accounts (`/etc/passwd`; tests: their own): where a person's home is, which their projects lie inside (ADR-062).
+    passwd: PathBuf,
     /// Where each person's password hash lives, outside the config repo (modules/accounts.nix).
     passwords_dir: PathBuf,
     /// What sets a password in the running system at once: `user:hash` lines on its input.
@@ -748,6 +750,7 @@ impl Broker {
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("torq-broker")),
             boot_id_file: PathBuf::from("/proc/sys/kernel/random/boot_id"),
             anchor_settings: false,
+            passwd: PathBuf::from("/etc/passwd"),
             passwords_dir: PathBuf::from("/var/lib/torq/secrets/passwords"),
             password_cmd: "chpasswd -e".into(),
             people: Vec::new(),
@@ -1400,6 +1403,12 @@ impl Broker {
         self
     }
 
+    /// The accounts file a person's home is read from (tests: their own).
+    pub fn with_passwd(mut self, file: impl Into<PathBuf>) -> Self {
+        self.passwd = file.into();
+        self
+    }
+
     /// Where password hashes go, and the command that sets one at once (tests: a scratch folder and
     /// a command that changes nothing).
     pub fn with_passwords(mut self, dir: impl Into<PathBuf>, cmd: impl Into<String>) -> Self {
@@ -1950,6 +1959,9 @@ impl Broker {
                 if path == torq_wire::secrets::SYSTEM_RULES {
                     self.system_rules_name_real_agents(&path, &f.content)?;
                 }
+                if let Some(person) = path.strip_prefix("users/").and_then(|r| r.strip_suffix(&format!("/{}", torq_wire::projects::FILE))) {
+                    self.projects_in_home(&path, person, &f.content)?;
+                }
                 if path.rsplit('/').next() == Some(torq_wire::secrets::PERSON_RULES) {
                     let head = self.repo.file_at("HEAD", &path, torq_wire::secrets::MAX_FILE)?;
                     standing.extend(torq_wire::secrets::standing_added(head.as_ref().map(|h| h.content.as_slice()), Some(&f.content)).into_iter().map(|n| format!("{path}: {n}")));
@@ -1957,6 +1969,19 @@ impl Broker {
             }
         }
         Ok(standing)
+    }
+
+    /// A person's projects (ADR-062 1), as a change leaves them, each a folder inside that person's own home (as the
+    /// accounts say it): not the home itself, not a hidden folder of it, and not another person's. A person no
+    /// account names has no home to give a folder of.
+    fn projects_in_home(&self, path: &str, person: &str, content: &[u8]) -> Result<()> {
+        let passwd = fs::read_to_string(&self.passwd).with_context(|| format!("reading {}", self.passwd.display()))?;
+        let home = passwd.lines().find_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            (f.len() >= 7 && f[0] == person).then(|| f[5].to_string())
+        });
+        let home = home.filter(|h| torq_wire::projects::folder_ok(h)).with_context(|| format!("refused: {path}: {person} has no home on this machine to give a folder of"))?;
+        torq_wire::projects::parse(content, Some(&home)).map(drop).map_err(|why| anyhow::anyhow!("refused: {path}: {why}"))
     }
 
     /// The system's secrets' rules, as a change leaves them, give a secret only to agent accounts the broker's map
@@ -2012,6 +2037,13 @@ impl Broker {
             return torq_wire::secrets::parse(&f.content).map(drop).map_err(|why| anyhow::anyhow!("refused: {path}: {why}"));
         }
         let leaf = path.rsplit('/').next().unwrap_or_default();
+        // A person's projects (ADR-062 1): what is wrong with them, said.
+        if leaf == torq_wire::projects::FILE {
+            if f.mode != "100644" || f.size > policy::user_leaf_max(leaf) {
+                bail!("refused: {path} must be a regular file of at most {} KiB", policy::user_leaf_max(leaf) / 1024);
+            }
+            return torq_wire::projects::parse(&f.content, None).map(drop).map_err(|why| anyhow::anyhow!("refused: {path}: {why}"));
+        }
         let data = f.mode == "100644"
             && f.size <= policy::user_leaf_max(leaf)
             && serde_json::from_slice::<serde_json::Value>(&f.content).is_ok_and(|v| policy::user_leaf_ok(leaf, &v))
@@ -3134,7 +3166,7 @@ impl Broker {
         let tier = policy::tier_for_paths(&files);
         let actor = if p.body.actor == "agent" { Actor::Agent } else { Actor::User };
         policy::check_allowed(tier)?;
-        policy::check_secret_rules(files.iter().map(String::as_str), approved_by)?;
+        policy::check_personal(files.iter().map(String::as_str), approved_by)?;
         // What was judged is what is applied. The gate decided on the proposal's tier and files, as they
         // were on the commit it was made on, and a diff means what it does at HEAD: nothing there can be
         // something here (the audit of M3, H1). Refused, never judged again: a proposal is to be made anew.
@@ -3553,7 +3585,7 @@ impl Broker {
         if self.find_child("reverted", "applied", applied_seq)?.is_some() {
             bail!("change {applied_seq} was already reverted");
         }
-        policy::check_secret_rules(a.body.data["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()), approved_by)?;
+        policy::check_personal(a.body.data["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()), approved_by)?;
         let commit = a.body.data["commit"].as_str().context("applied entry has no commit")?.to_string();
         let next_seq = self.ledger.read_all()?.len() as u64 + 1;
         let msg = format!(

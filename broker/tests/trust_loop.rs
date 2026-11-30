@@ -3757,6 +3757,64 @@ fn a_persons_secrets_rules_are_theirs_alone_at_the_broker() {
     assert!(b.propose_on(Some(&b.repo.head().unwrap()), &d, "twice", Actor::User, false).is_err());
 }
 
+/// ADR-062 1: a person's projects, the folders they give their agent, are theirs alone, as their secrets' rules are;
+/// each folder inside their own home (as the accounts say it), checked before the change is proposed; their agent
+/// proposes none; and a change of them builds nothing (the agent's sessions read them at their start).
+#[test]
+fn a_persons_projects_are_theirs_alone_inside_their_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let count = dir.path().join("builds");
+    let script = dir.path().join("rebuild");
+    fs::write(&script, format!("#!/bin/sh\necho built >> {}\n", count.display())).unwrap();
+    Command::new("chmod").arg("+x").arg(&script).status().unwrap();
+    let passwd = dir.path().join("passwd");
+    fs::write(&passwd, "root:x:0:0::/root:/bin/sh\nalice:x:1001:100::/home/alice:/bin/sh\ncasey:x:1000:100::/home/casey:/bin/sh\n").unwrap();
+    let (cfg, repo) = config_dir();
+    let casey = [("torq-agent-casey".to_string(), "casey".to_string())].into_iter().collect();
+    let b = Broker::new(&repo, cfg.path().join("state"), script.to_str().unwrap())
+        .with_agent_limits(&torq_broker::agent::Limits { agents: casey, settings: vec![] })
+        .with_passwd(&passwd)
+        .as_agent(Some("torq-agent-casey"));
+    b.init().unwrap();
+    let builds = || fs::read_to_string(&count).map(|t| t.lines().count()).unwrap_or(0);
+    let diff = |name: &str, person: &str, json: &str| write_diff(cfg.path(), name, &format!("--- /dev/null\n+++ b/users/{person}/projects.json\n@@ -0,0 +1 @@\n+{json}\n"));
+    let propose = |d: &Path, actor: Actor| b.propose_on(Some(&b.repo.head().unwrap()), d, "Project web", actor, false);
+    // Outside the home, the home itself, a hidden folder of it, another's home: refused before it is proposed.
+    for (i, (person, json, why)) in [
+        ("alice", r#"{"web.folder": "/home/casey/web"}"#, "not inside your home (/home/alice)"),
+        ("alice", r#"{"web.folder": "/home/alice"}"#, "not inside your home"),
+        ("alice", r#"{"web.folder": "/home/alice/.ssh"}"#, "not inside your home"),
+        ("alice", r#"{"web.folder": "/etc"}"#, "not inside your home"),
+        ("alice", r#"{"a.folder": "/home/alice/code", "b.folder": "/home/alice/code/b"}"#, "inside project a's"),
+        ("nobody", r#"{"web.folder": "/home/nobody/web"}"#, "nobody has no home"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let e = format!("{:#}", propose(&diff(&format!("bad{i}.diff"), person, json), Actor::User).unwrap_err());
+        assert!(e.contains(why), "{json}: {e}");
+    }
+    // Her agent proposes none of hers, nor its own person's.
+    assert!(propose(&diff("agent.diff", "casey", r#"{"web.folder": "/home/casey/web"}"#), Actor::Agent).is_err(), "an agent gives itself no folder");
+    // Inside her home: proposed, and applied by her alone.
+    let first = r#"{"web.folder": "/home/alice/code/web", "web.harness": "claude-code"}"#;
+    let p = propose(&diff("ok.diff", "alice", first), Actor::User).unwrap();
+    assert_eq!(p.body.tier, "user");
+    let e = format!("{:#}", b.apply(p.body.seq, "casey", false).unwrap_err());
+    assert!(e.contains("a person's projects (the folders they give their agent) are theirs alone"), "{e}");
+    b.apply(p.body.seq, "alice", false).unwrap();
+    // (The first change of a configuration is built whatever it is, as a person's desktop's first save is.) A
+    // project more: no build.
+    let built = builds();
+    let more = write_diff(cfg.path(), "more.diff", &format!("--- a/users/alice/projects.json\n+++ b/users/alice/projects.json\n@@ -1 +1 @@\n-{first}\n+{{\"web.folder\": \"/home/alice/code/web\", \"notes.folder\": \"/home/alice/My Notes\"}}\n"));
+    let p = propose(&more, Actor::User).unwrap();
+    let applied = b.apply(p.body.seq, "alice", false).unwrap();
+    assert_eq!(builds(), built, "a project is added without a build");
+    assert!(format!("{:#}", b.revert(applied.body.seq, "casey").unwrap_err()).contains("theirs alone"));
+    b.revert(applied.body.seq, "alice").unwrap();
+    assert_eq!(builds(), built, "nor its undo");
+}
+
 /// `without-asking` (ADR-051 and ADR-052 4, amended 2026-11-13 and 2026-11-16): a change that newly says it of a
 /// person's own secret is known for it when it is proposed (`standing`, which the socket asks their password
 /// by); one that takes it back, or leaves it as it was, is not; and an undo, which asks no password, never
