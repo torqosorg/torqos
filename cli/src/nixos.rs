@@ -664,6 +664,7 @@ mod tests {
         assert_eq!(set(&t, "time timeZone Europe/Berlin").unwrap().1, Value::from("Europe/Berlin"));
         assert_eq!(set(&t, "environment variables EDITOR vim").unwrap(), (w("environment variables"), serde_json::json!({"EDITOR": "vim"})));
         assert_eq!(set(&t, "torq dev enable false").unwrap().1, Value::Bool(false), "TorqOS's own settings are there too");
+        assert_eq!(set(&t, "torq agent local model qwen3-4b-instruct-2507-q4km").unwrap().1, Value::from("qwen3-4b-instruct-2507-q4km"), "a model TorqOS knows");
     }
 
     #[test]
@@ -681,6 +682,9 @@ mod tests {
             ("interfaces ge-0/0/0 unit 0", "interfaces: no such setting here; it is networking interfaces:"),
             ("services httpd virtualHosts", "not a setting by itself"),
             ("boot kernel sysctl", "not a setting by itself"),
+            // The local model (ADR-061): only a name TorqOS's list has, never a file or an address.
+            ("torq agent local model gpt-5", "'gpt-5' is not one of: qwen2.5-coder-1.5b-instruct-q4km, qwen3-4b-instruct-2507-q4km"),
+            ("torq agent local model https://huggingface.co/x/y/resolve/main/m.gguf", "is not one of"),
         ] {
             let e = format!("{:#}", set(&t, line).unwrap_err());
             assert!(e.contains(want), "{line}: {e}");

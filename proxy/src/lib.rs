@@ -16,6 +16,9 @@
 #![forbid(unsafe_code)]
 #![forbid(dead_code)]
 
+pub mod key;
+pub mod local;
+pub mod outside;
 pub mod policy;
 pub mod read;
 pub mod record;
@@ -48,7 +51,7 @@ use torq_wire::activity::{self, Line, Outcome, Why};
 
 /// The model's service: the one place a request to the model is passed to. Never chosen by a caller, and not a
 /// setting.
-pub const MODEL: &str = "api.anthropic.com";
+pub const MODEL: &str = torq_wire::secrets::Provider::Anthropic.host();
 /// The machine's own list of the authorities whose certificates it accepts (NixOS's).
 pub const AUTHORITIES: &str = "/etc/ssl/certs/ca-certificates.crt";
 /// How many requests and sites one agent has under way at once. More are refused, and said so.
@@ -101,6 +104,8 @@ pub const HOP: [&str; 9] = ["connection", "keep-alive", "proxy-authenticate", "p
 const SESSION: &str = "x-claude-code-session-id";
 const AGENT_ID: &str = "x-claude-code-agent-id";
 const PARENT_AGENT_ID: &str = "x-claude-code-parent-agent-id";
+/// opencode's name for its conversation (ADR-058, ADR-061): taken as the conversation where Claude Code's is not given.
+const OPENCODE_SESSION: &str = "x-session-affinity";
 
 /// An agent's account, and the person it serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +127,8 @@ pub struct Settings {
     pub hosts: Vec<String>,
     /// Whether the web is open to them.
     pub web: bool,
+    /// Whether a local model answers on this machine (ADR-061), at `local::SOCKET`.
+    pub local: bool,
 }
 
 /// The agents by uid, as `/etc/passwd` (its text) has them. Each must be what an agent's account is: named for
@@ -218,6 +225,10 @@ pub struct Proxy {
     pub budget: read::Budget,
     /// What each conversation sent before (a change of what came before, of the engine's instructions).
     pub conversations: Mutex<read::Conversations>,
+    /// The model's key for each agent whose requests ask for TorqOS's (ADR-059), held a short while.
+    pub keys: key::Keys,
+    /// Where the local model listens, where there is one (ADR-061, `local::SOCKET`).
+    pub local: Option<std::path::PathBuf>,
 }
 
 /// Words of the proxy's own, as an answer.
@@ -225,6 +236,17 @@ fn words(status: StatusCode, text: String) -> Response<Passed> {
     let mut r = Response::new(Full::new(Bytes::from(text)).map_err(|never| match never {}).boxed());
     *r.status_mut() = status;
     r.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+    r
+}
+
+/// Words of the proxy's own in the shape of the model service's own errors (`{"type":"error","error":{…}}`), so an
+/// engine reports them as it reports the service's: with no key, 401 and `authentication_error` (ADR-059); a request
+/// that would have the service reach the network for the agent, 403 and `permission_error`.
+fn anthropic_error(status: StatusCode, kind: &str, why: &str) -> Response<Passed> {
+    let body = serde_json::json!({ "type": "error", "error": { "type": kind, "message": why } }).to_string();
+    let mut r = Response::new(Full::new(Bytes::from(body)).map_err(|never| match never {}).boxed());
+    *r.status_mut() = status;
+    r.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     r
 }
 
@@ -338,6 +360,8 @@ impl Proxy {
             self.connect(agent, port, permit, req).await
         } else if req.uri().scheme().is_some() {
             words(StatusCode::FORBIDDEN, "TorqOS: your agent reaches sites as HTTPS only. A plain HTTP address is refused.\n".to_string())
+        } else if local::is_local(req.uri().path()) {
+            self.local(agent, permit, req).await
         } else {
             self.relay(agent, permit, req).await
         }
@@ -404,20 +428,71 @@ impl Proxy {
         // passed on and recorded as a line (what, when, how much), not read.
         let messages = parts.method == Method::POST && (path == "/v1/messages" || path.starts_with("/v1/messages/"));
         let packed = parts.headers.contains_key(CONTENT_ENCODING);
-        let named = |h: &str| parts.headers.get(h).and_then(|v| v.to_str().ok()).and_then(activity::name);
-        let mut line = activity::Request {
-            time: time::rfc3339(time::now()),
-            agent: agent.account,
-            person: agent.person,
-            session: named(SESSION),
-            agent_id: named(AGENT_ID),
-            parent_agent_id: named(PARENT_AGENT_ID),
-            method: parts.method.as_str().chars().take(16).collect(),
-            path: path.chars().filter(|c| c.is_ascii_graphic()).take(activity::MAX_NAME).collect(),
-            ..Default::default()
-        };
+        let mut line = begun(agent, &parts);
         if messages && packed {
             line.unread.push("the request was not read: its body was compressed".to_string());
+        }
+        // Whether it asks for TorqOS's key (ADR-059): only a request for the model's messages, carrying the placeholder.
+        let keyed = key::asks_for_ours(&parts.headers) && key::for_the_model(&parts.method, &path);
+        // What it asks the model's service to reach (ADR-059, amended 2026-11-18): while the agents' web is closed, a
+        // request to the model's messages that asks the service to reach the network for the agent (its own tools, MCP
+        // servers) is refused, whatever credential it carries; one that would get the key and cannot be read is too.
+        let mut body = Sent::streamed(body);
+        if messages && !self.policy.web {
+            let beta: Vec<String> = parts.headers.get_all("anthropic-beta").iter().filter_map(|v| v.to_str().ok()).map(String::from).collect();
+            let beta: Vec<&str> = beta.iter().map(String::as_str).collect();
+            let mut reaches = outside::reaches(b"{}", &beta).unwrap_or_default();
+            let mut unread = packed.then(|| "it was compressed".to_string());
+            if !packed {
+                let Some(incoming) = body.rest.take() else { return words(StatusCode::BAD_REQUEST, "TorqOS: no request body.\n".into()) };
+                body = match gather(incoming, activity::MAX_READ_REQUEST, &self.budget).await {
+                    Ok(b) => b,
+                    Err(_) => return words(StatusCode::BAD_REQUEST, "TorqOS: the request's body did not arrive whole.\n".into()),
+                };
+                if body.rest.is_some() {
+                    unread = Some(format!("it is longer than the {} MiB TorqOS reads of a request, or TorqOS was holding as much as it may at once", activity::MAX_READ_REQUEST / (1024 * 1024)));
+                } else if let Some(r) = body.first.as_deref().and_then(|b| outside::reaches(b, &beta)) {
+                    reaches = r;
+                }
+            }
+            // (To the agent, what was refused and why; to the person, in the record, also how they would allow it: ADR-057
+            // tells the agent nothing of how to open its fence.)
+            let refused = match (&unread, reaches.any()) {
+                (_, true) => Some((outside::refusal_for_the_agent(&reaches), outside::refusal_for_the_person(&reaches))),
+                (Some(why), false) if keyed => {
+                    let w = format!("TorqOS: this request asks for your agent's API key, and TorqOS adds the key only to a request it can read, to see that it asks the model's service to reach nothing for your agent: {why}. Not passed on.");
+                    Some((w.clone(), w))
+                }
+                _ => None,
+            };
+            if let Some((said, why)) = refused {
+                line.server_tools = reaches.server_tools;
+                line.mcp_servers = reaches.mcp_servers;
+                line.outcome = Outcome::Refused;
+                line.error = Some(why.chars().take(activity::MAX_TEXT).collect());
+                let person = line.person.clone();
+                self.recorder.write(&person, Line::Request(line));
+                drop(permit);
+                return anthropic_error(StatusCode::FORBIDDEN, "permission_error", &said);
+            }
+        }
+        // TorqOS's key, where the request asks for it by the placeholder (ADR-059): the agent's person's key in its
+        // place, to the model's service alone (this proxy sends nowhere else); or, with none, the proxy's own answer.
+        if keyed {
+            match self.keys.of(&line.agent, torq_wire::secrets::Provider::Anthropic).await {
+                Ok((secret, value)) => {
+                    parts.headers.insert(key::HEADER, value);
+                    line.key = Some(secret);
+                }
+                Err(why) => {
+                    line.outcome = Outcome::NoKey;
+                    line.error = Some(why.chars().take(activity::MAX_TEXT).collect());
+                    let person = line.person.clone();
+                    self.recorder.write(&person, Line::Request(line));
+                    drop(permit);
+                    return anthropic_error(StatusCode::UNAUTHORIZED, "authentication_error", &why);
+                }
+            }
         }
         let asked = Arc::new(Mutex::new(read::Asked::new(messages && !packed, &self.budget)));
         for h in HOP {
@@ -438,6 +513,11 @@ impl Proxy {
                 for h in HOP {
                     parts.headers.remove(h);
                 }
+                // Which organisation the person's key is of: the service's, not the agent's to learn (ADR-059). Its
+                // rate limits still pass, as the engine needs them.
+                if job.line.key.is_some() {
+                    parts.headers.remove("anthropic-organization-id");
+                }
                 Response::from_parts(parts, Answering { inner: body, reading: Some((job, reading)) }.boxed())
             }
             Err(e) => {
@@ -446,6 +526,84 @@ impl Proxy {
                 words(StatusCode::BAD_GATEWAY, format!("TorqOS: the model's service ({name}) was not reached through the model proxy: {e}\n"))
             }
         }
+    }
+}
+
+impl Proxy {
+    /// A request to the local model (ADR-061, `local`): `POST /local/v1/chat/completions` passed to its socket as `POST
+    /// /v1/chat/completions` with only the headers it needs, its answer passed back as it streams, one line recorded
+    /// when it has ended (the model marked as the local one). Anything else under `/local`, or a local model where
+    /// there is none, refused in words and recorded.
+    async fn local(self: Arc<Self>, agent: Agent, permit: OwnedSemaphorePermit, req: Request<Incoming>) -> Response<Passed> {
+        let (parts, body) = req.into_parts();
+        let mut line = begun(agent, &parts);
+        line.local = true;
+        let refused = match &self.local {
+            None => Some(local::NONE.to_string()),
+            Some(_) if !local::allowed(&parts.method, parts.uri.path()) => Some(local::refusal(&line.method, &line.path)),
+            Some(_) => None,
+        };
+        let (Some(socket), None) = (self.local.clone(), refused.as_ref()) else {
+            let why = refused.unwrap_or_default();
+            line.outcome = Outcome::Refused;
+            line.error = Some(why.trim_end().chars().take(activity::MAX_TEXT).collect());
+            let person = line.person.clone();
+            self.recorder.write(&person, Line::Request(line));
+            drop(permit);
+            return words(StatusCode::NOT_FOUND, why);
+        };
+        let mut out = Request::builder().method(Method::POST).uri(local::ASKED_AS).header(HOST, "localhost");
+        for h in local::PASSED {
+            for v in parts.headers.get_all(h) {
+                out = out.header(h, v);
+            }
+        }
+        let asked = Arc::new(Mutex::new(read::Asked::local(&self.budget)));
+        let Ok(out) = out.body(Asking { inner: Sent::streamed(body), asked: asked.clone() }) else {
+            return words(StatusCode::BAD_REQUEST, "TorqOS: the request could not be passed on as it is.\n".into());
+        };
+        let mut job = Job { proxy: self.clone(), line, asked, started: Instant::now(), _permit: permit };
+        match send_local(&socket, out).await {
+            Ok(answer) => {
+                let (mut parts, body) = answer.into_parts();
+                job.line.status = Some(parts.status.as_u16());
+                let said = |h| parts.headers.get(h).and_then(|v: &HeaderValue| v.to_str().ok());
+                let reading = read::Answer::local(said(CONTENT_TYPE), said(CONTENT_ENCODING), &self.budget);
+                for h in HOP {
+                    parts.headers.remove(h);
+                }
+                Response::from_parts(parts, Answering { inner: body, reading: Some((job, reading)) }.boxed())
+            }
+            Err(e) => {
+                job.finish(Outcome::NotReached, None);
+                words(StatusCode::BAD_GATEWAY, format!("TorqOS: the local model on this machine was not reached through the model proxy ({e}). It may still be starting; an administrator can look: systemctl status torq-llm.\n"))
+            }
+        }
+    }
+}
+
+/// The request sent to the local model's socket, and its answer's beginning: one connection for each request.
+async fn send_local(socket: &Path, req: Request<Asking>) -> Result<Response<Incoming>, String> {
+    let unix = tokio::time::timeout(CONNECT_WAIT, tokio::net::UnixStream::connect(socket)).await.map_err(|_| "it did not answer in time".to_string())?.map_err(|e| e.to_string())?;
+    let (mut sender, connection) = hyper::client::conn::http1::Builder::new().handshake(TokioIo::new(unix)).await.map_err(|e| e.to_string())?;
+    tokio::spawn(connection);
+    sender.send_request(req).await.map_err(|e| e.to_string())
+}
+
+/// A request's line as it begins: when, whose (by the kernel's word), the engine's names for its conversation and its
+/// helpers, what was asked (never the part after a `?`).
+fn begun(agent: Agent, parts: &hyper::http::request::Parts) -> activity::Request {
+    let named = |h: &str| parts.headers.get(h).and_then(|v| v.to_str().ok()).and_then(activity::name);
+    activity::Request {
+        time: time::rfc3339(time::now()),
+        agent: agent.account,
+        person: agent.person,
+        session: named(SESSION).or_else(|| named(OPENCODE_SESSION)),
+        agent_id: named(AGENT_ID),
+        parent_agent_id: named(PARENT_AGENT_ID),
+        method: parts.method.as_str().chars().take(16).collect(),
+        path: parts.uri.path().chars().filter(|c| c.is_ascii_graphic()).take(activity::MAX_NAME).collect(),
+        ..Default::default()
     }
 }
 
@@ -474,16 +632,86 @@ impl Job {
         // Set against what its conversation sent before: the instructions the same as last time (their text then
         // left out), and for a turn of the conversation itself (not a count of its tokens, say), what came before
         // changed.
-        let turn = self.line.method == "POST" && self.line.path == "/v1/messages";
+        let turn = self.line.method == "POST" && (self.line.path == "/v1/messages" || self.line.path == local::CHAT);
         self.proxy.conversations.lock().unwrap_or_else(|e| e.into_inner()).compare(&mut self.line, shape, turn);
         let person = self.line.person.clone();
         self.proxy.recorder.write(&person, Line::Request(self.line));
     }
 }
 
+/// A request's body as it is sent on: what was read before (to judge it, `outside`), then the rest as it comes.
+struct Sent {
+    first: Option<Bytes>,
+    rest: Option<Incoming>,
+    /// What the part read before holds of the record's budget, given back when the body is done with.
+    _held: Option<OwnedSemaphorePermit>,
+}
+
+impl Sent {
+    fn streamed(body: Incoming) -> Self {
+        Sent { first: None, rest: Some(body), _held: None }
+    }
+}
+
+impl Body for Sent {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        if let Some(b) = self.first.take() {
+            return Poll::Ready(Some(Ok(Frame::data(b))));
+        }
+        match self.rest.as_mut() {
+            Some(r) => Pin::new(r).poll_frame(cx),
+            None => Poll::Ready(None),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.first.is_none() && self.rest.as_ref().is_none_or(Body::is_end_stream)
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        let first = self.first.as_ref().map_or(0, |b| b.len() as u64);
+        let rest = self.rest.as_ref().map_or_else(|| SizeHint::with_exact(0), Body::size_hint);
+        let mut h = SizeHint::new();
+        // The upper bound first: a lower one may never pass it.
+        if let Some(u) = rest.upper() {
+            h.set_upper(u.saturating_add(first));
+        }
+        h.set_lower(rest.lower().saturating_add(first));
+        h
+    }
+}
+
+/// A request's body read up to `max` bytes, held against the record's budget: what was read, and the rest where it
+/// was longer (or the budget was spent).
+async fn gather(mut body: Incoming, max: usize, budget: &read::Budget) -> Result<Sent, hyper::Error> {
+    let mut got = Vec::new();
+    let mut held: Option<OwnedSemaphorePermit> = None;
+    while !body.is_end_stream() {
+        let Some(frame) = body.frame().await else { break };
+        let frame = frame?;
+        let Ok(data) = frame.into_data() else { continue };
+        let fits = got.len() + data.len() <= max;
+        let room = fits.then(|| budget.hold(data.len())).flatten();
+        match (room, held.as_mut()) {
+            (Some(p), Some(h)) => h.merge(p),
+            (Some(p), None) => held = Some(p),
+            (None, _) => {
+                // Too long, or the budget spent: what was read, then this piece, then the rest unread.
+                got.extend_from_slice(&data);
+                return Ok(Sent { first: Some(Bytes::from(got)), rest: Some(body), _held: held });
+            }
+        }
+        got.extend_from_slice(&data);
+    }
+    Ok(Sent { first: Some(Bytes::from(got)), rest: None, _held: held })
+}
+
 /// A request's body on its way to the service: each piece passed as it came, and a copy read for the record.
 struct Asking {
-    inner: Incoming,
+    inner: Sent,
     asked: Arc<Mutex<read::Asked>>,
 }
 
@@ -535,6 +763,10 @@ impl Body for Answering {
             Poll::Ready(Some(Ok(frame))) => {
                 if let (Some(data), Some((_, answer))) = (frame.data_ref(), self.reading.as_mut()) {
                     answer.feed(data);
+                }
+                // An answer of a known length has ended with its last byte: hyper does not ask for more after it.
+                if self.inner.is_end_stream() {
+                    self.end(Outcome::Complete);
                 }
             }
             Poll::Ready(Some(Err(_))) => self.end(Outcome::Interrupted),
@@ -611,12 +843,14 @@ fn start(settings: &Path) -> Result<(), String> {
         open: Mutex::default(),
         budget: read::Budget::new(RECORD_BUDGET),
         conversations: Mutex::default(),
+        keys: key::Keys::new(key::broker(), Duration::from_secs(torq_wire::secrets::MODEL_KEY_SECONDS), Duration::from_secs(key::NONE_SECONDS)),
+        local: settings.local.then(|| local::SOCKET.into()),
     });
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     let listener = inherited(listenfd::ListenFd::from_env().take_tcp_listener(0), port)?;
     runtime.block_on(async {
         let listener = TcpListener::from_std(listener).map_err(|e| format!("the listening socket from systemd: {e}"))?;
-        eprintln!("torq-model-proxy: listening on 127.0.0.1:{port} for {} agent account(s); the web is {} to them, {} site(s) listed", proxy.agents.len(), if proxy.policy.web { "open" } else { "closed" }, proxy.policy.hosts.len());
+        eprintln!("torq-model-proxy: listening on 127.0.0.1:{port} for {} agent account(s); the web is {} to them, {} site(s) listed; {}", proxy.agents.len(), if proxy.policy.web { "open" } else { "closed" }, proxy.policy.hosts.len(), if proxy.local.is_some() { "a local model is asked at /local/v1/chat/completions" } else { "no local model" });
         proxy.serve(listener).await.map_err(|e| e.to_string())
     })
 }

@@ -128,6 +128,23 @@ pub struct Request {
     /// Each part that was passed on but not read for the record, and why, in plain words.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<String>,
+    /// The secret whose value TorqOS added as the request's API key (ADR-059), by its name, never its value:
+    /// `system/<name>` (the machine's) or `user/<person>/<name>` (the person's own). Absent where none was added:
+    /// the request carried its own credential, or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// The model service's own tools the request asked for (ADR-059, amended): each tool whose `type` is not a
+    /// client tool's (`custom`, or none), by its type; they run at the model's service, and some reach the network.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub server_tools: Vec<String>,
+    /// The MCP servers the request asked the model's service to connect to for it (`mcp_servers`), by their address
+    /// (without its query), never a token.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<String>,
+    /// Whether the model asked is the one on this machine (`torq agent local model`, ADR-061: `POST
+    /// /local/v1/chat/completions`, the OpenAI shape of request), not Anthropic's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
 }
 
 /// A request's `system` field, the engine's instructions to its model.
@@ -156,6 +173,14 @@ pub enum Outcome {
     Interrupted,
     /// The model's service was not reached at all.
     NotReached,
+    /// Not passed on: it asked for TorqOS's API key (the placeholder, ADR-059) and the agent has none. The proxy
+    /// answered it itself, saying what to do (`error`).
+    NoKey,
+    /// Not passed on: TorqOS refused it (its words in `error`): it asked the model's service to reach the network for
+    /// the agent (its own tools, MCP servers) while the agent's web is closed, or it was to be given the key and could
+    /// not be read; or it asked the local model anything but its one way (ADR-061), or a local model where there is
+    /// none.
+    Refused,
 }
 
 /// The tokens of one request, as the service counts them.

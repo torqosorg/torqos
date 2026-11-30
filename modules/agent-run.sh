@@ -7,7 +7,7 @@
 # pointed elsewhere; then nothing runs). Then it drops to
 # the caller's own agent, torq-agent-<person> (setpriv: its uid and group, no capabilities, no new privileges) and runs the program in
 # bubblewrap, in a process namespace of its own (nothing it starts outlives it): the people's runtime
-# directories (their sockets: ssh-agent, D-Bus) hidden, /tmp its own,
+# directories (their sockets: ssh-agent, D-Bus) hidden, /tmp, /var/tmp and /dev/shm its own (memory: nothing it writes there is on the disk, ADR-060),
 # its home the agent's, what the agent services keep hidden, the agent's own profile (its coding
 # tools, `torq agent tools`) on its PATH, TorqOS linked into those tools first, as the agent. Nothing the person asked for runs as root; the agent
 # has no way into the home. `--hold-frozen` holds the agent still while torqcli shares a directory (below).
@@ -146,6 +146,23 @@ if ! why=$(torq-agent-fence-check "$agent" 2>&1); then
   echo "torq agent run: $why" >&2
   exit 2
 fi
+# And never before the agent's home has its limit (ADR-060, modules/agent-home.nix): while torq-agent-homes runs
+# (at a start it may be moving the home into a subvolume of its own), nothing runs as the agent; where a limit is
+# set on btrfs and is not in place, nothing runs either, and the person is told why. Fail closed: nothing said
+# yet is the same as not in place.
+if [ "$(systemctl show -P ActiveState torq-agent-homes.service 2>/dev/null)" != active ]; then
+  echo "torq agent run: your agent's home is being given its limit (torq-agent-homes has not finished), or that failed: nothing run. Try again in a moment; if it stays so, an administrator can read why: journalctl -u torq-agent-homes" >&2
+  exit 2
+fi
+state=$(jq -r '.state // empty' "/run/torq-agent-home/$person.json" 2>/dev/null || true)
+case "$state" in
+  limited | unlimited) ;;
+  *)
+    why=$(jq -r '.why // empty' "/run/torq-agent-home/$person.json" 2>/dev/null | tr -cd '[:print:]' | head -c 600 || true)
+    echo "torq agent run: your agent does not run: ${why:-TorqOS has not said whether its home has its limit (an administrator can read why: journalctl -u torq-agent-homes)}" >&2
+    exit 2
+    ;;
+esac
 share="" fd="" ifd=""
 if [ "${1-}" = --share-fd ]; then
   fd=${2-} share=${3-}
@@ -274,7 +291,7 @@ systemd-run --scope --slice=torq-agents.slice --expand-environment=no --quiet --
   scope=$(command -v torq-agent-scope)
   sandbox=(setpriv --reuid "$agent" --regid "$agent" --init-groups --no-new-privs --inh-caps=-all --bounding-set=-all --
     bwrap --die-with-parent --unshare-pid --seccomp 9 --dev-bind / / --proc /proc
-      --tmpfs /run/user --tmpfs /tmp --tmpfs /root --tmpfs /var/lib/torq-agent-memory --tmpfs /run/credentials
+      --tmpfs /run/user --tmpfs /tmp --tmpfs /var/tmp --tmpfs /dev/shm --tmpfs /root --tmpfs /var/lib/torq-agent-memory --tmpfs /run/credentials
       --tmpfs /run/nscd --tmpfs /run/systemd/resolve --tmpfs /run/avahi-daemon
       --ro-bind /etc/torq/claude-code /etc/claude-code
       --clearenv
@@ -288,6 +305,12 @@ systemd-run --scope --slice=torq-agents.slice --expand-environment=no --quiet --
   while IFS="=" read -r name value; do
     sandbox+=(--setenv "$name" "$value")
   done < /etc/torq/agent-environment
+  # The socket of the local model, where there is one (ADR-061): asked through the model proxy, which records it,
+  # never directly. Its directory admits only its own account and the proxy, and is hidden here as well (it is there
+  # from boot wherever a local model is set, modules/local-model.nix).
+  if [ -d /run/torq-llm ]; then
+    sandbox+=(--tmpfs /run/torq-llm)
+  fi
   # TorqOS linked into the coding tools the owner chose (torq agent tools; ADR-051 5 and 7): its MCP server and
   # skill in the settings of Claude Code, in the home of the agent — done as the agent in its sandbox (the
   # memory of the services and the credentials hidden), never as root, so nothing is written there with

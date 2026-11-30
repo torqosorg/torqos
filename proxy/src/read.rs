@@ -36,6 +36,11 @@ impl Budget {
         Budget { left: Arc::new(Semaphore::new(size)), size }
     }
 
+    /// `n` bytes held against it, given back when the permit is dropped; none where it has not that much left.
+    pub fn hold(&self, n: usize) -> Option<OwnedSemaphorePermit> {
+        self.left.clone().try_acquire_many_owned(u32::try_from(n).ok()?).ok()
+    }
+
     /// What is left of it now.
     pub fn left(&self) -> usize {
         self.left.available_permits()
@@ -92,11 +97,20 @@ fn spent(what: &str, budget: usize) -> String {
     format!("{what} passed on unread: TorqOS was already holding as much as it may for the record at once ({} MiB, for every agent's requests under way together)", budget / (1024 * 1024))
 }
 
+/// Which shape a request and its answer are in: Anthropic's Messages API, or the OpenAI-shaped chat completions
+/// the local model is asked in (ADR-061: llama.cpp's `/v1/chat/completions`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dialect {
+    Anthropic,
+    OpenAi,
+}
+
 /// A copy of a request's body as it passes, up to `MAX_READ_REQUEST`; past that, only its length.
 #[derive(Debug)]
 pub struct Asked {
     /// Whether the body is kept at all (a request to the model's messages; nothing else is read).
     keep: bool,
+    dialect: Dialect,
     body: Vec<u8>,
     hold: Hold,
     /// Whether the budget was spent while it came: the body is then not kept, and the line says so.
@@ -106,8 +120,14 @@ pub struct Asked {
 }
 
 impl Asked {
+    /// A request to Anthropic's model (read where `keep`).
     pub fn new(keep: bool, budget: &Budget) -> Self {
-        Asked { keep, body: Vec::new(), hold: Hold::new(budget), starved: false, sent: 0 }
+        Asked { keep, dialect: Dialect::Anthropic, body: Vec::new(), hold: Hold::new(budget), starved: false, sent: 0 }
+    }
+
+    /// A request to the local model (ADR-061), in the OpenAI shape: always read.
+    pub fn local(budget: &Budget) -> Self {
+        Asked { dialect: Dialect::OpenAi, ..Asked::new(true, budget) }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
@@ -139,6 +159,15 @@ impl Asked {
         if self.sent > MAX_READ_REQUEST as u64 {
             line.unread.push(format!("the request was {} bytes, more than the {} read for the record", self.sent, MAX_READ_REQUEST));
             return None;
+        }
+        if self.dialect == Dialect::OpenAi {
+            return openai_request(&self.body, line);
+        }
+        // What it asked the model's service to reach for the agent (its own tools, MCP servers): recorded where it was
+        // passed (the agents' web open; ADR-059, amended).
+        if let Some(r) = crate::outside::reaches(&self.body, &[]) {
+            line.server_tools = r.server_tools;
+            line.mcp_servers = r.mcp_servers;
         }
         // Only the model's name, the engine's instructions and the messages are looked at; the messages are kept
         // as text and read one at a time, so a long conversation is not built up in memory whole.
@@ -233,19 +262,107 @@ impl Asked {
         }
         line.new = items.items;
         line.left_out.new = items.over;
-        // The conversation as sent: everything (and everything to its last message of the person's side, for an
-        // engine that leaves its own last message out the next time), and everything before the model's last
-        // message, which must be one of those of an earlier request of the same conversation.
-        let chained = |upto: usize| {
-            let mut h = Sha256::new();
-            for p in &prints[..upto] {
-                h.update(p);
-            }
-            <[u8; 32]>::from(h.finalize())
-        };
-        let to_last_turn = roles.iter().rposition(|r| matches!(r.as_deref(), Some("user" | "assistant"))).map_or(0, |i| i + 1);
-        Some(Shape { before: last.map(chained), whole: [chained(prints.len()), chained(to_last_turn)] })
+        Some(shape(&prints, &roles))
     }
+}
+
+/// The conversation as sent, by its messages' fingerprints and roles: everything (and everything to its last
+/// message of the person's side, for an engine that leaves its own last message out the next time), and everything
+/// before the model's last message, which must be one of those of an earlier request of the same conversation.
+fn shape(prints: &[[u8; 32]], roles: &[Option<String>]) -> Shape {
+    let chained = |upto: usize| {
+        let mut h = Sha256::new();
+        for p in &prints[..upto] {
+            h.update(p);
+        }
+        <[u8; 32]>::from(h.finalize())
+    };
+    let last = roles.iter().rposition(|r| r.as_deref() == Some("assistant"));
+    let to_last_turn = roles.iter().rposition(|r| matches!(r.as_deref(), Some("user" | "assistant"))).map_or(0, |i| i + 1);
+    Shape { before: last.map(chained), whole: [chained(prints.len()), chained(to_last_turn)] }
+}
+
+/// A request to the local model (ADR-061), as llama.cpp's `/v1/chat/completions` takes one (the OpenAI shape), read
+/// into `line` as a request to Anthropic's is: the model named, the engine's instructions (its `system` and
+/// `developer` messages), and what is new after the model's last message: the person's words, and each tool's result
+/// (a `tool` message) with the tool's name, found from the call it answers. And its shape, to be compared with what
+/// its conversation sent before.
+fn openai_request(body: &[u8], line: &mut Request) -> Option<Shape> {
+    #[derive(Deserialize)]
+    struct Body<'a> {
+        model: Option<String>,
+        #[serde(borrow, default)]
+        messages: Vec<&'a RawValue>,
+    }
+    let Ok(body) = serde_json::from_slice::<Body>(body) else {
+        line.unread.push("the request was not read: it is not the JSON a request to the local model is".to_string());
+        return None;
+    };
+    line.model = body.model.as_deref().and_then(name);
+    let mut roles: Vec<Option<String>> = Vec::with_capacity(body.messages.len());
+    let mut prints: Vec<[u8; 32]> = Vec::with_capacity(body.messages.len());
+    let mut messages: Vec<Value> = Vec::with_capacity(body.messages.len());
+    let mut instructions: Vec<Value> = Vec::new();
+    for (i, m) in body.messages.iter().enumerate() {
+        match serde_json::from_str::<Value>(m.get()) {
+            Ok(mut v) if v.is_object() && v["role"].is_string() => {
+                prints.push(fingerprint(&mut v));
+                let role = v["role"].as_str().map(str::to_string);
+                if matches!(role.as_deref(), Some("system" | "developer")) {
+                    instructions.push(v["content"].clone());
+                }
+                roles.push(role);
+                messages.push(v);
+            }
+            parsed => {
+                line.unread.push(format!("message {} of the request was not read: it is not a message as the local model takes one", i + 1));
+                prints.push(match parsed {
+                    Ok(mut v) => fingerprint(&mut v),
+                    Err(_) => Sha256::digest(m.get().as_bytes()).into(),
+                });
+                roles.push(None);
+                messages.push(Value::Null);
+            }
+        }
+    }
+    line.system = (!instructions.is_empty()).then(|| system(instructions));
+    let last = roles.iter().rposition(|r| r.as_deref() == Some("assistant"));
+    let fresh = last.map_or(0, |l| l + 1);
+    // The tools the model called in its last message, by the id each result answers.
+    let mut calls: HashMap<String, String> = HashMap::new();
+    for call in last.and_then(|l| messages[l]["tool_calls"].as_array()).into_iter().flatten() {
+        if let (Some(id), Some(tool)) = (call["id"].as_str(), call["function"]["name"].as_str()) {
+            calls.insert(id.to_string(), tool.to_string());
+        }
+    }
+    let mut items = Kept::default();
+    for (message, role) in messages[fresh..].iter().zip(&roles[fresh..]) {
+        match role.as_deref() {
+            None => {}
+            Some("user") => match &message["content"] {
+                Value::String(s) => items.push(text(s)),
+                Value::Array(parts) => {
+                    for p in parts {
+                        items.push(match p["type"].as_str() {
+                            Some("text") => text(p["text"].as_str().unwrap_or_default()),
+                            other => Item::Other { what: other.and_then(name).unwrap_or_else(|| "unknown".to_string()) },
+                        });
+                    }
+                }
+                _ => line.unread.push("a message of the request held something the record does not read in place of words or parts".to_string()),
+            },
+            Some("tool") => {
+                let (text, cut_from) = cut(&said(&message["content"]));
+                let tool = message["tool_call_id"].as_str().and_then(|id| calls.get(id)).and_then(|t| name(t));
+                items.push(Item::ToolResult { tool, text, error: false, cut_from });
+            }
+            // The engine's own (its words are with the instructions), or another kind: that it was there.
+            Some(other) => items.push(Item::Other { what: format!("{}-message", name(other).unwrap_or_else(|| "unknown".to_string())) }),
+        }
+    }
+    line.new = items.items;
+    line.left_out.new = items.over;
+    Some(shape(&prints, &roles))
 }
 
 /// What a request held, by fingerprints, to be compared with what its conversation sent before.
@@ -479,6 +596,7 @@ enum Packed {
 /// An answer read as it passes.
 pub struct Answer {
     form: Form,
+    dialect: Dialect,
     packed: Packed,
     /// What is not yet a whole event (a stream), or the body so far (JSON).
     pending: Vec<u8>,
@@ -519,7 +637,13 @@ impl Answer {
                 Packed::No
             }
         };
-        Answer { form, packed, pending: Vec::new(), hold: Hold::new(budget), read: 0, received: 0, blocks: Vec::new(), over: 0, tokens: None, stop: None, error: None, unread }
+        Answer { form, dialect: Dialect::Anthropic, packed, pending: Vec::new(), hold: Hold::new(budget), read: 0, received: 0, blocks: Vec::new(), over: 0, tokens: None, stop: None, error: None, unread }
+    }
+
+    /// An answer of the local model's (ADR-061), in the OpenAI shape, whose headers say `content_type` and
+    /// `content_encoding`.
+    pub fn local(content_type: Option<&str>, content_encoding: Option<&str>, budget: &Budget) -> Self {
+        Answer { dialect: Dialect::OpenAi, ..Answer::new(true, content_type, content_encoding, budget) }
     }
 
     /// The next bytes of the body, as they passed.
@@ -571,7 +695,10 @@ impl Answer {
             let event: Vec<u8> = self.pending.drain(..at + gap).collect();
             let data: String = String::from_utf8_lossy(&event[..at]).lines().filter_map(|l| l.strip_prefix("data:")).map(str::trim_start).collect::<Vec<_>>().join("\n");
             if let Ok(v) = serde_json::from_str::<Value>(&data) {
-                self.event(&v);
+                match self.dialect {
+                    Dialect::Anthropic => self.event(&v),
+                    Dialect::OpenAi => self.openai(&v),
+                }
             }
         }
     }
@@ -645,10 +772,65 @@ impl Answer {
         }
     }
 
+    /// One chunk of the local model's stream, or its whole answer (ADR-061: the OpenAI shape, llama.cpp's). Its words
+    /// (`delta.content`, or `message.content` in a whole answer) are one text; each tool it calls (`tool_calls`, by
+    /// their `index`) one call, its arguments gathered as they come; its private reasoning (`reasoning_content`) by its
+    /// kind only; the tokens counted (`usage`: the prompt's, of them from its cache, and the answer's); why it stopped
+    /// (`finish_reason`); an error in its words.
+    fn openai(&mut self, v: &Value) {
+        // Where its words and its reasoning are kept among the blocks (a call is kept at its own index).
+        const WORDS: u64 = u64::MAX;
+        const REASONING: u64 = u64::MAX - 1;
+        if v["error"].is_object() {
+            self.failed(&v["error"]);
+        }
+        let u = &v["usage"];
+        if u.is_object() {
+            let t = self.tokens.get_or_insert_with(Tokens::default);
+            let cached = u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
+            if let Some(n) = u["prompt_tokens"].as_u64() {
+                t.input = n.saturating_sub(cached);
+                t.cache_read = cached;
+            }
+            if let Some(n) = u["completion_tokens"].as_u64() {
+                t.output = n;
+            }
+        }
+        for choice in v["choices"].as_array().into_iter().flatten() {
+            let said = if choice["delta"].is_object() { &choice["delta"] } else { &choice["message"] };
+            if let Some(s) = said["content"].as_str().filter(|s| !s.is_empty()) {
+                match self.blocks.iter_mut().find(|(i, _)| *i == WORDS) {
+                    Some((_, Block::Text(g))) => g.push(s),
+                    _ => self.begin(WORDS, &serde_json::json!({ "type": "text", "text": s })),
+                }
+            }
+            if said["reasoning_content"].as_str().is_some_and(|s| !s.is_empty()) && !self.blocks.iter().any(|(i, _)| *i == REASONING) {
+                self.begin(REASONING, &serde_json::json!({ "type": "reasoning" }));
+            }
+            for (n, call) in said["tool_calls"].as_array().into_iter().flatten().enumerate() {
+                let index = call["index"].as_u64().unwrap_or(n as u64);
+                let arguments = call["function"]["arguments"].as_str().unwrap_or_default();
+                match self.blocks.iter_mut().find(|(i, _)| *i == index) {
+                    Some((_, Block::Call { input, .. })) => input.push(arguments),
+                    _ => {
+                        self.begin(index, &serde_json::json!({ "type": "tool_use", "name": call["function"]["name"].as_str().unwrap_or("unnamed") }));
+                        if let Some((_, Block::Call { input, .. })) = self.blocks.iter_mut().find(|(i, _)| *i == index) {
+                            input.push(arguments);
+                        }
+                    }
+                }
+            }
+            if let Some(s) = choice["finish_reason"].as_str() {
+                self.stop = name(s);
+            }
+        }
+    }
+
     /// The answer as far as it was read, written into `line`.
     pub fn read_into(mut self, line: &mut Request) {
         if matches!(self.form, Form::Json) {
             match serde_json::from_slice::<Value>(&std::mem::take(&mut self.pending)) {
+                Ok(v) if self.dialect == Dialect::OpenAi => self.openai(&v),
                 Ok(v) => {
                     self.usage(&v["usage"]);
                     self.stop = v["stop_reason"].as_str().and_then(name);
@@ -1127,5 +1309,136 @@ mod tests {
         a.read_into(&mut line);
         let Item::Text { text, cut_from } = &line.answer[0] else { panic!("a text") };
         assert_eq!((text.len(), *cut_from), (MAX_TEXT, Some(pieces as u64 * 100)), "cut to the bound, its whole length said");
+    }
+
+    /// A request to the local model as opencode makes one (ADR-061, the OpenAI shape), in pieces as it arrives.
+    fn local_asked(body: &Value) -> (Request, Option<Shape>) {
+        let mut a = Asked::local(&plenty());
+        for piece in body.to_string().as_bytes().chunks(7) {
+            a.feed(piece);
+        }
+        let mut line = Request::default();
+        let shape = a.read_into(&mut line);
+        (line, shape)
+    }
+
+    /// The local model's requests are read as Anthropic's are: the model, the engine's instructions (its `system`
+    /// message), and what is new after the model's last message, each tool's result with the tool's name.
+    #[test]
+    fn a_request_to_the_local_model_is_read_as_one_to_anthropics_is() {
+        let body = json!({
+            "model": "qwen3-4b", "stream": true, "stream_options": {"include_usage": true}, "max_tokens": 4096,
+            "tools": [{"type": "function", "function": {"name": "bash", "parameters": {}}}],
+            "messages": [
+                {"role": "system", "content": "You are opencode."},
+                {"role": "user", "content": "an older question"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": "bash", "arguments": "{\"command\":\"hostname\"}"}},
+                    {"id": "call_2", "type": "function", "function": {"name": "read", "arguments": "{\"filePath\":\"/etc/hostname\"}"}},
+                ]},
+                {"role": "tool", "tool_call_id": "call_1", "content": "torq5"},
+                {"role": "tool", "tool_call_id": "call_2", "content": [{"type": "text", "text": "torq5\n"}]},
+                {"role": "user", "content": [{"type": "text", "text": "and which kernel?"}, {"type": "image_url", "image_url": {"url": "data:,"}}]},
+            ],
+        });
+        let (line, shape) = local_asked(&body);
+        assert_eq!(line.model.as_deref(), Some("qwen3-4b"));
+        let system = line.system.as_ref().expect("the instructions");
+        assert_eq!(system.text.as_deref(), Some("You are opencode."));
+        assert_eq!(line.new, [
+            Item::ToolResult { tool: Some("bash".into()), text: "torq5".into(), error: false, cut_from: None },
+            Item::ToolResult { tool: Some("read".into()), text: "torq5\n".into(), error: false, cut_from: None },
+            Item::Text { text: "and which kernel?".into(), cut_from: None },
+            Item::Other { what: "image_url".into() },
+        ], "what was new: the tools' results with their names, then the question");
+        assert!(line.unread.is_empty(), "{:?}", line.unread);
+        assert!(shape.is_some_and(|s| s.before.is_some()), "its shape, to be compared with what came before");
+
+        // A first question: everything is new; a message that is not one is said, and the rest read.
+        let (line, _) = local_asked(&json!({"model": "m", "messages": [{"role": "system", "content": [{"type": "text", "text": "Be brief."}]}, 7, {"role": "user", "content": "hello"}]}));
+        assert_eq!(line.new, [Item::Other { what: "system-message".into() }, Item::Text { text: "hello".into(), cut_from: None }]);
+        assert_eq!(line.system.as_ref().and_then(|s| s.text.as_deref()), Some("Be brief."));
+        assert_eq!(line.unread, ["message 2 of the request was not read: it is not a message as the local model takes one"]);
+
+        // Not JSON: said.
+        let mut a = Asked::local(&plenty());
+        a.feed(b"not json");
+        let mut line = Request::default();
+        assert!(a.read_into(&mut line).is_none());
+        assert_eq!(line.unread, ["the request was not read: it is not the JSON a request to the local model is"]);
+    }
+
+    /// A conversation with the local model is compared with what it sent before, as one with Anthropic's is: one that
+    /// grows is not marked, one whose past was changed is.
+    #[test]
+    fn a_local_conversation_rewritten_is_marked() {
+        let mut seen = Conversations::default();
+        let turn = |seen: &mut Conversations, body: &Value| {
+            let (mut line, shape) = local_asked(body);
+            line.person = "alice".into();
+            line.session = Some("ses_1".into());
+            seen.compare(&mut line, shape, true);
+            line
+        };
+        let first = json!({"messages": [{"role": "user", "content": "q1"}]});
+        let second = json!({"messages": [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "a1"}, {"role": "user", "content": "q2"}]});
+        let changed = json!({"messages": [{"role": "user", "content": "q1, changed"}, {"role": "assistant", "content": "a1"}, {"role": "user", "content": "q2"}]});
+        assert!(!turn(&mut seen, &first).rewritten);
+        assert!(!turn(&mut seen, &second).rewritten);
+        assert!(turn(&mut seen, &changed).rewritten);
+    }
+
+    /// The local model's stream (llama.cpp's, the OpenAI shape): its words, each tool it calls with its arguments
+    /// gathered piece by piece, its reasoning by its kind only, the tokens and why it stopped; however the stream is
+    /// cut into pieces, and `[DONE]` at its end.
+    #[test]
+    fn the_local_models_stream_is_read_as_it_passes() {
+        let chunks = [
+            json!({"choices": [{"index": 0, "delta": {"role": "assistant", "content": null}}]}),
+            json!({"choices": [{"index": 0, "delta": {"reasoning_content": "private"}}]}),
+            json!({"choices": [{"index": 0, "delta": {"content": "I will "}}]}),
+            json!({"choices": [{"index": 0, "delta": {"content": "look."}}]}),
+            json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "bash", "arguments": "{\"command\":"}}]}}]}),
+            json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "\"ls\"}"}}]}}]}),
+            json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "read", "arguments": "{}"}}]}}]}),
+            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+            json!({"choices": [], "usage": {"prompt_tokens": 7700, "completion_tokens": 31, "total_tokens": 7731, "prompt_tokens_details": {"cached_tokens": 7000}}}),
+        ];
+        let stream: String = chunks.iter().map(|c| format!("data: {c}\n\n")).chain(["data: [DONE]\n\n".to_string()]).collect();
+        for size in [1, 5, 64, stream.len()] {
+            let mut a = Answer::local(Some("text/event-stream"), None, &plenty());
+            for piece in stream.as_bytes().chunks(size) {
+                a.feed(piece);
+            }
+            let mut line = Request::default();
+            a.read_into(&mut line);
+            assert_eq!(line.answer, [
+                Item::Other { what: "reasoning".into() },
+                Item::Text { text: "I will look.".into(), cut_from: None },
+                Item::ToolCall { tool: "bash".into(), input: "{\"command\":\"ls\"}".into(), cut_from: None },
+                Item::ToolCall { tool: "read".into(), input: "{}".into(), cut_from: None },
+            ], "in pieces of {size}");
+            assert_eq!(line.tokens, Some(Tokens { input: 700, cache_read: 7000, cache_write: 0, output: 31 }));
+            assert_eq!(line.stop.as_deref(), Some("tool_calls"));
+            assert!(line.unread.is_empty() && line.error.is_none());
+        }
+    }
+
+    /// The local model's whole answer (no stream), and its error, in its own words.
+    #[test]
+    fn the_local_models_whole_answer_and_its_error_are_read() {
+        let mut a = Answer::local(Some("application/json; charset=utf-8"), None, &plenty());
+        a.feed(json!({"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "It is torq5.", "tool_calls": [{"id": "c", "type": "function", "function": {"name": "bash", "arguments": "{\"command\":\"uname\"}"}}]}}], "usage": {"prompt_tokens": 12, "completion_tokens": 4}}).to_string().as_bytes());
+        let mut line = Request::default();
+        a.read_into(&mut line);
+        assert_eq!(line.answer, [Item::Text { text: "It is torq5.".into(), cut_from: None }, Item::ToolCall { tool: "bash".into(), input: "{\"command\":\"uname\"}".into(), cut_from: None }]);
+        assert_eq!((line.tokens, line.stop.as_deref()), (Some(Tokens { input: 12, cache_read: 0, cache_write: 0, output: 4 }), Some("stop")));
+
+        let mut a = Answer::local(Some("application/json"), None, &plenty());
+        a.feed(json!({"error": {"code": 400, "message": "the request exceeds the available context size", "type": "exceed_context_size_error"}}).to_string().as_bytes());
+        let mut line = Request::default();
+        a.read_into(&mut line);
+        assert_eq!(line.error.as_deref(), Some("exceed_context_size_error: the request exceeds the available context size"));
+        assert!(line.answer.is_empty());
     }
 }

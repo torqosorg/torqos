@@ -490,12 +490,15 @@ mod tests {
         // An allowance: one secret's, for minutes, and its end. Nothing else is offered: no "all", no "session", no
         // word for holding under untrusted text.
         assert_eq!(offered("request system secret allow"), ["revoke", "<secret>"]);
-        assert_eq!(offered("request system secret allow gh"), ["agent", "for", "https", "ssh"]);
+        assert_eq!(offered("request system secret allow gh"), ["agent", "for", "https", "ssh", "model"]);
         assert_eq!(offered("request system secret allow gh for"), ["<minutes>"]);
         assert_eq!(help("request system secret allow gh for", "<minutes>"), "How many minutes: 1 to 480");
         assert_eq!(offered("request system secret allow gh for 60"), ["<[Enter]>", "user"]);
-        assert_eq!(offered("request system secret allow all"), ["agent", "for", "https", "ssh"], "a secret named all, as any other");
-        assert_eq!(offered("request system secret allow revoke"), ["<[Enter]>", "agent", "all", "https", "ssh", "<secret>"]);
+        assert_eq!(offered("request system secret allow all"), ["agent", "for", "https", "ssh", "model"], "a secret named all, as any other");
+        assert_eq!(offered("request system secret allow revoke"), ["<[Enter]>", "agent", "all", "https", "ssh", "model", "<secret>"]);
+        assert_eq!(offered("request system secret allow anthropic model"), ["anthropic"]);
+        assert_eq!(offered("request system secret allow anthropic model anthropic"), ["<[Enter]>", "user"]);
+        assert_eq!(offered("request system secret disallow anthropic"), ["agent", "https", "ssh", "model"]);
         assert_eq!(offered("request system secret allow revoke gh"), ["<[Enter]>", "user"]);
         assert_eq!(offered("request system secret allow revoke all"), ["<[Enter]>"]);
         // Tab.

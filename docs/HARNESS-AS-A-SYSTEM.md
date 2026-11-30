@@ -179,9 +179,16 @@ One consistent deletion, so nothing dead is left behind.
 - [x] `torq agent engine opencode`, driven through the Agent Client Protocol on its standard streams. (Built
       2026-11-17 on `work/harness-p4`, ADR-058, KNOWN-GAPS 6zzy: unit tests and the VM test `agent-opencode` with
       the real opencode and a stand-in model. Below.)
-- [ ] The model's API key is a TorqOS secret (ADR-052): set on the Secrets page, added by the proxy,
-      never in the agent's account.
-- [ ] A local model (llama.cpp or Ollama) as opencode's provider.
+- [x] The model's API key is a TorqOS secret (ADR-052): set on the Secrets page, added by the proxy,
+      never in the agent's account. (Built 2026-11-18 on `work/harness-p4b`, ADR-059, KNOWN-GAPS 6zzz: unit tests and
+      the VM test `model-key`; below.)
+- [x] What an agent keeps, bounded (the owner, 2026-11-18: "how is the agent history not going to grow huge"):
+      `torq agent history days` and `torq agent home limit`. (Built 2026-11-18 on `work/harness-p4h`, ADR-060,
+      KNOWN-GAPS 6zzza. Below.)
+- [x] A local model as opencode's provider. (Built 2026-11-24 on `work/harness-p4c`, ADR-061, KNOWN-GAPS 6zzzb: llama.cpp as
+      TorqOS's own unit `torq-llm` with no network, a catalogue of two models fetched by hash, the proxy's
+      `/local/v1/chat/completions` recorded; unit tests and the VM test `local-model` with a tiny model and the real
+      opencode. Below.)
 - [x] A build of opencode that TorqOS can pin and that runs on the check host. (Upstream's baseline release,
       `opencode/package.nix`, ADR-058 1.)
 - [ ] One full check.
@@ -779,3 +786,188 @@ owner, 2026-11-18, "we do need to think about custom harnesses in the future but
   each proposal is slow under load; 218 s alone), `desktop-agent` (the owner's login not at COSMIC's panel in 30 s,
   as in phase 3's full check; 537 s alone) and `desktop` (no approval dialog seen; 542 s alone). Every other check
   passed in the full run. Merged to `main`. Not run: opencode with a real model, on the laptop or on a desktop.
+- 2026-11-18, **phase 4, its second part: the model's API key as a TorqOS secret, added by the proxy**, built on
+  `work/harness-p4b` (ADR-059; KNOWN-GAPS 6zzz; not merged, no full check). A rule's `model` use (Anthropic); the
+  broker's `secret-model-key` (the person's own key before the machine's); the secrets daemon's model socket, the
+  proxy's account alone; the proxy putting the key in place of TorqOS's placeholder (one file), only for the model's
+  messages, held 30 seconds; its own 401 with what to do where there is none; the record naming the secret;
+  `allow <name> model anthropic` and the Secrets page's rows.
+  - *Found on the way:* the broker's socket refuses `--agent` from every caller, so the daemon's first question
+    (`--agent <account>`) was refused for every key: renamed `--agent-account`, and a test passes the daemon's exact
+    words through that guard (found by the VM test). The broker's asking tests (a 400 ms wait for a person) failed in
+    the Nix sandbox under the full check's load three times in four, at the commit before this work too: the wait is
+    2 s in those tests now.
+  - *What was run (the check host, beside a full check in another worktree).* Unit tests, whole suites, in the dev
+    shell: torqcli 521, broker 339, wire 34, secrets 18, agent 67 (+2 ignored), torq-model-proxy 54 (+1 ignored).
+    TorqOS Settings type-checked (`cargo check`), not started; no Cargo.lock changed. Mutation, put back after: the
+    daemon's uid check answering any uid but root's, or root's too, failed `only_the_proxys_account_is_answered` and
+    `a_caller_that_is_not_the_proxy_is_closed_unanswered` (the second also in the package's own build, before the
+    VM); the placeholder match taking any one `x-api-key` failed `only_the_placeholder_alone_asks_for_ours` and five
+    of the proxy's integration tests (one hung, killed). VM tests, `--max-jobs 1`: `model-key` (new, 6 subtests)
+    passed on its seventh run (the first never started: the test's own Python named a variable as the driver's; the
+    second found `--agent` above; the third to fifth stopped at the broker's flaky asking tests, then at the test's
+    own background `sleep` holding its output, then at the key in su's arguments the journal keeps, the test's own
+    doing; the sixth at the test's own count of bob's 30 seconds). In it: no key, a 401 in Anthropic's shape naming
+    `request system secret set anthropic user alice`, nothing sent; the model socket refused to both agents, alice and
+    carol at the folder ("Permission denied"), and root, who passes the folder, answered nothing and logged; alice's
+    own key, set over the broker's socket and allowed with torqcli, reached the stand-in as `x-api-key` with nothing
+    else, the record naming `user/alice/anthropic`; the value in no file under /home /root /tmp /run /dev/shm /var
+    /etc, not in the journal read with every field, the ledger, any process's environment (an agent's process
+    running), the proxy's folder; a request with its own `Authorization`, and one with a key of its own, untouched; the
+    machine's key to bob's agent, alice's own still hers; after both were deleted, each agent's requests answered 401
+    within 29.8 seconds. `agent-opencode` passed (12 subtests, first run): the real opencode's requests reached the
+    stand-in with alice's key in place of the placeholder; after her key was deleted, the proxy's 401 and the bridge's
+    words. `secrets`, `model-proxy` passed, and `agent-assertions` built (the model folder's line, only where there
+    are agents).
+  - *Not run:* `nix flake check`; every other VM test; a real Anthropic key or service; the Secrets page on a desktop;
+    the laptop.
+  - *Reworked the same day (the controller's decisions):* the model proxy now asks the broker itself
+    (`secret-model-key`, which the broker's gate answers to the `torq-model-proxy` account alone, by its kernel-read
+    uid, and the proxy may ask nothing else); the secrets daemon is out of it (`secrets/src/model.rs`, its socket
+    folder and `MODEL_SOCKET` removed). The first hand-out's ledger entry says it was asked by the model proxy; the
+    daemon's log of each hand-out is gone, the record and that entry standing in for it. The 2 s wait in the broker's
+    asking tests is kept. Unit tests: broker 339, wire 34, secrets 15, torq-model-proxy 55 (+1 ignored). Mutation:
+    the gate letting the secrets daemon's uid through as well failed `a_secret_is_its_owners` (at uid 989); with that
+    test's list also left without 989, so that the package built, `model-key` failed where the daemon's account was
+    answered alice's key. VM tests, from the commits, one at a time, `--max-jobs 1`: `model-key` passed (6 subtests) on
+    its second run (the first stopped at the test's own words for root, which the socket refuses before any command):
+    the secrets daemon's account, both agents', alice, carol, root, nobody and torq-check refused `secret-model-key` with
+    alice's key set, the proxy's account answered it, refused an account that is no one's agent and refused `log`; each
+    agent's key stopped 30.5 seconds after the deletion (polled every 2 s). `agent-opencode` (12), `secrets` (16) and
+    `model-proxy` (14) passed, and `agent-assertions` built (its case now: the proxy's unit may open a unix socket).
+- 2026-11-18, **the security reader's round on phase 4's second part** (ADR-059 amended; KNOWN-GAPS 6zzx, 6zzz; on
+  `work/harness-p4b`, rebased onto `main` at 319edd3; no full check). M1: the model's service is no way round the
+  fence: while the agents' web is closed the proxy reads every `POST /v1/messages…` it passes and refuses one that
+  names MCP servers, turns the MCP connector on or carries a tool of a type that is not a client tool's, with the
+  key or a credential of its own, and one that would get the key and cannot be read (`proxy/src/outside.rs`;
+  `outcome: refused`, `server_tools`, `mcp_servers` in the record). L1: a "none" kept 5 s, one ask per agent and
+  provider at a time, three of the broker at once, the rest waiting. L2: keys kept by agent and provider. L3: the
+  ledger's first hand-out is of each value (its file's inode and time). L4: `anthropic-organization-id` dropped on
+  answers to requests that got the key.
+  - *What was run (the check host).* Unit tests: torq-model-proxy 59 (+1 ignored), broker BROKER, wire 34,
+    torqcli 521. Mutation, put back after: a server tool whose type begins `web_` taken for a client tool failed
+    both of `outside`'s tests and `the_model_is_not_a_way_round_the_fence`; the check skipped for requests that get
+    the key failed the latter. On the way: a body's size hint that set its lower bound before its upper panicked
+    in http-body, and hung one test (its task gone): the upper is set first now. TorqOS Settings type-checked. VM tests,
+    one at a time, `--max-jobs 1`: `model-key` passed (8 subtests) on its third run (the first stopped at the test's own
+    configuration, a line lost in an edit; the second where alice's key was first used within the 5 seconds a "none" is
+    kept, the test now waits them out): with the web closed an agent's request with the placeholder naming an MCP server
+    was answered 403 in words naming `torq agent network web`, never reached the stand-in, and was recorded `refused`
+    with the address; after switching to the web open, the same request passed with alice's key and was recorded with
+    the address; the keys stopped 29.7 s after the deletion. `model-proxy` (14) and `agent-opencode` (12) passed first
+    time: opencode's own requests carry no server tool. Not run: `nix flake check`; a real Claude Code (whether its web
+    search and fetching are server tools, and their refusal's words in its window), a real Anthropic.
+  - *Then the controller's decisions:* the agent's 403 says only that TorqOS refused a request that asks the model's
+    service to reach the network for it (ADR-057), the record's words also how the person opens it (`torq agent
+    network web`); Anthropic's typed client tools (`bash_…`, `text_editor_…`, `computer_…`, `memory_…`) pass as client
+    tools; a body naming a key twice where the proxy reads (the request's keys, its tools and MCP servers at any
+    depth, a batch's requests and params) is refused (a parser differential). Unit tests: torq-model-proxy 61 (+1
+    ignored). Mutation, put back after: the key-twice check answering "none twice" failed `a_key_named_twice_is_refused`
+    and `the_model_is_not_a_way_round_the_fence`; `code_…` taken for a client type failed
+    `anthropics_typed_client_tools_are_client_tools`. VM tests, one at a time, `--max-jobs 1`: `model-key` (8 subtests;
+    the agent's 403 names no setting, the record's line names `torq agent network web`; the keys stopped 30.0 s after
+    the deletion) and `model-proxy` (14) passed, each the first time.
+- 2026-11-18, **what an agent keeps, bounded** (ADR-060; KNOWN-GAPS 6zzza; on `work/harness-p4h`, not merged, no full
+  check). `torq agent history days` (30): Claude Code's `cleanupPeriodDays` in the agents' managed settings; opencode's
+  old conversations deleted by the bridge at its start with opencode's own `session list` and `session delete`.
+  `torq agent home limit` (10G): each agent's home a btrfs subvolume with a simple-quota limit, made at the machine's
+  start (`torq-agent-homes.service`); no subvolume of the agent's own (seccomp); `show system agent` (new) and the
+  Agent page say what the home holds; the bridge says, in words, when it is full.
+  - *Found on the way:* Claude Code 2.1.316 sweeps its transcripts about 5 s after a process starts, at most once a
+    day, in its long-lived stream-json mode too (by hand on the check host, offline, outside any unit: a 40-day-old
+    transcript deleted at 30 days, a 10-day-old one at 5; a `-p` run that ends at once never sweeps). opencode 1.15.10
+    has no retention setting (its source). On btrfs with simple quotas, a full home refuses even the opening of a new
+    file (EDQUOT at `open`, not at `write`): the bridge's first look missed that and the VM test caught it.
+  - *What was run (the check host).* Unit tests, whole suites: wire 39, agent 71 (+2 ignored), torqcli 520, the
+    broker's test of what an agent may never propose (one case extended). TorqOS Settings type-checked (`cargo
+    check`), not started. `agent-assertions` and `agent-units` built. VM tests, one at a time, `--max-jobs 1`:
+    `agent-home` (new, /var/lib on a btrfs disk) passed, 6 subtests, on its fourth run (the first three stopped at the
+    test's own reading of the whole schema, at the EDQUOT-at-open above, and at bob, who is no administrator, using
+    `torq agent run`); `agent-opencode` passed, 13 subtests (the old conversation deleted, the kept one not);
+    `agent-service` passed, 29 subtests (ext4: "No limit" said); `agent-mcp` passed, 6 subtests. Mutations, each alone, put
+    back after: the seccomp rule for subvolumes taken out (`agent-home` failed: the agent's `btrfs subvolume create`
+    succeeded); the qgroup limit not set (failed at the limit's subtest); the home converted while the machine runs
+    (failed: "limited" where "later" was due); the open's EDQUOT not judged (the VM test's third run, above); the kept
+    conversation not spared by the prune (the unit test failed).
+  - *Not run:* `nix flake check`; Claude Code's sweep inside the agent's unit; the real Claude Code or opencode
+    against a full home; a switch that changes the limit (by NixOS's rule the unit's changed command restarts it);
+    anything on the laptop.
+- 2026-11-22 to 24, **the security reader's round on ADR-060** (ADR-060 amended; KNOWN-GAPS 6zzza; on
+  `work/harness-p4h`, no full check). No clone, dedupe or `copy_file_range` for anything run as an agent (a block
+  cloned into the home cost it nothing under simple quotas); the service's `/tmp` and `/var/tmp` in memory, and
+  `/var/tmp` and `/dev/shm` under `torq agent run`; what the service keeps a subvolume with 256 MiB of its own; new
+  places made subvolumes, never converted; a folder converted out of the agent's reach (staging, a room check, sync,
+  a mark, subvolumes inside it deleted), and any conversion cut short finished or undone at every run; fail closed
+  (the engine not started, `torq agent run` refused, with words); `TimeoutStartSec`, no wait for logins; `off`, and
+  the owner's choice of 10G on by default; opencode's listing read from its last `[` line, an unreadable one said.
+  - *What was run (the check host, one VM test at a time, `--max-jobs 1`).* Unit tests: wire 39, agent 72 (+2
+    ignored; new: a home without its limit starts no engine, an unreadable listing said), torqcli 520. `agent-home`
+    passed, 10 subtests, the disk in the install's layout (`@var-lib`), on its sixth try (two stopped in the broker's
+    own build at two secrets tests timing out under another builder's load, unchanged by this and passing on the
+    next; one at the test's name `log`, the driver's; one at the format of `btrfs subvolume list`). In it the
+    over-long path failed the copy ("File name too long") and the home was left as it was. `agent-service` passed
+    (29 subtests) and `agent-opencode` (13). Mutations, each alone, put back after: the clone ioctls allowed (the VM
+    test failed: `cp --reflink=always` succeeded as the agent); the put-back of a staged tree skipped (failed:
+    "something left behind"); the bridge's fail-closed check skipped (its unit test failed first, so the package did
+    not build); the launcher's taking `blocked` as ready (the VM test failed: `torq agent run -- true` ran).
+  - *Not run:* `nix flake check`; a conversion of a large home or one stopped by the timeout; a reload of quotas
+    already in full mode; anything on the laptop.
+- 2026-11-24, phase 4, the local model, built on `work/harness-p4c` (from `work/harness-p4b` at 08c96bc; not merged, no
+  full check). ADR-061 has the choices, KNOWN-GAPS 6zzzb what is open. `torq agent local model <name>` (two models in
+  `local-model/catalogue.nix`), `torq-llm` with no network on `/run/torq-llm/llm.sock`, the proxy's `POST
+  /local/v1/chat/completions` read and recorded in the OpenAI shape, opencode's provider `local` and `torq agent
+  opencodeModel`.
+- **What was run for it** (2026-11-23 and 24, the check host, while another builder ran VM tests).
+  - *By hand, before the tests:* `nix-prefetch-url` of the smaller model (Qwen2.5 Coder 1.5B Instruct Q4_K_M at commit
+    f86cb2c1…): 1,117,320,768 bytes, sha256 `cc324af0…b046`, matching Hugging Face's own record. TorqOS's llama.cpp
+    (nixpkgs' b9190 with `GGML_CPU_ALL_VARIANTS`) built in 8 min 45 s with 8 cores; on the check host it loaded its
+    `sandybridge` (AVX) variant and `llama-bench` of the 4B model with 4 threads read 13.0 tokens a second and wrote
+    6.5 (the brief: nixpkgs' plain build 7.7 and 2.0, an AVX-only build 14.1 and 6.5; the 8-thread figures were
+    spoiled by the other builder's load). The real opencode 1.15.10 against llama-server with stories260K, in a network
+    namespace: its question was 6,226 tokens, past the file's 2,048, which llama.cpp refused ("exceeds the available
+    context size"); with the context told otherwise (`--override-kv`, the catalogue's `contextKey`, for that test
+    model only) it ended `end_turn`, 64 tokens written. Its default of up to 8 GiB of earlier prompts kept in memory
+    was found there, and bounded (`--cache-ram 1024`).
+  - *Unit tests*, each crate's whole suite: torq-model-proxy 70 (+1 ignored, by hand): the OpenAI shape's request and
+    answer, streamed in pieces of every size and whole, its error, a conversation rewritten; the one route, every
+    other path and method refused and not reaching the stand-in socket, no local model, a model not running; an answer
+    of a known length now ends `complete` (it was recorded `interrupted`, Anthropic's too). torqcli 522 (the activity
+    view's "local model" words; the schema refuses a name not in the list), agent 67 (+2 ignored), wire 34, broker:
+    339, its test of `torq.*` naming the local model's settings. The settings crate type-checks.
+    Mutation, put back after: the route's check loosened to anything under `/local/` failed
+    `only_post_to_chat_completions_is_the_agents` and `anything_else_asked_of_the_local_model_is_refused`.
+  - *Evaluation:* `agent-assertions` passed after two fixes of its own (the tmpfiles entry compared by its fields;
+    opencode's settings merged as a module): nothing of a local model where none is set; the unit's network, account,
+    socket directory and environment; opencode's settings; threads, context, memory; a name not in the list refused;
+    each change to the account or to the unit's network refused by its assertion.
+  - *VM tests*, one at a time, `--max-jobs 1`: `local-model` (7 subtests) passed on its fourth run. The first
+    failed at evaluation (no password for the test's people), the second because the test's catalogue entry
+    replaced TorqOS's two models instead of joining them (the catalogue is now a definition, not a default), the
+    third because a streamed request of the test's own asked no usage. In it: alice's agent's request answered whole
+    and streamed and recorded `local`; eleven other paths and methods answered 404 in words and recorded `refused`;
+    her agent's account, outside every sandbox, refused at the directory, the socket absent under `torq agent run`,
+    hidden in her service, bob and `nobody` refused, the proxy's account answered; `torq-llm`'s namespace holding its
+    loopback alone, a server on the machine's own address reached from outside it and not from inside; its environment
+    empty; the real opencode's two requests (its title, 2,449 bytes, 1.1 s; its question, 34,917 bytes, 6,104 tokens,
+    11.0 s) answered through the proxy and recorded with its conversation, nothing asked of Anthropic; and alice's
+    agent's `set torq agent local model …; commit` refused by the broker: "the agent may not change
+    torq.agent.local.model". Mutation, each in a copy of the tree: the directory 2755 and the unit's umask 0000 failed
+    "no agent connects to the model's socket itself" (alice's agent read `{"status":"ok"}`); `PrivateNetwork` taken
+    away (and its assertion) failed "torq-llm has no network" (eth0 and eth1 in its namespace). `model-proxy` (15
+    subtests, with a new one: no local model, nothing of it, and `/local` answered in words) and `agent-opencode` (12)
+    passed first time.
+  - *Not run:* `nix flake check`; either real model under the unit or with opencode; any machine with AVX2; the
+    laptop.
+- 2026-11-30, **phase 4's rest merged and checked** (`work/phase4`: ADR-059, ADR-060 and ADR-061 together; then
+  `main`). The owner had tried the agents' pieces on the laptop. The merge's conflicts were each side's additions,
+  kept both. Unit tests, each crate's whole suite: torqcli 523, broker 339, wire 40, secrets 15, agent 73 (+2
+  ignored), torq-model-proxy 70 (+1 ignored). The full check, each of the 43 checks built alone (`--max-jobs 1`; one
+  `nix flake check` outgrows the check host's 15 GB, as `agent-units`' evaluation alone held 12.9 GB): the first run
+  stopped at `local-model`. **Found by it:** ADR-060's pruning at the service's start (`opencode session list`) and the
+  first question's opencode made opencode's database at once on a fresh home, and the second failed ("Failed to run
+  the query 'PRAGMA journal_mode = WAL'"); neither branch alone had both. Fixed at 421ec70: no engine starts before
+  the pruning has ended (a gate it opens however it ends); a new unit test, which fails with the wait skipped. The
+  second run, at 421ec70: 42 passed, `local-model` among them; `tree` failed because `cli/src/nixos-fixture.json`'s
+  fence lacked `torq.modelProxy` (ADR-059's) and `torq.localModel` (ADR-061's), which no branch had had a full check
+  to find; with them, `tree` and torqcli's tests in the build passed. The fixture is read only by tests, so the other
+  42 were not run again. *Not run:* either real model under the unit; the real Claude Code inside the unit.

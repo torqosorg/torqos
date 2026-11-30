@@ -2966,6 +2966,11 @@ vouches for, that only proposes, every change ledgered and undone in one command
        its standard input; typed into a window or terminal; HTTP to a host the request names; a shell "with the
        secret loaded". Each would hand the value to something the agent controls. A new operation is added to
        the list only by an ADR that says how it is bound.
+     - **A model's API key, added by the model proxy** (amended 2026-11-18, ADR-059): a token whose rule says it
+       is the key of a provider's models (`model { provider anthropic }`), handed to the model proxy's account
+       alone and put by it in the `x-api-key` header of the requests of the agent the rule names, to the
+       provider's one fixed host, where the request asks for it by TorqOS's placeholder. ADR-059 says how it is
+       bound.
      What a use can do is what the credential can do at that host: a token with full `repo` scope used on
      `api.github.com` can delete repositories there. The rule limits where the secret goes, not what the
      remote end lets it do, so a narrow credential (a fine-grained token, a deploy key) is the person's
@@ -4011,8 +4016,8 @@ content at the next), and a proposal must be judged on what it does, not on what
 
 ## ADR-058 — opencode as the second engine: a pinned baseline build, settings in its environment, its own server fenced, ACP
 - **Status:** built on `work/harness-p4`, 2026-11-17 (the first part of phase 4 of `docs/HARNESS-AS-A-SYSTEM.md`,
-  which says what was run). Not merged, no full check. Not built here: the API key as a TorqOS secret added by
-  the proxy, a local model, a plain `opencode` command.
+  which says what was run); on `main` since its full check passed at 9625ac4, 2026-11-18. Not built here: a local model, a plain `opencode` command. The
+  API key as a TorqOS secret added by the proxy is ADR-059 (since 2026-11-18); decision 6's words are its now.
 - **Context:** ADR-055 makes the person's coding tool the machine's agent, Claude Code first, then opencode. opencode
   1.15.10 (MIT) speaks the Agent Client Protocol (`opencode acp`: JSON-RPC 2.0 on its standard streams), takes its
   settings from several places (its source, config/config.ts: the account's files, the project's, then
@@ -4101,3 +4106,317 @@ content at the next), and a proposal must be judged on what it does, not on what
      puts it in what the model reads, and in the proxy's record). opencode gives no way to keep it from its
      children. It is harmless where it goes: only sockets of the agent's own service reach the port, and they are
      the agent already.
+
+## ADR-059 — A model's API key is a TorqOS secret, added by the model proxy
+- **Status:** built on `work/harness-p4b`, 2026-11-18 (the second item of phase 4 of `docs/HARNESS-AS-A-SYSTEM.md`,
+  which says what was run). Not merged, no full check. Adds an operation to ADR-052's closed list (its decision 3,
+  amended to point here).
+- **Context:** opencode (ADR-058) asks Anthropic's models with an API key; TorqOS gave it a placeholder that is
+  plainly not one, so Anthropic refused it. A key in the agent's account (a file, its environment, its settings)
+  is a key the model reads and can send anywhere it can reach. The secrets daemon's HTTPS operation (ADR-052 3) does
+  not fit: it reads a whole request and a whole answer (curl, buffered, the answer scrubbed), and a model's answer is
+  a stream that must come back piece by piece. The model proxy (ADR-057) already carries every request an agent
+  makes of its model, to one fixed host, by its own TLS, the caller named by the kernel.
+- **Decision:**
+  1. **A new use of a secret, `model`.** A token whose rule says it is the key of one provider's models:
+     `{"kind": "token", "model": {"provider": "anthropic"}, "actors": [...]}`. Anthropic is the one provider now
+     (`torq_wire::secrets::Provider`: its host, `api.anthropic.com`, and its header, `x-api-key`, are fixed there,
+     never a rule's or a caller's to say). Such a secret has no other use (no `https`, no `ssh`), no word of when a
+     person is asked, and one file names one key per provider. It may be a person's own (`users/<person>/secrets.json`,
+     for their own agent, `torq-agent`) or the machine's (`secrets/system.json`, for each agent account it names).
+     The person's own key, with a value, wins over the machine's. Typed: `request system secret set <name> [user
+     <you>]` (or the Secrets page), then `request system secret allow <name> model anthropic [user <you>]` (a person's
+     own names their own agent in the same change; a system one names each agent with `allow <name> agent <person>`).
+     The rules stay off every agent's proposals (ADR-052 2: the files are on the deny list; a test with a model rule
+     in each confirms it).
+  2. **How it is bound.** The value goes to one account only: the model proxy's (`torq-model-proxy`, locked,
+     alone in its group: ADR-057 1, asserted). It goes only into requests the proxy relays to its one upstream, the
+     provider's fixed host (`MODEL` is `Provider::Anthropic.host()`), over the proxy's TLS checked against the
+     machine's authorities; only in the `x-api-key` header; only for `POST /v1/messages` and
+     `POST /v1/messages/count_tokens` (not batches, files, or the organisation's admin API); and only for the
+     requests of the agent the secret's rule lets, named by the kernel (ADR-057's `who`), never by the request.
+  3. **Only on TorqOS's placeholder.** The proxy adds the key only where the request carries exactly one `x-api-key`
+     and it is the placeholder (`MODEL_KEY_PLACEHOLDER`, one file, `wire/model-key-placeholder`, which torq-wire
+     includes and `modules/agent.nix` reads into opencode's settings: no second copy). A Claude Code signed in with
+     a subscription (its own `Authorization`), or any engine with a key of its own, is passed as it came.
+  4. **How the proxy gets the value: from the broker, asked directly.** The proxy connects to the broker's socket
+     (`/run/torq/broker.sock`, the request framing torqcli and the secrets daemon use) and asks `secret-model-key
+     --agent-account <account> --provider anthropic`. The broker's gate answers that command to the caller whose
+     kernel-read uid (`SO_PEERCRED`) is the `torq-model-proxy` account, a system account and not a person's, and to
+     no one else: not the secrets daemon, not a person or an administrator, not an agent, not root's other services;
+     and the proxy's account may ask nothing else. The broker checks that the account named is a known agent of a
+     person, judges by the rules at HEAD and the store, decrypts, and answers the value and which secret it is, or
+     none and why. The broker takes the agent's account from the proxy, which had it from the kernel (ADR-057's
+     `who`): that adds no trust, since the proxy necessarily receives every key it adds. (Built first with the
+     secrets daemon between them, on a socket of its own; taken out, 2026-11-18, the controller's decision: one
+     party fewer that could name any agent, and 190 lines and a socket folder less.)
+  5. **How long it is held.** The proxy keeps a key it was handed for `MODEL_KEY_SECONDS` (30) per agent, in
+     memory, then asks again: a key deleted, replaced, or no longer allowed stops being added within 30 seconds
+     (tested: deletion). A "none" is kept 5 seconds (amended 2026-11-18, 2), so a key set is used within that. Neither the broker nor the proxy
+     writes the value to disk, an argument, the environment, a log, the journal or the record; the proxy overwrites
+     what it held when it lets it go, as far as safe code reaches (copies made by serde, hyper's header and the
+     socket's buffers are not reached), and its unit writes no core.
+  6. **No key: the proxy's own answer.** A request with the placeholder whose agent has no key is not passed on:
+     the proxy answers 401 as Anthropic's own error (`{"type":"error","error":{"type":"authentication_error",…}}`),
+     its message saying what to type and where (`torq_wire::secrets::no_model_key`), and records it (`outcome:
+     no-key`, the words in `error`). opencode does not show it (ADR-058 6); the bridge's words point at the same.
+  7. **The record, and the log.** Each request's line names the secret whose key was added (`key`:
+     `user/<person>/<name>` or `system/<name>`), never the value. The proxy's record is the per-request log, and the
+     ledger has the first hand-out of each value of each secret for each agent (`secret_model_key`, "asked by the
+     model proxy"): the broker remembers which it has ledgered by the secret, the agent and the value's file (its inode
+     and when it was written; each value is written to a file of its own), never by the value or anything made from
+     it, so a key replaced is ledgered again at its first hand-out. Nothing else logs a hand-out: the two stand in
+     for a log of its own.
+  8. **Not asked.** No person is asked before a key is added: the value never reaches the agent, each request it
+     goes in is on the person's record, and asking at each of a conversation's many requests would make the engine
+     unusable. What the agent can do with it is ask the model, on the person's account, as much as it likes: the
+     spend is the person's to watch (their provider's limits; the record's tokens).
+- **Consequences:** opencode answers with the person's own key, never seeing it. The key is only as narrow as the
+  provider makes it: anything a request to `/v1/messages` can do on that account, the agent can. A key held is
+  used for up to 30 seconds after it is deleted. The broker trusts the model proxy's word for which agent a model key
+  is for (decision 4), where for an HTTPS use it reads the kernel itself; the proxy is the one party that holds the
+  key either way.
+- **Amended, 2026-11-18 (the security reader's round, `work/harness-p4b`):**
+  1. **The model's service is no way round the fence.** Anthropic's service runs tools of its own (web search,
+     fetching a page, running code, …) and connects to the MCP servers a request names (`mcp_servers`, with an
+     `anthropic-beta: mcp-client-…` header): with the placeholder public (it is in the Nix store), any program in an
+     agent's account could have the service reach any host for it on the person's key, and the record did not show
+     it. Now, while the agents' web is closed (`torq agent network web` off), the proxy reads the body of every
+     `POST /v1/messages…` it passes (`proxy/src/outside.rs`), and refuses (403 in the service's own shape of error,
+     `permission_error`; recorded as `outcome: refused`) one that names an MCP server, carries an `anthropic-beta`
+     value beginning `mcp-client`, or has a tool whose `type` is not a client tool's. A client tool's type is none,
+     `custom`, or one of Anthropic's typed client tools, which the engine runs and for which the service reaches
+     nothing: a type beginning `bash_`, `text_editor_`, `computer_` or `memory_` (with a version after it). Every other
+     type is refused, one unknown here among them: no list of server tools is matched, so one added later is refused
+     too. A batch is read as each of its requests. A body that names a key twice where it is read (the request's own
+     keys, its tools and MCP servers at any depth, a batch's requests and their params) is refused unread: the proxy
+     and the service could each take another of the two (a parser differential); a body of another odd shape (a batch
+     that is not a list) that holds tools is refused as one that asks. This holds for requests that get the key and
+     for those with their own credential (a Claude Code signed in): Claude Code's own web search and fetching, server
+     tools, are refused while the web is closed. The agent is answered that TorqOS refused a request that asks the
+     model's service to reach the network for it, and what it asked, never how to open the web (ADR-057); the
+     person's words, in the record (and so `show system agent activity` and the Activity page), also say how: an
+     administrator sets `torq agent network web`. A request that would get the key and
+     whose body cannot be read (compressed, longer than 16 MiB, or the record's budget spent) is refused; one with its
+     own credential is passed as before (KNOWN-GAPS 6zzx). With the web open, the fence lets an agent reach any site
+     anyway: such requests pass, and their server tools and MCP servers' addresses (without the query, never a token)
+     are recorded (`server_tools`, `mcp_servers`).
+  2. **One agent cannot starve the others' key lookups.** The broker's socket takes four connections at a time from
+     one account, all the proxy's. Now a "none" (no key, or the broker not reached) is kept for 5 seconds
+     (`key::NONE_SECONDS`); one ask of the broker is under way for each agent and provider at a time, whoever asks
+     meanwhile waiting for its answer; and asks of the broker are at most three at once (`key::ASKS_AT_ONCE`), more
+     waiting their turn rather than failing. Keys are kept by agent and provider.
+  3. **A key replaced is ledgered again** (decision 7, as it now says).
+  4. **The organisation the key is of is not passed back**: on the answers to requests that got the key, the proxy
+     drops `anthropic-organization-id`. The rate-limit headers still pass (the engine paces itself by them).
+## ADR-060 — What an agent keeps, bounded: its conversations by age, its home by a btrfs quota
+- **Status:** built on `work/harness-p4h`, 2026-11-18; amended 2026-11-22 (the security reader's round, below). Not
+  merged, no full check (what was run: below, and
+  `docs/HARNESS-AS-A-SYSTEM.md`). ADR-059 is another branch's.
+- **Context:** the owner asked how the agent's history does not grow without end. Each person's agent is the
+  account `torq-agent-<person>`, its home `/var/lib/torq-agent-<person>`, where its engine keeps everything: Claude
+  Code its transcripts (`~/.claude/projects/…/*.jsonl`, `file-history`, `session-env`, …), opencode its database
+  (`~/.local/share/opencode/opencode.db`, `storage/`, `log/`). The model proxy's record was already bounded
+  (`wire/src/activity.rs`, 256 MiB a person); the home was not, and nothing kept an agent (or a runaway tool) from
+  filling the disk the person's own files are on.
+  What the engines do by themselves, read from their code: Claude Code 2.1.316 has `cleanupPeriodDays` (default
+  30, at least 1): a background sweep, about 5 s after a process starts and at most once a day (`~/.claude/
+  .last-cleanup`), deletes transcripts older than that (tried by hand on the check host, 2026-11-18, outside any
+  unit and offline: a 40-day-old transcript deleted and a 10-day-old one kept at 30; the 10-day one deleted at 5;
+  a run that ends within a second never sweeps, the bridge's long-lived process does). Set only in the account's
+  own settings, it skips the sweep where its organisation's settings could not be read; set in the managed
+  settings (`policySettings`) it never skips for that. opencode 1.15.10 has no retention setting at all: it keeps
+  its last ten log files, deletes its tools' long outputs after seven days and `git gc`s its snapshots after
+  seven, and keeps every conversation forever (`compaction.prune` is about what it sends its model, not what it
+  keeps). Its database is SQLite with no `VACUUM`: what is deleted is reused, the file does not shrink.
+- **Decision:**
+  1. **`torq agent history days`** (1 to 365, 30 by default; `torq.agent.history.days`, `modules/agent-home.nix`).
+     Claude Code is given it as `cleanupPeriodDays` in the agents' managed settings
+     (`/etc/torq/claude-code/managed-settings.json`, shown as `/etc/claude-code` only inside an agent's sandbox:
+     never in a person's own `~/.claude`, never to a person's own Claude Code). For opencode the agent's service,
+     at its start and beside the first question, lists the conversations with opencode's own `opencode session list
+     --format json` and deletes each untouched for that long with `opencode session delete` (as Forget does), never
+     the one it is in, at most 100 a start; never by reading or writing opencode's database. The number is in
+     `/etc/torq/agent-tools.json` (`historyDays`) for the service and the person's programs.
+  2. **`torq agent home limit`** (`10G` by default; a number and M, G or T, at least 100M; `torq.agent.home.limit`):
+     a hard limit, btrfs's own. `torq-agent-homes.service` (root, a oneshot, before `systemd-user-sessions.service`,
+     and run again at each switch that changes it) turns on the disk's quota groups in their **simple mode**
+     (`btrfs quota enable --simple`, Linux 6.7 and later; a mode already on is kept), makes each agent's home a
+     **subvolume of its own** and sets the **limit on its quota group** (`btrfs qgroup limit`). A home that is a
+     **subvolume of its own** and sets the **limit on its quota group** (`btrfs qgroup limit`). (How a home that
+     was a folder is converted, and what a conversion cut short leaves, as first built here was wrong in two ways
+     the security reader found: the old tree was copied where the agent could still reach it, and a start cut
+     after the exchange left the old tree beside the home as a file of `.new`. Both are replaced by the amendment
+     below.) Writes past the limit fail (`EDQUOT`); deleting works when full (both seen in a VM, Linux 6.18).
+  3. **What it made of each home is said**, in `/run/torq-agent-home/<person>.json`, everyone's to read
+     (`wire/src/home.rs`): limited (and where the kernel counts the home's use: `/sys/fs/btrfs/<disk>/qgroups/0_<id>`,
+     world-readable), blocked (since the amendment below: the limit set and not in place), or no limit and why (another file system: the dev VM and the
+     VM tests are ext4). The person sees it where they look: `show system agent` (new: their agent, what answers,
+     its home with what it holds of its limit, how long it keeps a conversation) and the Agent page ("What it
+     keeps"). Nothing is faked where there is no limit: it says "No limit: the disk it is on is ext2/ext3, …".
+  4. **The bridge says when the home is full.** Before it hands the engine a question, and when an answer fails
+     or ends early, it writes 64 KiB into a file of no name in the home (`O_TMPFILE`, gone when closed): `EDQUOT`
+     is "Your agent's home is full: it holds all its limit allows, 10 GB (`torq agent home limit`), so Claude Code
+     cannot write down what it does, and nothing was asked", with what to do (Forget; the history setting; an
+     administrator's higher limit; what fills it); `ENOSPC` is the machine's disk full.
+  5. **The agent cannot change its limit.** Both settings are `torq.*`, never an agent's to propose (ADR-041; the
+     broker refuses them even where listed). The quota is root's (`btrfs qgroup limit`, `quota disable`: EPERM as the
+     agent, seen). And no program run as an agent may make a btrfs subvolume or snapshot (the agents' seccomp filter,
+     `modules/agent-socket-families.c`, refuses `BTRFS_IOC_SUBVOL_CREATE`, `_V2`, `SNAP_CREATE`, `_V2` with EPERM, in
+     the service and under `torq agent run`): Linux lets any account make one where it may write, and a subvolume
+     inside the home would have a quota group of its own, with no limit.
+- **Why these:** simple quotas count each subvolume's writes as they happen, cheaply, with no rescan and none of
+  full quotas' cost on snapshots (the broker snapshots `/home` and `/var/lib` before each change, ADR-038); only
+  the agents' homes get a limit, so nothing of a person's can be refused by it. A subvolume per home is what a
+  quota group limits. A loop-mounted image per agent was the other way that works on any file system; it needs a
+  mount of its own, a size chosen up front, a resize to change the limit and discard to give space back. 10G: an
+  engine's own transcripts are megabytes a day, and 30 days of them far less than that; the rest is room for what
+  an agent downloads or builds in its own home, while a runaway one cannot take more than a small part of a
+  laptop's disk. 30 days: Claude Code's own default.
+- **Consequences:** an agent's home is no longer in the broker's snapshots of `/var/lib` (a nested subvolume is an
+  empty folder in a snapshot of its parent). Turning on simple quotas sets a btrfs feature that kernels before 6.7
+  cannot mount (a generation booted with an older kernel could not mount the disk; every TorqOS release is on
+  nixos-26.05, whose kernel is 6.18, not checked release by release; whether `btrfs quota disable`
+  clears the feature again was not tried). `df` inside the
+  sandbox still shows the whole disk. What stays open is KNOWN-GAPS 6zzza.
+- **Amended, 2026-11-22 (an independent security reader's round, `work/harness-p4h`):**
+  1. **On by default: the owner's choice** (2026-11-22). `torq agent home limit` stays `10G` by default. `off` is the
+     way to have none: then no quota is ever turned on and nothing is made a subvolume (the places are plain
+     folders, as before), and the person reads "No limit: the limit is off".
+  2. **No block of another file is shared into the home** (the reader's M1). Simple quotas charge a block to the
+     subvolume that first wrote it, so a file cloned into the home from anywhere else on the disk (`/var/tmp`, the
+     service's own folder) cost the home nothing. The agents' seccomp filter (the service's and `torq agent run`'s,
+     `modules/agent-socket-families.c`) now refuses `FICLONE`, `FICLONERANGE` and `FIDEDUPERANGE` (btrfs's own
+     `CLONE`, `CLONE_RANGE` and `FILE_EXTENT_SAME` are the same numbers) with `EOPNOTSUPP`, and `copy_file_range`
+     with `EXDEV`, so a program copies by reading and writing, which is counted (`cp --reflink=auto` does: seen).
+     A rename or a hard link from another subvolume is refused by btrfs itself (`EXDEV`).
+  3. **No other place on that disk to write.** The service's `/tmp` and `/var/tmp` are its own tmpfs (1G each,
+     `TemporaryFileSystem=`), not systemd's `PrivateTmp` on the disk; under `torq agent run` `/var/tmp` and
+     `/dev/shm` are tmpfs too (as `/tmp` was). What the service keeps (`/var/lib/torq-agent-memory/<person>`) is
+     written by the engine as well (the same account; no way to keep it from the engine without a second account),
+     so it is made a subvolume with a limit of its own, 256 MiB (it holds a conversation's name and count).
+  4. **New places are made subvolumes, never converted.** The agent's account no longer has NixOS make its home
+     (`createHome = false`): `torq-agent-homes.service` makes each missing place, a subvolume from the start where
+     the limit is on and the disk is btrfs, a folder elsewhere, 0700 and the agent's.
+  5. **A folder is converted out of the agent's reach** (M2, M3, L5), only during the machine's start
+     (`systemctl is-system-running`: starting) and with nothing running as that agent: (1) moved, in one rename on
+     the same disk, into `/var/lib/.torq-agent-homes/` (root's, 0700); (2) if the disk has not room for a second
+     copy (`du --apparent-size`, plus a tenth and 256 MiB, against what `df` says is free), moved back; (3) copied
+     into a new subvolume there (`cp -a --reflink=never`), `sync -f`, and a mark that the copy is whole written and
+     synced; (4) the subvolume renamed into place, `sync -f`; (5) the old tree deleted, each subvolume inside it
+     first, deepest first (a folder at inode 256), then the rest. **Every run** (not only a conversion) first
+     finishes or undoes one cut short, from the staging folder: with the mark the copy is whole (put in place if it
+     is not, the old tree deleted); without it the old tree is put back and the part-made copy deleted. An empty
+     folder found in the place meanwhile (the service's StateDirectory makes one) is removed first; anything else
+     there with a staged tree beside it is left as it is, and the agent does not run.
+  6. **Fail closed** (M4). Where the limit is set, the disk is btrfs and the limit is not in place (the folder not
+     yet converted, the conversion failed, no room, the quota not set), the state is `blocked`, with why and what an
+     administrator can do (make room, move what cannot be copied, restart the machine, or `set torq agent home limit
+     off`). Then the agent's service starts no engine and answers each question with those words, and `torq agent
+     run` runs nothing and says them; nothing said yet (no file) is the same. `torq agent run` also refuses while
+     `torq-agent-homes` is not active. On another file system, or with `off`, the plain "No limit" state stays.
+  7. **People do not wait for it.** The unit is ordered before `multi-user.target` only (not before
+     `systemd-user-sessions.service`), with `TimeoutStartSec=1h`; what waits is what runs as an agent, above. A
+     conversion cut off by the timeout is undone at the next run.
+  8. **opencode's listing** is read from the last line that begins with `[`, and one that is not empty and not such
+     a list is said in the service's journal, not taken for no conversations (L6).
+  9. **The VM test's `/var/lib`** is the subvolume `@var-lib`, as an install's (`hosts/image/disk.nix`), so the
+     agents' places are nested in it as they are on a real disk.
+  Not changed: simple quotas set a btrfs feature that kernels before 6.7 cannot mount, and nothing TorqOS does
+  turns it off again (`off` stops TorqOS turning quotas on; it does not turn off what is on). KNOWN-GAPS 6zzza.
+
+## ADR-061 — A local model for the agents: TorqOS's own unit with no network, asked through the model proxy
+- **Status:** built on `work/harness-p4c`, 2026-11-24 (the third item of phase 4 of `docs/HARNESS-AS-A-SYSTEM.md`,
+  which says what was run). Not merged, no full check. (ADR-060 is another branch's.)
+- **Context:** opencode (ADR-058) can ask any OpenAI-shaped service, and llama.cpp's server is one. A model on the
+  machine needs no account and no key, and what the agent asks need not leave the machine; but its server has many
+  routes besides a chat (raw completions, its slots and their files, its settings, an Anthropic-shaped API, tools of
+  its own that run commands and fetch pages, a fetcher of other sites), it downloads models by several flags and by
+  environment variables, and nixpkgs' module for it runs it with a dynamic account and the whole network. The research
+  brief of 2026-11-22 (the check host, llama.cpp b9190, opencode 1.15.10) has the facts this rests on.
+- **Decision:**
+  1. **`torq agent local model <name>`, a closed set** (`local-model/catalogue.nix`): each name a file at a commit of
+     its repository on Hugging Face, its SHA-256, its size, its licence, the context it is run with, the most opencode
+     asks for in one answer, the unit's memory limit, and a chat template where the file has none. Two now:
+     `qwen3-4b-instruct-2507-q4km` (Apache-2.0, 2.5 GB; non-thinking, trained for tool use; a tool call measured with
+     it, by the brief) and `qwen2.5-coder-1.5b-instruct-q4km` (Apache-2.0, 1.1 GB; its hash fetched with
+     `nix-prefetch-url` on 2026-11-23, matching Hugging Face's). The option's type is the catalogue's names, so the
+     module and torqcli's schema (`/etc/torq/nixos-schema.json`, from the option's type) take nothing else. The file
+     is fetched by Nix (`fetchurl`, a fixed-output derivation) when the system is built: what arrives is checked, and
+     nothing is fetched at run time. Not set, the default: no account, no unit, no file. With it: `threads`, `context`
+     and `memory` under the same `torq agent local`, each with the catalogue's default. Nothing of it is an agent's to
+     propose (`torq.*`, the broker's rule; its test names these settings), and the catalogue and the package are
+     `torq.localModel.*`, which the configuration tree cannot set (`modules/settings-fence.nix`).
+  2. **TorqOS's own unit, `torq-llm.service`, not nixpkgs' `services.llama-cpp`** (`modules/local-model.nix`): a fixed
+     system account `torq-llm`, alone in its group, with no password, shell, home or SSH key (asserted, as the proxy's
+     is). No network at all: `PrivateNetwork` (a namespace of its own with only its loopback), `RestrictAddressFamilies
+     = AF_UNIX`, `IPAddressDeny = any` (asserted, with its account and `ProtectSystem`). `ProtectSystem=strict`,
+     `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `PrivateUsers`, `PrivateIPC`, no capability, `NoNewPrivileges`,
+     `MemoryDenyWriteExecute` (llama.cpp runs with it: its CPU code is loaded from files), the system-service call
+     filter without the privileged calls, no core, `MemoryMax` from the setting. Its environment is emptied (`env -i`):
+     llama.cpp takes any of its flags from `LLAMA_ARG_*` (a download, its tools), and `HF_TOKEN`, `LLAMA_CACHE` and
+     `GGML_BACKEND_PATH` (a library to load) besides, and none of what the service manager gives every unit is read.
+     Its working directory is `/var/empty` (ggml also looks for its CPU libraries there). Its flags: `-m <store path>
+     --host /run/torq-llm/llm.sock --offline --no-ui --no-slots -np 1 -c <context> --cache-ram 1024 --jinja -a
+     <name>`, `-t` where set, a template where the catalogue names one; never a flag that downloads, its tools, its
+     fetcher, its settings' or slots' writing, metrics. One question at a time; a conversation and its title are asked
+     in turn, so up to 1 GiB of earlier prompts is kept in memory, within the limit.
+  3. **A unix socket in a directory the proxy's group enters**: `/run/torq-llm`, `2750 torq-llm:torq-model-proxy`
+     (the set-group-id makes the socket the proxy's group's; the unit's `UMask=0007` makes it `0770`). So only the
+     model's account, the proxy's and root reach it. Not TCP: any account could reach a port on 127.0.0.1, and take
+     it while the server is down (ADR-057 1's problem). The directory is made by tmpfiles at boot and kept, **not a
+     `RuntimeDirectory`**: systemd removes one at every stop and restart, and a directory removed takes away the mounts
+     that hide it inside the agents' sandboxes already running (Linux detaches the mounts on a removed directory), and
+     the new one would be seen there. As root before each start the unit makes it again if it is gone, sets its owner
+     and mode, and removes a socket a start before left (llama.cpp does not, and then cannot listen). And it is hidden
+     wherever an agent runs: `InaccessiblePaths` in the agent's service, a tmpfs over it under `torq agent run`.
+  4. **The proxy's one route to it**: `POST /local/v1/chat/completions` on 127.0.0.1:7801 (`proxy/src/local.rs`),
+     passed to the socket as `POST /v1/chat/completions`, with `content-type`, `content-length` and `accept` and
+     nothing else (no credential, no cookie, nothing the engine says of itself; the query left out). Every other path
+     under `/local`, and every other method, is answered 404 in words and recorded (`refused`), and nothing reaches the
+     socket; so is `/local` on a machine with none. Not `/v1/messages`: that is Anthropic's path, and llama.cpp answers
+     it too. The proxy's bounds hold as for Anthropic's requests (only agent accounts, by the kernel's word; 64 under
+     way for each; the record's budget; the bounds of what is read). Whether a local model answers is one word in the
+     proxy's settings (`local`), the socket the proxy's own constant.
+  5. **Recorded as Anthropic's requests are**, in the same line (`torq_wire::activity`), with `local: true`
+     (`proxy/src/read.rs`, the OpenAI shape): the model named, the `system` and `developer` messages as the engine's
+     instructions (their fingerprint and, where new, their words), what is new after the model's last message (the
+     person's words; each `tool` message with the tool's name, from the call it answers), a past rewritten marked;
+     from the answer, streamed or whole, its words (`delta.content`), each tool it calls with its arguments
+     (`tool_calls`, by index), its reasoning by its kind only, the tokens (`usage`, the cached part as read from the
+     cache), why it stopped, an error in its words. opencode's own name for its conversation (`x-session-affinity`) is
+     taken as the conversation where Claude Code's header is not given, for Anthropic's requests too.
+     `show system agent activity` and the Activity page say "the local model, on this machine".
+  6. **No key, and nothing like ADR-059's server tools.** llama.cpp's server runs tools of its own only with
+     `--tools` and fetches other sites only with `--ui-mcp-proxy`, or for an image given to a model with a vision
+     projector; TorqOS gives it none of those, and it has no network either way. So the proxy does not read the
+     request's tools for the local model: a tool there is the engine's to run.
+  7. **opencode**: where a local model is set, its settings (`OPENCODE_CONFIG_CONTENT`, modules/agent.nix) gain a
+     provider `local` (`@ai-sdk/openai-compatible`, opencode's own copy, no download), `baseURL
+     http://127.0.0.1:7801/local/v1`, `timeout: false` (a first question on a slow processor takes minutes), the model
+     with `limit.context` the server's `-c` and `limit.output` the catalogue's (at most a quarter of the context), and
+     `enabled_providers` gains `local`. **`torq agent opencodeModel local|anthropic`** says which it starts with; not
+     set, the local one where one is set, else Anthropic's (as before). One word beside `torq agent engine`, not a
+     container `torq agent opencode …`: `torq.agent.opencode` is the package already (internal), and the choice is one
+     value. With `local`, opencode's `model` and `small_model` (its titles) are the local one, so nothing goes to
+     Anthropic unasked; with `anthropic`, they are left to opencode as before. The bridge's words when opencode gets
+     no answer say the local model's case too.
+  8. **llama.cpp's build is nixpkgs', with every x86 CPU variant** (`local-model/package.nix`: `GGML_BACKEND_DL`,
+     `GGML_CPU_ALL_VARIANTS`, `GGML_BACKEND_DIR` its own `lib/`): nixpkgs' is for the plainest x86_64 (no AVX), which
+     runs everywhere and leaves an AVX2 or AVX-512 processor at a fraction of its speed. Fourteen variants, the plainest
+     among them, the best chosen at its start. Measured on the check host (2026-11-24): the build took 8 min 45 s with 8
+     cores, while another builder ran VM tests; it chose its AVX variant there (`sandybridge`, the host has AVX and no
+     AVX2) and ran the 4B model at 13.0 tokens a second reading and 6.5 writing with 4 threads, as the brief's AVX-only
+     build did (14.1 and 6.5), where nixpkgs' plain build does 7.7 and 2.0. A machine with AVX2 has not run it.
+- **Considered and not chosen:** *nixpkgs' `services.llama-cpp` with overrides* (a dynamic account, which the socket's
+  group cannot name; the network on; a cache directory; a model preset that downloads: each to be forced off, and kept
+  off as nixpkgs changes); *TCP on 127.0.0.1* (3, above); *Ollama* (a daemon that pulls models by name from its
+  registry at run time, the opposite of 1); *`--api-key`* (behind a directory only the proxy enters it adds nothing, and
+  its health and model list are public anyway); *a catalogue entry for tests in the catalogue itself* (a tiny story
+  model would be a choice on every machine: the VM test adds it to `torq.localModel.catalogue`, which no machine's tree
+  can set); *opencode's `small_model` left to opencode with the local model chosen* (it would ask Anthropic's for a
+  title, with no key, or with the person's).
+- **Consequences:** a person can have an agent with no account anywhere and nothing sent off the machine, at the cost
+  of the model's quality and speed on a processor. Every person's agent shares one model, one question at a time. The
+  file is part of the system's closure (2.5 GB for the 4B model), downloaded from Hugging Face by each machine that sets
+  it (no cache of our own, ADR-038/039). llama.cpp is C++ reading what the agents send; what limits it is its unit.

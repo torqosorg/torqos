@@ -61,10 +61,63 @@ alice@torq# commit
 
 TorqOS gives it its settings itself, in your agent's account only (a copy of opencode you run as yourself is
 not touched): it asks Anthropic's models through TorqOS's model proxy, which records each request, and it
-has TorqOS's tools. **It needs an API key, which this version of TorqOS does not give it yet** (a later one
-adds yours, kept as a TorqOS secret). Until then Anthropic refuses what it asks, and your agent says: "opencode
-got no answer from its model. It has no API key yet …". There is no plain `opencode` command; at a terminal it
-is `torq agent run --share <a folder of yours> -- opencode`.
+has TorqOS's tools. **It needs your Anthropic API key, which you keep as a TorqOS secret**: TorqOS adds it to
+your agent's requests to Anthropic, and your agent never sees it. Give it once, at a terminal (or on the
+Secrets page of TorqOS Settings, "Use it as the Anthropic API key"):
+
+```text
+alice@torq> request system secret set anthropic user alice
+alice@torq> request system secret allow anthropic model anthropic user alice
+```
+
+The first asks for the key twice, where it cannot be seen; the second says it is the key of your agent's model.
+`show system secrets` then lists it as "Anthropic API key … for alice's agent's model". An administrator can keep
+one for the machine instead (`request system secret set shared`, `allow shared model anthropic`, then `allow shared
+agent <person>` for each person whose agent may use it); your own comes first. Without one, your agent says
+"opencode got no answer from its model. Most often that is because TorqOS has no Anthropic API key for your agent
+yet …", and `show system agent activity` shows each request it was not passed on. A key you delete stops being used
+within 30 seconds. There is no plain `opencode` command; at a terminal it is `torq agent run --share <a folder of
+yours> -- opencode`.
+
+### A model on this machine
+
+opencode can ask a model that runs on the machine itself instead: no account, no key, and nothing of what your
+agent asks leaves the machine. TorqOS knows two (only these names are taken):
+
+| Name | Model | Download | Memory while it runs |
+|---|---|---|---|
+| `qwen3-4b-instruct-2507-q4km` | Qwen3 4B Instruct 2507 (Apache-2.0) | 2.5 GB | 5 to 6 GB, at most 7 GB |
+| `qwen2.5-coder-1.5b-instruct-q4km` | Qwen2.5 Coder 1.5B Instruct (Apache-2.0) | 1.1 GB | 2 to 3 GB, at most 4 GB |
+
+```text
+alice@torq# set torq agent tools opencode
+alice@torq# set torq agent engine opencode
+alice@torq# set torq agent local model qwen3-4b-instruct-2507-q4km
+alice@torq# commit
+```
+
+The model's file is downloaded when the system is built, from Hugging Face at a fixed version, and checked
+against the fingerprint TorqOS keeps for it: a file that is not that one fails the build. It is part of the
+system from then on (`delete torq agent local model` takes it away at the next commit). Nothing is downloaded
+while it runs: it has no network at all.
+
+It runs as an account of its own, `torq-llm`, and listens on this machine only, in a place only the model proxy
+can reach. Your agent asks it through the proxy, which records each request as it records Anthropic's: `show
+system agent activity` and the Activity page show your agent's conversations with it, the model named as "the
+local model, on this machine". Your agent cannot reach it any other way.
+
+opencode starts each conversation with the local model where one is set, and can still be asked to use
+Anthropic's within one (with your key, as above). To start with Anthropic's instead: `set torq agent opencodeModel
+anthropic`. `torq agent local threads <n>` (how many of the processor's threads it uses), `context <tokens>`
+(how much of a conversation it holds, 16384 by default) and `memory <size>` (its limit, `8G`) are the rest.
+
+On the processor alone a model is slow. On TorqOS's check host, a processor without AVX2, the 4B model reads about
+13 tokens a second and writes about 6: opencode's first question, which carries its instructions and the
+description of every tool (about 7,000 tokens), takes some eight minutes before the first word. TorqOS's build of
+llama.cpp uses the fastest instructions the processor has (AVX2, AVX-512), so a recent laptop is faster; how much
+has not been measured yet. The smaller model is faster and less able. One question is answered at a time, for every
+person's agent on the machine. Your agent cannot choose or change its model: like everything under `torq`, that is
+a person's, at a terminal.
 
 ## Ask your agent
 
@@ -77,9 +130,46 @@ alice@torq> request system agent forget               # the same, in torqcli (th
 
 The answer comes as it is written; what the agent does on the way is shown in plain words ("ran a
 command", "read a file", "looked at the configuration"), and each change it proposes by its number.
-**Ctrl-C** stops it. One question at a time. Your agent keeps your conversation until you delete it: a
+**Ctrl-C** stops it. One question at a time. Your agent keeps your conversation until you delete it, or until no
+one has asked anything in it for 30 days (below): a
 stop, closing the window, or a restart of the machine continues it. Only you can reach your agent: its
 socket is yours, and it answers no one else, root included.
+
+## What your agent keeps, and how much
+
+Your agent's engine writes down every conversation in your agent's home (`/var/lib/torq-agent-<you>`), with its
+sign-in, its settings and whatever it downloads or makes there. Two settings keep that from growing without end;
+both are an administrator's, and no agent can propose them:
+
+- **`torq agent history days`** (30 by default, 1 to 365): a conversation no one has touched for that long is
+  deleted. Claude Code deletes its own (TorqOS sets its `cleanupPeriodDays`, in the settings your agent's account
+  cannot change; it looks at most once a day, a few seconds after it starts). opencode has no such setting, so
+  your agent's service deletes opencode's old conversations when it starts, with opencode's own commands. The
+  conversation you are in is not deleted while you use it: each question touches it.
+- **`torq agent home limit`** (`10G` by default; a number and M, G or T, at least `100M`; or `off`): the most your agent's
+  home may hold. Past it, what your agent writes there fails; deleting still works. It is a limit of the disk's
+  own (btrfs, which TorqOS installs): your agent's home is a subvolume of its own, made when the machine starts,
+  and only the agents' homes have a limit, never your own files. On another file system there is no limit, and
+  TorqOS says so rather than pretend.
+
+```text
+alice@torq> show system agent
+Your agent:   torq-agent-alice (an account of its own: it proposes, you apply)
+What answers: Claude Code · what it reads goes to Anthropic
+Its home:     /var/lib/torq-agent-alice
+  Space:      1.2 GB used of its limit of 10 GB (`torq agent home limit`)
+  History:    A conversation no one has touched for 30 days is deleted (`torq agent history days`)
+What it did: show system agent activity
+```
+
+The Agent page shows the same under **What it keeps**. When the home is full your agent asks its engine nothing
+and says so: "Your agent's home is full: it holds all its limit allows, 10 GB …", with what to do: **Forget** the
+conversation, wait for old ones to go, have an administrator raise the limit (`set torq agent home limit 20G`,
+`commit`), or look at what it keeps (`torq agent run -- du -sh .[!.]* *`). A home made before this version of
+TorqOS is made one at the machine's next start; until then, and wherever the limit is set and cannot be put in
+place, your agent does not run and says why (and what an administrator can do). `torq agent home limit off` means
+no limit, and no quota at all.
+What the model proxy records of what your agent asked (below) is kept apart, with a size of its own.
 
 ## `claude`, in a terminal
 
@@ -184,8 +274,8 @@ says so.
 
 - **The whole web** is one setting, off by default: `set torq agent network web true`. Your agent can then
   read any website, and send anything it can read to any website; the record shows only which sites it
-  reached. Claude Code's own web search works without it (the search runs at Anthropic); fetching a page
-  you name does not.
+  reached. Off, a request that would have Anthropic's service reach the internet for your agent is refused:
+  Claude Code's own web search and page fetching, the service's other tools, and MCP servers a request names.
 
 **The record** is kept for you in `/var/lib/torq-model-proxy/<you>/`, a file for each day, one line for
 each request. You can read it; no one else can but an administrator acting as root, and no agent can read

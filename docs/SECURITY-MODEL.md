@@ -91,6 +91,13 @@ an agent account:
   say) and signals no process but its own; it makes no pair of sockets but unix ones; avahi refuses it on the
   system bus and its socket is hidden. This needs Linux 6.12 or later: on an older kernel nothing runs as an
   agent. And no descriptor of the person's terminal reaches it but the ones the launcher names.
+- **What an agent keeps has a limit it cannot change** (ADR-060, built on `work/harness-p4h`): on btrfs, the
+  file system TorqOS installs, each agent's home is a subvolume of its own with a quota (`torq agent home limit`,
+  10G by default), and so is what its service keeps (256 MiB), so an agent cannot fill the disk your files are
+  on. The quota is root's; no program run as an agent may make a subvolume of its own, or clone another file's
+  blocks into its home (neither of which the quota would count); its `/tmp` and `/var/tmp` are in memory; the
+  setting is `torq.*`, never an agent's to propose. Where the limit is set and cannot be put in place, the agent
+  does not run, and says why. On another file system there is no limit, and TorqOS says so (KNOWN-GAPS 6zzza).
 - **An agent is never the person at the machine.** polkit refuses every agent account every action, and
   `torq agent run` runs outside the person's login session: an agent cannot power the machine off, change
   its network through NetworkManager, or turn on lingering for itself (which would give it a user manager
@@ -114,6 +121,26 @@ an agent account:
   another person's, not any agent's account, to read or to write. It is kept within a bound, and says where
   something was cut.
 - **No agent can change these settings**: they are `torq.*`, which the broker never lets an agent propose.
+- **A model's API key is the person's secret, and the agent never holds it** (ADR-059, built 2026-11-18 on
+  `work/harness-p4b`): kept by the broker as any secret, handed by the broker to the model proxy's account alone
+  (its socket answers that request to no other account, by the kernel's word of the caller), and put by the proxy in the
+  `x-api-key` header of that person's agent's requests for the model's messages, to its one fixed host, only where
+  the request carries TorqOS's placeholder (opencode's). A sign-in or key of the engine's own passes untouched. The
+  record names which secret was added, never its value. A key deleted stops being added within 30 seconds
+  (KNOWN-GAPS 6zzz).
+- **The model's service is no way round the fence** (ADR-059, amended 2026-11-18): while the agents' web is closed, a
+  request for messages that would have Anthropic's service reach the network for the agent (MCP servers, its MCP
+  connector, any tool of the service's own) is refused and recorded, whether it would get the person's key or carries a
+  sign-in of its own; one that would get the key and cannot be read is refused too. With the web open they pass, and
+  are recorded (KNOWN-GAPS 6zzx says what is not read).
+- **A local model is reached through the proxy alone, and reaches nothing** (ADR-061, built 2026-11-24 on
+  `work/harness-p4c`, not on `main`): `torq agent local model <name>`, a name from TorqOS's own list, each file
+  fetched by Nix at a pinned commit and checked by its SHA-256 when the system is built, nothing at run time. It
+  runs as `torq-llm` (locked, alone in its group) in a unit with no network (its own empty namespace, unix sockets
+  only), its environment emptied, on a unix socket in a directory only that account, the model proxy's group and
+  root enter, and hidden from every program run as an agent. The proxy passes one request to it, `POST
+  /local/v1/chat/completions`, with only the headers it needs, and records it as Anthropic's requests are; every
+  other path and method under `/local` is refused and recorded. No key is involved (KNOWN-GAPS 6zzzb).
 
 What this does not do, said plainly (KNOWN-GAPS 6zzx):
 
@@ -187,6 +214,8 @@ Status (2026-11-11): **built** = in the code and tested; **opt-in** = built and 
 | Malware during a session | read-only /nix/store, few services, sandboxed services | partly: the store is read-only and few services run (built); sandboxed services not built | The broker's units are not sandboxed (KNOWN-GAPS N5) |
 | Malware persistence across boots | Signed UKIs only; config rebuilt from repo | config rebuilt from the repository: built. Signed UKIs: not built | Optional impermanence later |
 | Prompt injection steering the AI | Broker tiers; every proposal of an agent's waits for a person | built, with limits | The broker cannot see what an agent reads, so it trusts none of it: each proposal is approved by a person, shown as the broker's diff, with what the agent reported reading (ADR-055 phase 2; KNOWN-GAPS 6zzu). A person can still be talked into approving |
+| An agent spending or leaking the person's model API key | The key is a TorqOS secret, handed to the model proxy alone and added to the agent's model requests to one host; never in the agent's account | built (ADR-059), not on `main` | The agent can ask the model as much as it likes on that key; spend is the provider's to limit (KNOWN-GAPS 6zzz) |
+| An agent reaching the local model past the record, or the model reaching the network | The model's socket is the proxy's group's and hidden from every agent; its unit has no network and an empty environment; the proxy passes one path to it | built (ADR-061), not on `main` | Every person's agent shares the one model, one question at a time; llama.cpp is C++ reading what the agents send (KNOWN-GAPS 6zzzb) |
 | An agent sending what it read to a stranger | The agent's account reaches only the model proxy; sites by the owner's list; each request and each site recorded | built (ADR-057) | Open where the owner lists a site or turns the web on; the model's own service receives what the agent sends it. The record is not tamper-evident (KNOWN-GAPS 6zzx) |
 | Compromised signing key on device | Only the db key lives on device (broker-only, TPM-sealed); PK/KEK exported offline then deleted | not built | Needs Secure Boot and the TPM |
 | Secure Boot bypass vulns (BlackLotus, LogoFAIL class) | fwupd firmware + dbx updates, applied via broker | not built | |

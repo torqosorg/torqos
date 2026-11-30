@@ -201,6 +201,8 @@
         agent-service = import ./tests/agent-service.nix { inherit pkgs self; };
         # opencode as the engine (ADR-058): the real one, through the Agent Client Protocol and the model proxy.
         agent-opencode = import ./tests/agent-opencode.nix { inherit pkgs self; };
+        # What an agent keeps, bounded (ADR-060): its home a btrfs subvolume with its limit, how long a conversation is kept.
+        agent-home = import ./tests/agent-home.nix { inherit pkgs self; };
         # torq-mcp and Claude Code as a tool (ADR-051 5 and 7): a stand-in client; its proposal waits for the person.
         agent-mcp = import ./tests/agent-mcp.nix { inherit pkgs self; };
         remote = import ./tests/remote.nix { inherit pkgs self; };
@@ -225,6 +227,10 @@
         secrets = import ./tests/secrets.nix { inherit pkgs self; };
         # The model proxy and the agents' closed network (ADR-057): what an agent's account can reach, and the record.
         model-proxy = import ./tests/model-proxy.nix { inherit pkgs self; };
+        # A model's API key as a TorqOS secret, added by the model proxy (ADR-059).
+        model-key = import ./tests/model-key.nix { inherit pkgs self; };
+        # A local model for the agents (ADR-061): llama.cpp as torq-llm, no network, reached only through the proxy.
+        local-model = import ./tests/local-model.nix { inherit pkgs self; };
         image = import ./tests/image.nix { inherit pkgs self; };
         # Nothing nixpkgs marks unfree in what TorqOS distributes (ADR-039), for every platform it
         # releases (evaluation only, so x86_64's CI checks aarch64's too). nixpkgs refuses to
@@ -273,7 +279,7 @@
             # (`pkgs.path`, `<nixpkgs>`, NixOS's modules' parent), however it is spelled. And no
             # licence set but TorqOS's own packages' (and opencode's, MIT as upstream says, ADR-058): a package
             # relabelled free passes nixpkgs' check.
-            src="${./modules} ${./hosts} ${./broker/package.nix} ${./cli/package.nix} ${./agent/package.nix} ${./proxy/package.nix} ${./opencode}"
+            src="${./modules} ${./hosts} ${./broker/package.nix} ${./cli/package.nix} ${./agent/package.nix} ${./proxy/package.nix} ${./opencode} ${./local-model}"
             if grep -rnE 'pkgs\.path|<nixpkgs>|import[[:space:]]*\(?[[:space:]]*(inputs\.)?nixpkgs([[:space:]]|\))|modulesPath[[:space:]]*\+[[:space:]]*"/\.\.|NIXPKGS_ALLOW' $src; then
               echo "nixpkgs' tree is reached above: a nixpkgs of its own would be out of the check (ADR-039)."
               exit 1

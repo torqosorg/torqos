@@ -273,9 +273,24 @@ mod tests {
         assert!(refusal(&net, VIPER, &[t("nixos/torq.json", Some(json!({})), Some(json!({"agent": {"network": {"web": true}}})))]).is_some());
         assert!(refusal(&net, VIPER, &[t("nixos/torq.json", Some(json!({})), Some(json!({"agent": {"network": {"hosts": ["evil.example"]}}})))]).is_some());
         assert!(refusal(&net, VIPER, &[t("nixos/torq.json", Some(json!({"agent": {"network": {"hosts": ["a.example"]}}})), Some(json!({"agent": {"network": {"hosts": ["a.example", "*.example"]}}})))]).is_some());
+        // Its home's limit and how long it keeps a conversation (ADR-060): no agent raises its own limit.
+        let kept = limits(&["torq.agent.home", "torq.agent.home.limit", "torq.agent.history.days"]);
+        assert!(refusal(&kept, VIPER, &[t("nixos/torq.json", Some(json!({})), Some(json!({"agent": {"home": {"limit": "1T"}}})))]).is_some());
+        assert!(refusal(&kept, VIPER, &[t("nixos/torq.json", Some(json!({})), Some(json!({"agent": {"history": {"days": 365}}})))]).is_some());
+        // Nor its model (ADR-061): the local model, what it runs with, and which model opencode starts with.
+        let local = limits(&["torq.agent.local", "torq.agent.local.model", "torq.agent.opencodeModel", "torq.localModel"]);
+        for change in [json!({"agent": {"local": {"model": "qwen3-4b-instruct-2507-q4km"}}}), json!({"agent": {"local": {"memory": "64G", "threads": 64}}}), json!({"agent": {"opencodeModel": "anthropic"}}), json!({"localModel": {"catalogue": {}}})] {
+            assert!(refusal(&local, VIPER, &[t("nixos/torq.json", Some(json!({})), Some(change.clone()))]).is_some(), "{change}");
+        }
+        assert!(refusal(&local, VIPER, &[t("nixos/torq.json", Some(json!({"agent": {"local": {"model": "qwen3-4b-instruct-2507-q4km"}}})), Some(json!({})))]).is_some(), "nor take it away");
         // The secrets' rules (ADR-052), the system's and a person's own, even one whose packages it may propose.
         for f in ["flake.nix", "flake.lock", "config-files.json", "hardware-configuration.nix", "nixos/x.nix", "nixos/sub/services.json", "nixos/.json", "secrets/x.json", "secrets/system.json", "users/viper/secrets.json"] {
             assert!(refusal(&l, VIPER, &[t(f, None, Some(json!({})))]).is_some(), "{f}");
+        }
+        // A model's key among them (ADR-059): no agent makes a secret its own model's key, a person's or the machine's.
+        let model = json!({"anthropic": {"kind": "token", "model": {"provider": "anthropic"}, "actors": ["torq-agent"]}});
+        for f in ["users/viper/secrets.json", "secrets/system.json"] {
+            assert!(refusal(&l, VIPER, &[t(f, Some(json!({})), Some(model.clone()))]).is_some(), "{f}");
         }
         // torq's own tree (system/*.json) by its own prefix.
         assert_eq!(refusal(&limits(&["system.host"]), VIPER, &[t("system/host.json", Some(json!({"host-name": "a"})), Some(json!({"host-name": "b"})))]), None);

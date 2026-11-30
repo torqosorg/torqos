@@ -122,6 +122,14 @@ pub fn gate(who: &Caller, cmd: &str, change: Option<&Change>, user: Option<&str>
             Gate::Refused(format!("{} is not an administrator ({ADMINS}): a system change is theirs to approve", who.name))
         }
     };
+    // A model's key is the model proxy's to ask, and it asks nothing else (ADR-059): the proxy adds the key to the
+    // requests of the agent the kernel named to it, so its word for which agent adds no trust it does not have.
+    if who.name == torq_wire::secrets::MODEL_PROXY && !who.person {
+        return if cmd == "secret-model-key" { Gate::Open } else { Gate::Refused("the model proxy asks for a model's key, and nothing else".into()) };
+    }
+    if cmd == "secret-model-key" {
+        return Gate::Refused("a model's key is asked by the model proxy alone".into());
+    }
     // A use of a secret is the secrets daemon's to ask, and it asks nothing else (ADR-052): who the use is for,
     // the broker reads from the kernel itself.
     if who.name == torq_wire::secrets::DAEMON {
@@ -351,7 +359,7 @@ pub fn start_time(stat: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
-    const PASSWD: &str = "root:x:0:0::/root:/bin/sh\nviper:x:1000:100::/home/viper:/bin/zsh\nsam:x:1001:100::/home/sam:/bin/zsh\ntorq-agent-viper:x:990:990::/var/lib/torq-agent-viper:/run/current-system/sw/bin/nologin\ntorq-agent-sam:x:991:991::/var/lib/torq-agent-sam:/run/current-system/sw/bin/nologin\ntorq-agent-x:x:992:992::/var/empty:/run/current-system/sw/bin/nologin\ntorq-agent-pat:x:1002:100::/home/pat:/bin/zsh\nnobody:x:65534:65534::/var/empty:/run/current-system/sw/bin/nologin\nsshd:x:998:998::/var/empty:/run/current-system/sw/bin/nologin\ntorq-resident-viper:x:980:980::/var/empty:/run/current-system/sw/bin/nologin\ntorq-resident-dave:x:981:981::/var/empty:/run/current-system/sw/bin/nologin\ntorq-resident-pat:x:1003:100::/home/pat2:/bin/zsh\ntorq-resident-sam:x:982:982::/var/empty:/run/current-system/sw/bin/nologin\ntorq-secrets:x:989:989::/var/empty:/run/current-system/sw/bin/nologin\n";
+    const PASSWD: &str = "root:x:0:0::/root:/bin/sh\nviper:x:1000:100::/home/viper:/bin/zsh\nsam:x:1001:100::/home/sam:/bin/zsh\ntorq-agent-viper:x:990:990::/var/lib/torq-agent-viper:/run/current-system/sw/bin/nologin\ntorq-agent-sam:x:991:991::/var/lib/torq-agent-sam:/run/current-system/sw/bin/nologin\ntorq-agent-x:x:992:992::/var/empty:/run/current-system/sw/bin/nologin\ntorq-agent-pat:x:1002:100::/home/pat:/bin/zsh\nnobody:x:65534:65534::/var/empty:/run/current-system/sw/bin/nologin\nsshd:x:998:998::/var/empty:/run/current-system/sw/bin/nologin\ntorq-resident-viper:x:980:980::/var/empty:/run/current-system/sw/bin/nologin\ntorq-resident-dave:x:981:981::/var/empty:/run/current-system/sw/bin/nologin\ntorq-resident-pat:x:1003:100::/home/pat2:/bin/zsh\ntorq-resident-sam:x:982:982::/var/empty:/run/current-system/sw/bin/nologin\ntorq-secrets:x:989:989::/var/empty:/run/current-system/sw/bin/nologin\ntorq-model-proxy:x:988:988::/var/empty:/run/current-system/sw/bin/nologin\n";
     /// The broker's map: viper's and sam's agents, and one (`torq-agent-pat`) that names a person's
     /// account — which is a person, never an agent.
     fn agents() -> crate::agent::Limits {
@@ -512,10 +520,24 @@ mod tests {
             assert!(matches!(gate(&who(uid), "secret-use", None, None), Gate::Refused(_)), "{uid}");
             assert!(matches!(gate(&who(uid), "secret-agent", None, None), Gate::Refused(_)), "{uid}");
         }
+        // A model's key is the model proxy's to ask (ADR-059), and it asks nothing else; no one else asks one: not the
+        // secrets daemon, not a person or an administrator, not an agent, not root, not another service.
+        assert_eq!(gate(&who(988), "secret-model-key", None, None), Gate::Open);
+        for cmd in ["log", "status", "secret-use", "secret-agent", "secret-show", "propose", "apply"] {
+            assert!(matches!(gate(&who(988), cmd, None, None), Gate::Refused(_)), "{cmd}");
+        }
+        for uid in [0, 989, 1000, 1001, 990, 991, 998, 65534] {
+            assert!(matches!(gate(&who(uid), "secret-model-key", None, None), Gate::Refused(_)), "{uid}");
+        }
+        // A person who were named as the proxy is still a person, not the proxy.
+        let person = caller(1000, &PASSWD.replace("viper:x:1000", "torq-model-proxy:x:1000").replace("torq-model-proxy:x:988", "proxy:x:988"), GROUP, &agents()).unwrap();
+        assert!(matches!(gate(&person, "secret-model-key", None, None), Gate::Refused(_)));
         let s = with_identity(&["secret-set".into(), "--name=t".into(), "--user=sam".into()], "secret-set", &who(1001), None, None, Some("/run/v")).unwrap();
         assert_eq!(s, ["secret-set", "--name=t", "--user=sam", "--value-file", "/run/v", "--approved-by", "sam"]);
         assert!(with_identity(&["secret-set".into()], "secret-set", &who(1001), None, None, None).is_err(), "a value comes in the request");
         assert!(check_args(&["secret-set".into(), "--value-file=/etc/shadow".into()]).is_err());
+        // The model proxy's question passes, word for word as it sends it (proxy/src/key.rs).
+        assert!(check_args(&["--json", "secret-model-key", "--agent-account", "torq-agent-sam", "--provider", "anthropic"].map(String::from)).is_ok());
     }
 
     #[test]

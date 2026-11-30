@@ -15,6 +15,14 @@
     ],
     [
       "torq",
+      "modelProxy"
+    ],
+    [
+      "torq",
+      "localModel"
+    ],
+    [
+      "torq",
       "packages"
     ],
     [
@@ -516,6 +524,25 @@
         "name": "bool"
       },
       "default": false
+    },
+    {
+      "help": "A model that runs on this machine, for the agents: opencode asks it (`torq agent engine opencode`), through TorqOS's model proxy, which records each request as it record",
+      "loc": [
+        "torq",
+        "agent",
+        "local",
+        "model"
+      ],
+      "type": {
+        "elem": {
+          "name": "enum",
+          "values": [
+            "qwen2.5-coder-1.5b-instruct-q4km",
+            "qwen3-4b-instruct-2507-q4km"
+          ]
+        },
+        "name": "nullOr"
+      }
     },
     {
       "help": "nixpkgs attribute paths installed system-wide.",

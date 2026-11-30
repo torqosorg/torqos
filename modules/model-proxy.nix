@@ -39,6 +39,8 @@ let
     inherit (cfg) port;
     inherit agents;
     inherit (net) hosts web;
+    # Whether a local model answers here (modules/local-model.nix, ADR-061): where it is, the proxy's own constant.
+    local = config.torq.localModel.socket != null;
   });
   secretsPort = 7800; # wire/src/secrets.rs, `PORT`
   nft = lib.getExe pkgs.nftables;
@@ -281,9 +283,9 @@ in
         its tools return) to any website. The record then shows only which sites it reached and when, not
         what was sent or read. On, a program run as an agent can also reach the model's service by its address
         in numbers (the proxy refuses its name, not every address it has), past the record: what it asks the
-        model that way is not recorded. Off, the agents reach only the sites in `torq agent network hosts`. Claude
-        Code's own web search still works when this is off (it runs at Anthropic); its fetching of a page
-        you name does not.
+        model that way is not recorded. Off, the agents reach only the sites in `torq agent network hosts`, and a
+        request that would have the model's service reach the network for them is refused: its own tools (Claude
+        Code's web search and page fetching among them) and the MCP servers a request names (ADR-059, amended).
       '';
     };
   };
@@ -303,7 +305,7 @@ in
           && u.initialPassword == null && u.initialHashedPassword == null
           && u.shell == noShell && u.home == "/var/empty" && !u.createHome
           && u.openssh.authorizedKeys.keys == [ ] && u.openssh.authorizedKeys.keyFiles == [ ];
-        message = "users.users.${account}: the model proxy's account (ADR-057) is a system account in its own group and no other, alone in that group, with no password, no shell, no home and no SSH key: it sees what every agent asks its model, and writes each person's record.";
+        message = "users.users.${account}: the model proxy's account (ADR-057) is a system account in its own group and no other, alone in that group, with no password, no shell, no home and no SSH key: it sees what every agent asks its model, writes each person's record, and is handed the agents' API keys (ADR-059).";
       }
       {
         # opencode's own ports, 7810 and up: below the next service TorqOS knows of (8000), one for each agent.
@@ -360,8 +362,7 @@ in
       description = "TorqOS model proxy: what the agents ask their model, recorded; the sites they may reach (ADR-057)";
       wantedBy = [ "multi-user.target" ];
       requires = [ "torq-model-proxy.socket" ];
-      after = [ "torq-model-proxy.socket" "network.target" "systemd-tmpfiles-setup.service" ];
-      # Restarted for as long as it fails, never given up on: a service that reaches systemd's limit of starts
+      after = [ "torq-model-proxy.socket" "network.target" "systemd-tmpfiles-setup.service" ];      # Restarted for as long as it fails, never given up on: a service that reaches systemd's limit of starts
       # puts its socket in the failed state, and a failed socket's port is free again.
       unitConfig.StartLimitIntervalSec = 0;
       serviceConfig = {
@@ -492,7 +493,11 @@ in
     # cannot override it. That file would hold for every account on the machine, so it is not put there: it is
     # kept here, and shown as /etc/claude-code only inside an agent's sandbox (the agent's service and `torq
     # agent run`, modules/agent.nix). A person's own Claude Code sees an /etc/claude-code with no settings in it.
-    environment.etc."torq/claude-code/managed-settings.json".text = builtins.toJSON { env = cfg.agentEnvironment; };
+    # And how long it keeps a conversation no one has touched (`torq agent history days`, ADR-060): Claude Code's
+    # own sweep deletes older transcripts (2.1.316: a few seconds after it starts, at most once a day). Set here,
+    # where the account cannot override it: Claude Code 2.1.316 then never skips the sweep for not knowing the value
+    # (it skips it where the value could also come from its organisation's settings and those could not be read).
+    environment.etc."torq/claude-code/managed-settings.json".text = builtins.toJSON { env = cfg.agentEnvironment; cleanupPeriodDays = config.torq.agent.history.days; };
     environment.etc."claude-code/README".text = ''
       TorqOS keeps no settings for Claude Code here: a Claude Code you run as yourself is not managed by it.
       Inside an agent's account this folder shows the agents' settings instead (/etc/torq/claude-code): the

@@ -2052,6 +2052,13 @@ Its §5 lists claims without a test.
      say), for any of the service's addresses, a file upload included. Each such request is a line of the
      record (what, when, how many bytes; for a request for messages, what was asked), but the record does
      not say whose key it was.
+   - **The model's service reaching the network for an agent is refused where the proxy can read the request**
+     (ADR-059, amended 2026-11-18): while the web is closed, a request for messages that names MCP servers, turns on
+     the MCP connector or carries the service's own tools is refused, whatever its credential. A request with its own
+     credential whose body the proxy cannot read (compressed, longer than 16 MiB, or the record's budget spent) is
+     passed unread, as before, so such a request can still have the service reach any host; one that would get the
+     person's key is refused. Anything else the service does for any key at its other addresses (files, batches'
+     results, its admin API with an admin key of the agent's own) is outside this check.
    - **What goes to an allowed site is not seen.** The record has the site's name and the time. An agent
      can send anything it can read to a listed site, and to any site where the web is on.
    - **A name is judged, then the address it turns out to be.** A listed name that an attacker's DNS points
@@ -2186,10 +2193,10 @@ Its §5 lists claims without a test.
      real.
 
 6zzy. **opencode as the engine: what is open (ADR-058, 2026-11-17).**
-   - **It answers nothing yet.** opencode with Anthropic needs an API key, and TorqOS gives it a placeholder: the
-     model refuses every request (401) until the proxy adds a key from a TorqOS secret (phase 4's next step). The
-     bridge says so, but only by inference: opencode 1.15.10 ends a refused question over ACP as answered, with
-     nothing said and no word used, so any refusal by the model (a limit, an outage) reads as "no API key yet".
+   - **It answers only with an API key** (since 2026-11-18, ADR-059: the person's own or the machine's, a TorqOS
+     secret the proxy adds; 6zzz). Without one the proxy answers 401 itself, and the bridge says what to do, but only
+     by inference: opencode 1.15.10 ends a refused question over ACP as answered, with nothing said and no word used,
+     so any refusal by the model (a limit, an outage, a key Anthropic refuses) reads as "no key".
    - **No plain `opencode` command.** `torq agent run --share <folder> -- opencode` is the way at a terminal; the
      person's standing instructions are given to it in the agent's service only, not at a terminal.
    - **Its own server's port is fenced by the service's control group, held in a set the fence's reload empties.**
@@ -2205,7 +2212,93 @@ Its §5 lists claims without a test.
    - **Its plugin library is asked of npm at every start**, which the proxy refuses and records (opencode has no
      switch for it, and goes on without).
    - **Its permissions are allowed by settings, not forced.** If opencode asks anyway, the bridge says no, and a
-     tool does not run; which of its tools then fail has not been seen with a real model (none answers it yet).
+     tool does not run; which of its tools then fail has not been seen with a real model (no real key has been used).
    - **Not seen with a real model**: tool use, a proposal through torq-mcp, a long answer, the title request it makes
      with its small model (the stand-in answers both). Each of those is unit-tested with lines in opencode's shape.
    - **Not seen on the laptop or a desktop**; not with more than one person's opencode running at once.
+
+6zzz. **A model's API key as a TorqOS secret, added by the model proxy: what is open (ADR-059, 2026-11-18).**
+   - **The key is as wide as the provider makes it.** The proxy adds it only to `POST /v1/messages` and
+     `/v1/messages/count_tokens`, to `api.anthropic.com`, for the agent its rule names; within that, the agent can
+     ask the model as much as it likes on the person's account. Spend is watched at the provider (its limits) and in
+     the record's tokens, not bounded by TorqOS.
+   - **A key held is used for up to 30 seconds after it is deleted, replaced or disallowed** (the proxy's memory,
+     `MODEL_KEY_SECONDS`). A key just set is used within 5 seconds (a "none" is kept that long).
+   - **The broker takes the agent's name from the model proxy** for a model key (the proxy has it from the kernel);
+     for an HTTPS use it reads the kernel itself. A compromised proxy could ask for any agent's model key; it
+     already holds every key it adds, and sees every request the agents make of their model.
+   - **Copies of the value that safe code cannot reach**: the broker's answer in the socket's buffers, serde's and
+     hyper's own copies (the header made for each request) are freed, not overwritten.
+   - **Only Anthropic, only for an engine TorqOS gives the placeholder (opencode).** A Claude Code with no sign-in of
+     its own is not given the placeholder, so is not given the key (it is signed in with `/login`). Another provider
+     is a new `Provider` (its host and header) and a word in the tree.
+   - **The service's rate-limit headers pass back** on answers to requests that got the key (the engine paces itself
+     by them): what is left of the person's limits is the agent's to read. `anthropic-organization-id` is dropped.
+   - **The service's own tools and MCP servers are refused while the web is closed**, and so is any tool type TorqOS
+     does not know as a client tool's (none, `custom`, Anthropic's `bash_…`, `text_editor_…`, `computer_…`,
+     `memory_…`): a new client tool of Anthropic's is refused until it is added. A body with a key named twice where
+     the proxy reads is refused whole. With the web open, all pass, and are recorded; 6zzx says what is not read.
+   - **A key looked up is shared out fairly but not bounded per agent**: one ask at a time for each agent, three of
+     the broker at once, a "none" kept 5 seconds; an agent asking for a key it does not have is answered from that.
+   - **No log of each hand-out but the record and the ledger**: each request names its key in the person's record,
+     and the ledger has each secret's first hand-out to each agent; a "none" is in the record (`no-key`) only.
+   - **Not seen with a real key or a real Anthropic**: the VM tests use a stand-in service (`tests/model-key.nix`,
+     `tests/agent-opencode.nix`). Not seen on the laptop or a desktop; the Secrets page's model rows are type-checked
+     only.
+6zzza. **What an agent keeps, bounded: what is not (ADR-060, 2026-11-18; amended 2026-11-22).**
+   - **Only on btrfs, and only where it is on.** The limit is a btrfs quota. On any other file system (the dev VM's
+     and most VM tests' ext4) there is none, and `show system agent` and the Agent page say so; an install from
+     TorqOS's image or ISO is btrfs. With `torq agent home limit off` there is none either.
+   - **Simple quotas cannot be taken back by TorqOS.** Turning them on sets a btrfs feature (an incompatible one)
+     that kernels before 6.7 cannot mount; nothing TorqOS does turns it off again, `off` included (it only stops
+     TorqOS turning quotas on). An administrator who wants it gone runs `btrfs quota disable /` by hand (not tried
+     here, nor whether that clears the feature).
+   - **What is still writable under `torq agent run`** (bubblewrap binds the whole root, as the agent): `/tmp`,
+     `/var/tmp`, `/dev/shm` and `/run/user` are its own tmpfs (memory, as big as the kernel allows a tmpfs: half
+     the memory, no cap of TorqOS's); the home (limited) and a folder the person shares (the person's, not under
+     the limit); and any folder on the disk an administrator has made writable by every account (none in TorqOS's
+     own configuration but `/var/tmp`, hidden). A clone into the home from any of them is refused (the agents'
+     seccomp filter); a write there is not counted against the home. In the agent's service: its home, what the
+     service keeps (256 MiB), and its own `/tmp`, `/var/tmp` and `/dev/shm` (1G each, memory).
+   - **A home that is a folder is converted only during a start of the machine**, and until then the agent does
+     not run (fail closed, said). A conversion needs room for a second copy of the home, and at most an hour
+     (`TimeoutStartSec`); past it, it is undone at the next run and tried again at the next start. Something found
+     in a place beside a staged tree that is not an empty folder is left as it is, and the agent does not run until
+     an administrator looks (journalctl -u torq-agent-homes; the staging folder `/var/lib/.torq-agent-homes`).
+   - **opencode's old conversations are deleted only where opencode is the engine**, by the agent's service at its
+     start; one begun with `torq agent run -- opencode` inside a git repository is that repository's (opencode keeps
+     a list of conversations per project) and is not listed from the agent's home, so it is never deleted. Its
+     database does not shrink when conversations go (SQLite, no `VACUUM`): the room is reused.
+   - **Claude Code's sweep is Claude Code's**: at most once a day, a few seconds after it starts, and only in a
+     process that lives that long (the bridge's does; a quick `claude -p` at a terminal does not). Not seen deleting
+     inside the agent's unit; seen by hand on the check host, outside any unit (the decision says how).
+   - **An agent's home is not in the broker's snapshots** of `/var/lib` (a subvolume of its own): an agent's
+     sign-in and conversations are not restored from them.
+   - **Not seen on the laptop**, nor on a disk that already had full (not simple) quotas on: the script keeps the
+     mode it finds, and the limit is the same command in both. The VM test's disk has the install's layout
+     (`/var/lib` the subvolume `@var-lib`), made by `mkfs.btrfs`, not by the image's own build.
+
+6zzzb. **A local model for the agents: what is open (ADR-061, 2026-11-24).** (6zzza is another branch's.)
+   - **Slow on a processor alone, and not seen fast.** On the check host (AVX, no AVX2) the 4B model reads about 13
+     tokens a second and writes about 6 with 4 threads: opencode's first question (its instructions and every tool,
+     about 7,000 tokens) is some eight minutes before the first word. The build picks AVX2 or AVX-512 where the
+     processor has them; no such machine has run it yet. No GPU is used (the unit has no devices).
+   - **The real models were not run under the unit or with opencode.** The VM test uses a tiny story model (stories260K,
+     1.2 MB, which cannot call a tool) for the route, the record, the fence and the real opencode's request; the 4B
+     model's tool call was seen by the brief, by hand, outside a unit. Whether opencode's tools work well with either
+     model, and how often a small model's tool call fails to parse, is not known.
+   - **One model for every person's agent, one question at a time.** A question waits behind another person's
+     agent's; llama.cpp keeps up to 1 GiB of earlier prompts of every agent in memory and reuses a prompt's beginning
+     where another's is the same, so the time an answer takes could tell one agent that another asked the same
+     beginning. No bound per agent but the proxy's (64 under way).
+   - **The model's account owns its directory**: a llama.cpp made to run code by what an agent sends could change the
+     directory's mode. It still has no network, and every program run as an agent has the directory hidden (both
+     sandboxes); the agent's account outside them never runs a program.
+   - **The file is in the system's closure** (2.5 GB or 1.1 GB): each machine that sets it downloads it from Hugging
+     Face when it builds, and a garbage collection keeps it while a system that names it is kept. Hugging Face down,
+     the build fails.
+   - **Two models in the list**, both Apache-2.0 and from the Qwen family; adding one is a change to TorqOS. The memory
+     limits are from one measurement of the 4B model (5.0 GB at 16384 tokens) and the smaller one's size, not measured.
+   - **The record reads the OpenAI shape as opencode and llama.cpp write it**, unit-tested with lines in that shape and
+     seen in the VM with llama.cpp's own answers; other fields of the shape (a refusal, audio, logprobs) are not read.
+   - **Not seen on the laptop or a desktop**; the Activity page's "local" words are type-checked only.
