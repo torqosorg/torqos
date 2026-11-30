@@ -24,6 +24,9 @@ pub const MAP: &[(&str, &str, bool)] = &[
     ("environment systemPackages", "system packages", true),
     ("users users <name> packages", "users <name> packages", true),
     ("users users <name> flatpaks", "users <name> flatpaks", false),
+    // A person's projects, the folders they give their agent (ADR-062 1): theirs alone, kept in their own file.
+    ("users users <name> agent project <name> folder", "users <name> agent project <name> folder", true),
+    ("users users <name> agent project <name> harness", "users <name> agent project <name> harness", true),
     // The old list of services (services.json): shown, and emptied, never added to (OLD_SERVICES).
     ("torq services enabled", "services", false),
 ];
@@ -63,10 +66,10 @@ pub fn shorthands_after(path: &[String], is_place: impl Fn(&[String]) -> bool) -
         if !alias || pat.len() != path.len() + 1 {
             continue;
         }
-        let mut name = None;
+        let mut names = Vec::new();
         let fits = pat.iter().zip(path).enumerate().all(|(i, (p, w))| match *p {
             "<name>" => {
-                name = Some(w.clone());
+                names.push(w.clone());
                 !is_place(&[&path[..i], std::slice::from_ref(w)].concat())
             }
             p => p == w,
@@ -75,7 +78,8 @@ pub fn shorthands_after(path: &[String], is_place: impl Fn(&[String]) -> bool) -
         if !fits || is_place(&[path.to_vec(), vec![next.clone()]].concat()) {
             continue;
         }
-        let real = nixos.split(' ').map(|p| if p == "<name>" { name.clone().unwrap_or_default() } else { p.to_string() }).collect::<Vec<_>>().join(" ");
+        let mut names = names.into_iter();
+        let real = nixos.split(' ').map(|p| if p == "<name>" { names.next().unwrap_or_default() } else { p.to_string() }).collect::<Vec<_>>().join(" ");
         out.push((next, hand.to_string(), real));
     }
     out
@@ -102,17 +106,18 @@ fn translate(words: &[String], from: usize, aliases_only: bool) -> Option<Vec<St
         if words.len() < a.len() {
             continue;
         }
-        let mut name = None;
+        let mut names = Vec::new();
         let ok = a.iter().zip(words).all(|(p, w)| {
             if *p == "<name>" {
-                name = Some(w.clone());
+                names.push(w.clone());
                 true
             } else {
                 p == w
             }
         });
         if ok {
-            let mut out: Vec<String> = b.iter().map(|p| if *p == "<name>" { name.clone().unwrap_or_default() } else { p.to_string() }).collect();
+            let mut names = names.into_iter();
+            let mut out: Vec<String> = b.iter().map(|p| if *p == "<name>" { names.next().unwrap_or_default() } else { p.to_string() }).collect();
             out.extend_from_slice(&words[a.len()..]);
             return Some(out);
         }
@@ -762,6 +767,30 @@ fn a_person_added_in_the_candidate_can_have_software_in_it() {
     x.set(&mut d, &w("users users alice packages btop")).unwrap();
     assert!(x.show(&d, &w("users users alice")).unwrap().contains("packages [ btop ];"));
     assert_eq!(x.delete(&mut d, &w("users users alice packages btop")).unwrap(), Deleted::Done);
+}
+
+/// ADR-062 1: a person's projects through the whole tree: set by their short name or by NixOS's, kept in their own
+/// file under `<project>.<setting>`, shown by NixOS's name, and deleted project by project.
+#[cfg(test)]
+#[test]
+fn a_persons_projects_are_kept_in_their_own_file() {
+    let (schema, tree) = (Schema::parse(include_str!("schema-fixture.json")).unwrap(), Tree::parse(include_str!("nixos-fixture.json")).unwrap());
+    let x = Whole { schema: &schema, tree: &tree };
+    let w = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+    let mut d = Data::default();
+    x.set(&mut d, &w("users dev agent project web folder /home/dev/code/web")).unwrap();
+    x.set(&mut d, &w("users users dev agent project notes folder /home/dev/notes")).unwrap();
+    let file = &d.config.files["users/dev/projects.json"];
+    assert_eq!(file.render(), "{\n  \"notes.folder\": \"/home/dev/notes\",\n  \"web.folder\": \"/home/dev/code/web\"\n}\n");
+    let shown = x.display_set(&d, &w("users users dev agent")).unwrap();
+    assert!(shown.contains("set users users dev agent project web folder /home/dev/code/web"), "{shown}");
+    // Not a folder's whole path: refused, in the words typed.
+    let e = format!("{:#}", x.set(&mut d, &w("users dev agent project web folder code/web")).unwrap_err());
+    assert!(e.contains("a folder's whole path"), "{e}");
+    // A harness only from those this machine enabled (the fixture's: none).
+    assert!(x.set(&mut d, &w("users dev agent project web harness claude-code")).is_err());
+    assert_eq!(x.delete(&mut d, &w("users dev agent project web")).unwrap(), Deleted::Done);
+    assert_eq!(d.config.files["users/dev/projects.json"].render(), "{\n  \"notes.folder\": \"/home/dev/notes\"\n}\n");
 }
 
 #[cfg(test)]

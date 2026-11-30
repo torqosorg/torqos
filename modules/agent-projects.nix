@@ -1,0 +1,94 @@
+# A person's projects (ADR-062 1): the folders they give their agent. `set users <you> agent project <name> folder
+# <path>` and `… harness <harness>` (short for `users users <you> agent project …`), kept in
+# users/<you>/projects.json (user tier, and theirs alone: no one else changes it, an administrator included, and no
+# agent proposes it: broker/src/policy.rs). Its shape, and that each folder is inside its person's home, are the
+# broker's to check (torq-wire's `projects`), before the change is committed. The agent's sessions read the file at
+# their start; nothing of the system is built from it, so a project is added without a build (the broker builds
+# nothing for it). The option below is NixOS's word for it, so the tree names it as it names everything; its value
+# is the file's, and only the file's.
+{ config, lib, ... }:
+
+let
+  cfg = config.torq.agent;
+  dir = config.torq.packages.configDir;
+  file = "users/<name>/projects.json";
+  harnesses = lib.attrNames (lib.filterAttrs (_: h: h.enable) cfg.harness);
+  called = { claude-code = "Claude Code"; opencode = "opencode"; };
+  # Each person's projects as their file says them: `{ <project> = { folder; harness; }; }` from its
+  # `<project>.<setting>` keys (an entry's name may hold a dot; a setting's never does).
+  fromFile = name:
+    let
+      path = dir + "/users/${name}/projects.json";
+      flat = if dir != null && builtins.pathExists path then lib.importJSON path else { };
+      split = k: let m = builtins.match "(.+)\\.([a-z]+)" k; in if m == null then throw "torq: users/${name}/projects.json: \"${k}\" names no project" else m;
+      byProject = lib.groupBy (k: lib.head (split k)) (lib.attrNames flat);
+    in
+    lib.mapAttrs (_: keys: lib.listToAttrs (map (k: lib.nameValuePair (lib.last (split k)) flat.${k}) keys)) byProject;
+  # The people whose folder of the configuration has a projects file (from the files, never from users.users: what
+  # sets that cannot depend on it).
+  usersDir = dir + "/users";
+  withFile = lib.filter (n: builtins.pathExists (usersDir + "/${n}/projects.json")) (lib.attrNames (lib.filterAttrs (_: t: t == "directory") (if dir != null && builtins.pathExists usersDir then builtins.readDir usersDir else { })));
+in
+{
+  options.users.users = lib.mkOption {
+    type = lib.types.attrsOf (lib.types.submodule {
+      options.agent.project = lib.mkOption {
+        type = lib.types.attrsOf (lib.types.submodule {
+          options.folder = lib.mkOption {
+            type = lib.types.str;
+            description = "Its folder: inside the person's home, not the home itself or a hidden folder of it, and not inside another project.";
+          };
+          options.harness = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = "The harness its sessions run: one this machine has enabled (torq agent harness).";
+          };
+        });
+        default = { };
+        description = ''
+          The folders this person gives their agent (ADR-062), by names of theirs: their agent works there, and
+          nowhere else of theirs. Kept in users/<name>/projects.json, which is theirs alone to change; set there
+          (`set users <you> agent project <name> folder <path>`), never in a NixOS file.
+        '';
+      };
+    });
+  };
+
+  config = {
+    users.users = lib.genAttrs withFile (n: { agent.project = fromFile n; });
+
+    # The value is the file's alone: a NixOS file that gives a person's agent a folder (an administrator's, say) is
+    # refused, so that no one but the person decides it.
+    assertions = lib.mapAttrsToList (n: u: {
+      assertion = u.agent.project == lib.mapAttrs (_: p: { harness = null; } // p) (fromFile n);
+      message = "users.users.${n}.agent.project: a person's projects are set in users/${n}/projects.json, by them (`set users ${n} agent project <name> folder <path>`), never in a NixOS file.";
+    }) config.users.users;
+
+    torq.schema = {
+      "users <name> agent" = { kind = "container"; help = "Your agent: the folders you give it"; tier = "user"; };
+      "users <name> agent project" = {
+        kind = "list";
+        help = "A folder you give your agent, by a name of yours: it works there, and nowhere else of yours";
+        tier = "user";
+        type = "project";
+      };
+      "users <name> agent project <name>" = { kind = "container"; help = "One of your projects"; tier = "user"; };
+      "users <name> agent project <name> folder" = {
+        kind = "leaf";
+        help = "Its folder: inside your home, not the home itself or a hidden folder of it, and not inside another project";
+        inherit file;
+        key = "folder";
+        tier = "user";
+        type = "folder";
+      };
+      "users <name> agent project <name> harness" = {
+        kind = "leaf";
+        help = "The harness its sessions run (one this machine has enabled: torq agent harness)";
+        inherit file;
+        key = "harness";
+        tier = "user";
+        values = lib.genAttrs harnesses (h: called.${h} or h);
+      };
+    };
+  };
+}

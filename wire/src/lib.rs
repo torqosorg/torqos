@@ -11,6 +11,7 @@ pub mod activity;
 pub mod agent;
 pub mod clean;
 pub mod peer;
+pub mod projects;
 pub mod desktop;
 pub mod home;
 pub mod releases;

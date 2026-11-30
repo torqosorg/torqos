@@ -204,7 +204,7 @@ impl<'a> Scheduler<'a> {
             bail!("refused: proposal {proposal_seq} is an agent's, or was made from untrusted text: it is read and applied by a person who is there, not at a set time");
         }
         // Refused now, not at its time (where applying checks it again).
-        crate::policy::check_secret_rules(p.body.data["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()), approved_by)?;
+        crate::policy::check_personal(p.body.data["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()), approved_by)?;
         let base = p.body.data["base"].as_str().context("refused: a scheduled change says the commit it was prepared against (its base)")?.to_string();
         let diff = b.proposal_text(&p, "diff")?;
         // On a configuration moved on from its base, only if it still does exactly what was shown
