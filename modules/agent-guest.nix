@@ -57,6 +57,18 @@ let
       '';
     };
 
+    # Its one way out (ADR-062 4): the model proxy, at the address the agents know (127.0.0.1:7801), carried over
+    # vsock to the host, where the proxy names the project by this VM's unit (never by what is said here).
+    systemd.services.torq-proxy-forward = {
+      description = "The model proxy, at 127.0.0.1:7801, over vsock to the host";
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig = {
+        ExecStart = "${pkgs.socat}/bin/socat TCP-LISTEN:7801,bind=127.0.0.1,fork,reuseaddr VSOCK-CONNECT:2:7801";
+        Restart = "always";
+      };
+    };
+    networking.proxy = { default = "http://127.0.0.1:7801"; noProxy = "127.0.0.1,localhost"; };
+
     # Prebuilt programs run (npm's native modules, wheels, rustup, Playwright's browsers).
     programs.nix-ld.enable = true;
     environment.systemPackages = with pkgs; [ git coreutils bashInteractive socat ];
@@ -137,7 +149,7 @@ in
         User = agent;
         Group = agent;
         SupplementaryGroups = [ "kvm" ];
-        ExecStart = "${cfg.package}/bin/torq-project-vm --guest /etc/torq/agent-guest.json --project /run/torq-project-vm --state /var/lib/${agent}/projects/%i";
+        ExecStart = "${cfg.package}/bin/torq-project-vm --guest /etc/torq/agent-guest.json --project /run/torq-project-vm --state /var/lib/${agent}/projects/%i --proxy /run/torq-model-proxy/projects.sock";
         # The folder root bound, and its path, at a place of the unit's own: nothing else of the person's.
         BindPaths = [ "/run/torq-project/${person}/%i:/run/torq-project-vm" ];
         ProtectHome = true;

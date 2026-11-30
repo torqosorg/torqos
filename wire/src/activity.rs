@@ -73,6 +73,9 @@ pub struct Request {
     /// The agent's account, by the kernel's word, and the person it serves.
     pub agent: String,
     pub person: String,
+    /// The project whose VM asked (ADR-062 4), where one did: named by the kernel (its unit), never by the caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// The engine's own name for the conversation (`x-claude-code-session-id`), if it gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -259,6 +262,9 @@ pub struct Connect {
     pub time: String,
     pub agent: String,
     pub person: String,
+    /// The project whose VM asked (ADR-062 4), where one did: named by the kernel (its unit), never by the caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// The site's name as the agent gave it, and the port.
     pub host: String,
     pub port: u16,
@@ -409,7 +415,7 @@ mod tests {
 
     #[test]
     fn the_other_lines_are_these_bytes() {
-        let c = Entry { v: VERSION, line: Line::Connect(Connect { time: "t".into(), agent: "torq-agent-bob".into(), person: "bob".into(), host: "example.org".into(), port: 443, allowed: false, why: Why::NotListed, reached: None }) };
+        let c = Entry { v: VERSION, line: Line::Connect(Connect { time: "t".into(), agent: "torq-agent-bob".into(), person: "bob".into(), project: None, host: "example.org".into(), port: 443, allowed: false, why: Why::NotListed, reached: None }) };
         let s = serde_json::to_string(&c).unwrap();
         assert_eq!(s, r#"{"v":1,"kind":"connect","time":"t","agent":"torq-agent-bob","person":"bob","host":"example.org","port":443,"allowed":false,"why":"not-listed"}"#);
         assert_eq!(serde_json::from_str::<Entry>(&s).unwrap(), c);

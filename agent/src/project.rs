@@ -61,6 +61,8 @@ pub struct Start {
     /// Where its disks and sockets are kept (the agent's, in its home).
     pub state: PathBuf,
     pub memory_mib: u64,
+    /// The model proxy's socket for projects (ADR-062 4), which the guest's port `PROXY_PORT` reaches: none, no way out.
+    pub proxy: Option<String>,
     pub cpus: u32,
 }
 
@@ -69,6 +71,9 @@ pub const STORE_SOCKET: &str = "store.sock";
 pub const PROJECT_SOCKET: &str = "project.sock";
 pub const VSOCK: &str = "vsock.sock";
 pub const API: &str = "api.sock";
+/// The guest's port for the model proxy: where cloud-hypervisor connects for it, `<VSOCK>_<port>`, is linked to the
+/// proxy's socket for projects.
+pub const PROXY_PORT: u32 = 7801;
 
 impl Start {
     fn at(&self, name: &str) -> String {
@@ -177,7 +182,7 @@ mod tests {
         Guest::parse(r#"{"kernel":"/nix/store/k/vmlinux","initrd":"/nix/store/i/initrd","cmdline":"console=ttyS0 init=/nix/store/t/init","volumes":[{"image":"store.img","label":"torq-store","size":65536},{"image":"var.img","label":"torq-var","size":65536}],"toplevel":"/nix/store/t"}"#).unwrap()
     }
     fn start() -> Start {
-        Start { folder: "/home/alice/My Projects/web".into(), share: "/run/torq-project-vm/folder".into(), store: "/nix/store".into(), state: "/var/lib/torq-agent-alice/projects/web".into(), memory_mib: 6144, cpus: 4 }
+        Start { folder: "/home/alice/My Projects/web".into(), share: "/run/torq-project-vm/folder".into(), store: "/nix/store".into(), state: "/var/lib/torq-agent-alice/projects/web".into(), memory_mib: 6144, proxy: None, cpus: 4 }
     }
 
     #[test]

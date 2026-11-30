@@ -168,7 +168,7 @@ async fn proxy_at(model: SocketAddr, an_agent: bool, policy: Policy, dial: Dial,
     for person in ["alice", "bob"] {
         std::fs::create_dir(record.path().join(person)).unwrap();
     }
-    let agents: HashMap<u32, Agent> = if an_agent { [(me(), Agent { account: "torq-agent-alice".into(), person: "alice".into() })].into() } else { HashMap::new() };
+    let agents: HashMap<u32, Agent> = if an_agent { [(me(), Agent { account: "torq-agent-alice".into(), person: "alice".into(), project: None })].into() } else { HashMap::new() };
     let key = StandInKey::default();
     let proxy = Arc::new(Proxy {
         agents,
@@ -183,6 +183,7 @@ async fn proxy_at(model: SocketAddr, an_agent: bool, policy: Policy, dial: Dial,
         conversations: Mutex::default(),
         keys: torq_model_proxy::key::Keys::new(stand_in_keys(key.clone()), Duration::from_millis(300), Duration::ZERO),
         local,
+        projects: None,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap();
@@ -510,6 +511,7 @@ async fn a_service_whose_certificate_no_authority_signed_is_not_spoken_to() {
         conversations: Mutex::default(),
         keys: torq_model_proxy::key::Keys::new(stand_in_keys(Arc::default()), Duration::from_secs(30), Duration::ZERO),
         local: None,
+        projects: None,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     p.at = listener.local_addr().unwrap();
@@ -835,7 +837,7 @@ fn the_agents_are_the_accounts_the_machine_says_and_nothing_else() {
     let passwd = "root:x:0:0::/root:/bin/sh\ntorq-agent-alice:x:994:991:alice's agent:/var/lib/torq-agent-alice:/run/current-system/sw/bin/nologin\nalice:x:1000:100::/home/alice:/bin/zsh\ntorq-agent-root:x:0:0::/:/bin/sh\ntorq-agent-carol:x:1001:100::/home/c:/bin/sh\n";
     let map = |pairs: &[(&str, &str)]| pairs.iter().map(|(a, p)| (a.to_string(), p.to_string())).collect::<BTreeMap<_, _>>();
     let ok = agents_by_uid(passwd, &map(&[("torq-agent-alice", "alice")])).unwrap();
-    assert_eq!(ok.get(&994), Some(&Agent { account: "torq-agent-alice".into(), person: "alice".into() }));
+    assert_eq!(ok.get(&994), Some(&Agent { account: "torq-agent-alice".into(), person: "alice".into(), project: None }));
     assert_eq!(ok.len(), 1);
     for (account, person, why) in [
         ("torq-agent-bob", "bob", "not an account on this machine"),
@@ -871,7 +873,7 @@ async fn by_hand() {
     let port: u16 = std::env::var("TORQ_BY_HAND_PORT").expect("TORQ_BY_HAND_PORT").parse().unwrap();
     let hosts = std::env::var("TORQ_BY_HAND_HOSTS").unwrap_or_default().split(',').filter(|h| !h.is_empty()).map(String::from).collect();
     let proxy = Arc::new(Proxy {
-        agents: [(me(), Agent { account: "torq-agent-alice".into(), person: "alice".into() })].into(),
+        agents: [(me(), Agent { account: "torq-agent-alice".into(), person: "alice".into(), project: None })].into(),
         policy: Policy { hosts, web: false, model: torq_model_proxy::MODEL.into() },
         upstream: Upstream { name: torq_model_proxy::MODEL.into(), at: format!("{}:443", torq_model_proxy::MODEL), tls: tls(Path::new(torq_model_proxy::AUTHORITIES)).unwrap() },
         recorder: record::Recorder::new(record, record::Bounds::default()),
@@ -883,6 +885,7 @@ async fn by_hand() {
         conversations: Mutex::default(),
         keys: torq_model_proxy::key::Keys::new(torq_model_proxy::key::broker(), Duration::from_secs(torq_wire::secrets::MODEL_KEY_SECONDS), Duration::from_secs(torq_model_proxy::key::NONE_SECONDS)),
         local: None,
+        projects: None,
     });
     proxy.serve(TcpListener::bind(("127.0.0.1", port)).await.unwrap()).await.unwrap();
 }

@@ -35,13 +35,20 @@ let
   address = "http://127.0.0.1:${toString cfg.port}";
   # What the proxy is told (proxy/src/lib.rs, `Settings`). Named in the unit by its store path, so a change
   # of any of it restarts the proxy.
-  settings = pkgs.writeText "torq-model-proxy.json" (builtins.toJSON {
+  settings = pkgs.writeText "torq-model-proxy.json" (builtins.toJSON ({
     inherit (cfg) port;
     inherit agents;
     inherit (net) hosts web;
     # Whether a local model answers here (modules/local-model.nix, ADR-061): where it is, the proxy's own constant.
     local = config.torq.localModel.socket != null;
-  });
+    # Projects' VMs (ADR-062 4), where a harness is enabled: served on a socket of their own (below), the web as the
+    # owner says for them.
+  } // lib.optionalAttrs projectsServed {
+    projects.web = config.torq.agent.projects.web;
+  }));
+  # Where projects' VMs reach the proxy (ADR-062 4): where a harness is enabled, as their VMs are (modules/agent-guest.nix).
+  projectsServed = lib.any (h: h.enable) (lib.attrValues config.torq.agent.harness);
+  projectsSocket = "/run/torq-model-proxy/projects.sock";
   secretsPort = 7800; # wire/src/secrets.rs, `PORT`
   nft = lib.getExe pkgs.nftables;
   quoted = names: lib.concatMapStringsSep ", " (n: "\"${n}\"") names;
@@ -353,7 +360,11 @@ in
       description = "TorqOS model proxy: its port, held for it (ADR-057)";
       wantedBy = [ "sockets.target" ];
       socketConfig = {
-        ListenStream = "127.0.0.1:${toString cfg.port}";
+        # Its port; and where a harness is enabled, projects' socket, the second handed over (ADR-062 4). Anyone may
+        # connect to that: the proxy serves only a connection whose process is in a project's VM's unit, by the kernel's
+        # word, and turns every other away (proxy/src/project.rs).
+        ListenStream = [ "127.0.0.1:${toString cfg.port}" ] ++ lib.optional projectsServed projectsSocket;
+        SocketMode = "0666";
         Accept = false;
       };
     };

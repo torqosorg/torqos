@@ -2,7 +2,7 @@
 //! formatted) at its first start; the host's store and the project's folder each served by a virtiofsd of its own;
 //! then cloud-hypervisor, until the guest powers off or is stopped. Any of the three ending ends the others.
 //!
-//!   torq-project-vm --guest <file> (--folder <path> | --project <dir>) --state <dir> [--memory <MiB>] [--cpus <n>] [--store <dir>]
+//!   torq-project-vm --guest <file> (--folder <path> | --project <dir>) --state <dir> [--memory <MiB>] [--cpus <n>] [--store <dir>] [--proxy <socket>]
 //!
 //! What the project is, whose, and whether its folder may be given, are decided before this runs (the service that
 //! starts it); this runs what it is given, as the account it is run as.
@@ -55,6 +55,15 @@ fn run() -> Result<()> {
             std::fs::remove_file(&p).with_context(|| format!("removing {}", p.display()))?;
         }
     }
+    // The guest's one way out (ADR-062 4): its port for the model proxy, linked to the proxy's socket for projects,
+    // which names the project by this unit, not by anything the guest says. None given, none made.
+    let way_out = start.state.join(format!("{}_{}", project::VSOCK, project::PROXY_PORT));
+    if std::fs::symlink_metadata(&way_out).is_ok() {
+        std::fs::remove_file(&way_out).with_context(|| format!("removing {}", way_out.display()))?;
+    }
+    if let Some(proxy) = &start.proxy {
+        std::os::unix::fs::symlink(proxy, &way_out).with_context(|| format!("linking {} to {proxy}", way_out.display()))?;
+    }
     let mut children: Vec<Child> = Vec::new();
     let result = (|| -> Result<(usize, std::process::ExitStatus)> {
         for (args, socket) in start.virtiofsd().into_iter().zip([project::STORE_SOCKET, project::PROJECT_SOCKET]) {
@@ -99,7 +108,7 @@ fn run() -> Result<()> {
 /// the machine's memory, and all its processors (ADR-062 8: nothing to set).
 fn args(a: Vec<String>) -> Result<(PathBuf, Start)> {
     let mut it = a.into_iter();
-    let (mut guest, mut folder, mut project, mut state, mut memory, mut cpus, mut store) = (None, None, None, None, None, None, None);
+    let (mut guest, mut folder, mut project, mut state, mut memory, mut cpus, mut store, mut proxy) = (None, None, None, None, None, None, None, None);
     while let Some(k) = it.next() {
         let v = it.next().with_context(|| format!("{k}: needs a value"))?;
         let slot = match k.as_str() {
@@ -110,7 +119,8 @@ fn args(a: Vec<String>) -> Result<(PathBuf, Start)> {
             "--memory" => &mut memory,
             "--cpus" => &mut cpus,
             "--store" => &mut store,
-            _ => bail!("usage: torq-project-vm --guest <file> (--folder <path> | --project <dir>) --state <dir> [--memory <MiB>] [--cpus <n>] [--store <dir>] ({k}?)"),
+            "--proxy" => &mut proxy,
+            _ => bail!("usage: torq-project-vm --guest <file> (--folder <path> | --project <dir>) --state <dir> [--memory <MiB>] [--cpus <n>] [--store <dir>] [--proxy <socket>] ({k}?)"),
         };
         if slot.replace(v).is_some() {
             bail!("{k}: given twice");
@@ -136,7 +146,7 @@ fn args(a: Vec<String>) -> Result<(PathBuf, Start)> {
     };
     Ok((
         need(guest, "--guest")?.into(),
-        Start { folder, share, store: store.unwrap_or_else(|| "/nix/store".into()), state: need(state, "--state")?.into(), memory_mib, cpus },
+        Start { folder, share, store: store.unwrap_or_else(|| "/nix/store".into()), state: need(state, "--state")?.into(), memory_mib, cpus, proxy },
     ))
 }
 

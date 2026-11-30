@@ -47,9 +47,16 @@ impl Policy {
         self.hosts.iter().any(|e| names(e, site))
     }
 
-    /// Whether an agent may ask for `host` on `port`, and why. (The address the name turns out to be is
+    /// Whether an agent may ask for `host` on `port`, and why, the web open or closed to it as the owner says for
+    /// the agents (`web`). (The address the name turns out to be is
     /// judged after: `address_ok`.)
     pub fn decide(&self, host: &str, port: u16) -> (bool, Why) {
+        self.decide_with(host, port, self.web)
+    }
+
+    /// The same, the web open or closed as `web` says: a project's session's, which the owner sets apart from the
+    /// agents' (ADR-062 4: `torq agent projects web`, open unless they close it).
+    pub fn decide_with(&self, host: &str, port: u16, web: bool) -> (bool, Why) {
         let Some(site) = site(host) else { return (false, Why::NotAName) };
         if port != HTTPS {
             return (false, Why::NotHttps);
@@ -64,7 +71,7 @@ impl Policy {
         if SIGN_IN.contains(&site.as_str()) {
             return (true, Why::SignIn);
         }
-        if self.web {
+        if web {
             return (true, Why::Web);
         }
         (false, Why::NotListed)

@@ -30,6 +30,19 @@ let
   withFile = lib.filter (n: builtins.pathExists (usersDir + "/${n}/projects.json")) (lib.attrNames (lib.filterAttrs (_: t: t == "directory") (if dir != null && builtins.pathExists usersDir then builtins.readDir usersDir else { })));
 in
 {
+  options.torq.agent.projects.web = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = ''
+      Whether a project's session reaches the web (ADR-062 4): every site written down in the record under the
+      project's name (`show system agent activity`). On by default: building, testing and fetching need it, and what
+      the VM keeps apart is everything outside the project (the person's home, their keys, the machine, other
+      projects); inside it, the agent has the project's data whatever its network. Off: only the sites the
+      agents may reach (`torq agent network hosts`), as for an agent outside a project. An administrator's
+      setting; never an agent's to propose.
+    '';
+  };
+
   options.users.users = lib.mkOption {
     type = lib.types.attrsOf (lib.types.submodule {
       options.agent.project = lib.mkOption {

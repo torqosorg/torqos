@@ -9,6 +9,8 @@
 # - refused, saying why, before anything runs: a project the person's file does not name; a folder reached through
 #   a link (one put where the folder was, to ~/.ssh); a folder in the home that is not the person's own; another
 #   person's project, asked for in one's own unit;
+# - its one way out is the model proxy's socket for projects, which names the project by its unit (the record says
+#   so) and turns away the same agent outside a project's unit;
 # - stopped, the bind is undone and its place removed.
 { pkgs, self }:
 
@@ -24,6 +26,9 @@ let
     ${pkgs.coreutils}/bin/ls -A /run/torq-project-vm/folder > "$state/sees" 2>&1
     { ${pkgs.coreutils}/bin/ls -la /run/torq-project-vm /run/torq-project-vm/folder; ${pkgs.coreutils}/bin/cat /proc/self/mountinfo; } > "$state/debug" 2>&1
     ${pkgs.coreutils}/bin/cat /run/torq-project-vm/path > "$state/path"
+    # The guest's way out, as cloud-hypervisor makes it for a connection to its port 7801 (held open while the answer
+    # comes, as a guest's is: a caller that closes its side is taken as gone).
+    { printf 'CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\n\r\n'; ${pkgs.coreutils}/bin/sleep 45; } | ${pkgs.coreutils}/bin/timeout 60 ${pkgs.socat}/bin/socat -d -d -t 50 - UNIX-CONNECT:"$state/vsock.sock_7801" > "$state/proxy-answer" 2>&1
     { ${pkgs.coreutils}/bin/ls -A /home 2>&1; ${pkgs.coreutils}/bin/ls /home/alice 2>&1; } > "$state/home"
     exec ${pkgs.coreutils}/bin/sleep infinity
   '';
@@ -45,15 +50,18 @@ pkgs.testers.runNixOSTest {
     # The guest, standing in: nothing boots it here, but its disk is made.
     torq.agent.guest = lib.mkForce { kernel = "/nowhere/vmlinux"; initrd = "/nowhere/initrd"; cmdline = "console=ttyS0"; volumes = [ { image = "var.img"; label = "torq-var"; size = 16; } ]; };
     torq.agent.projectPrograms.TORQ_CLOUD_HYPERVISOR = "${standIn}";
-    environment.systemPackages = [ pkgs.acl ];
+    environment.systemPackages = [ pkgs.acl pkgs.socat ];
     # (No one logs in to this test machine: its script is root.)
     users.allowNoPasswordLogin = true;
     # A quarter of it, the VM's memory when nothing is set: past the launcher's least (256 MiB).
     virtualisation.memorySize = 2048;
+    # The site the guest asks for, at a public address (TEST-NET-3) this machine, with no network, never reaches:
+    # allowed, recorded, not reached.
+    networking.extraHosts = "203.0.113.1 example.org";
   };
 
   testScript = ''
-    import base64
+    import base64, json
     machine.wait_for_unit("multi-user.target")
     projects = "/var/lib/torq/config/users/alice/projects.json"
     machine.succeed("mkdir -p /var/lib/torq/config/users/alice /var/lib/torq/config/users/bob")
@@ -68,7 +76,8 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a project starts in its unit, as the agent, its folder shared at a place of the unit's own"):
         machine.succeed("systemctl start 'torq-project-alice@web.service'")
-        machine.wait_until_succeeds(f"test -s {state}/home", timeout=60)
+        # (The proxy waits up to 30 s for the site, which this machine, with no network, never reaches.)
+        machine.wait_until_succeeds(f"test -s {state}/home", timeout=120)
         who = machine.succeed(f"cat {state}/who").strip()
         assert who == "torq-agent-alice", who
         sees = machine.succeed(f"cat {state}/sees")
@@ -85,6 +94,19 @@ pkgs.testers.runNixOSTest {
         assert all(l.split()[0] == "torq-agent-alice" for l in procs.splitlines()), procs
         assert "--sandbox=namespace" in procs, procs
 
+
+    with subtest("its way out: the model proxy, which names the project by its unit; anything else there is turned away"):
+        answer = machine.succeed(f"cat {state}/proxy-answer")
+        # Allowed, and not reached: this test machine has no network.
+        assert "HTTP/1.1 502" in answer, "answer: " + repr(answer) + machine.succeed(f"ls -la {state} /run/torq-model-proxy; ss -xlp | grep torq; journalctl -b -u torq-model-proxy -o cat | tail -20")
+        link = machine.succeed(f"readlink {state}/vsock.sock_7801").strip()
+        assert link == "/run/torq-model-proxy/projects.sock", link
+        lines = [json.loads(l) for l in machine.succeed("cat /var/lib/torq-model-proxy/alice/*.jsonl").splitlines()]
+        reached = [l for l in lines if l.get("host") == "example.org"]
+        assert len(reached) == 1 and reached[0]["project"] == "web" and reached[0]["allowed"] and reached[0]["why"] == "web" and reached[0]["agent"] == "torq-agent-alice", lines
+        # The same agent, outside a project's unit: no project, so not served there.
+        _, out = machine.execute("printf 'CONNECT example.org:443 HTTP/1.1\\r\\n\\r\\n' | runuser -u torq-agent-alice -- timeout 10 socat -d -d -t 5 - UNIX-CONNECT:/run/torq-model-proxy/projects.sock 2>&1")
+        assert "HTTP/1.1 403" in out and "the caller is none" in out, out + machine.succeed("journalctl -b -u torq-model-proxy -o cat | tail -5")
     with subtest("nothing of any home is seen from the unit, and the bound folder is root's outside it"):
         seen = machine.succeed(f"cat {state}/home")
         assert "alice" not in seen.splitlines()[0:1] and ".ssh" not in seen and "My Code" not in seen, seen
