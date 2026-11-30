@@ -11,7 +11,10 @@
 #   person's project, asked for in one's own unit;
 # - its one way out is the model proxy's socket for projects, which names the project by its unit (the record says
 #   so) and turns away the same agent outside a project's unit;
-# - stopped, the bind is undone and its place removed.
+# - a session's way in: the session folder is the person's and their agent's alone, the bridge in it reaches the guest's
+#   sshd through the VM's vsock, with this start's key; the person starts and stops their project's VM (polkit), and
+#   another person does neither;
+# - stopped, the bind is undone and its place, and the session folder, removed.
 { pkgs, self }:
 
 let
@@ -22,6 +25,9 @@ let
     for a in "$@"; do [ "$prev" = --api-socket ] && api=$a; prev=$a; done
     state=$(${pkgs.coreutils}/bin/dirname "$api")
     printf '%s\n' "$@" > "$state/args"
+    # Its vsock socket, as cloud-hypervisor's hybrid vsock answers a host's connection: `CONNECT <port>`, `OK <port>`; the
+    # guest standing in says what it was asked.
+    ${pkgs.socat}/bin/socat UNIX-LISTEN:"$state/vsock.sock",fork SYSTEM:'read l; echo "OK 1"; echo "guest got: $l"' &
     ${pkgs.coreutils}/bin/id -un > "$state/who"
     ${pkgs.coreutils}/bin/ls -A /run/torq-project-vm/folder > "$state/sees" 2>&1
     { ${pkgs.coreutils}/bin/ls -la /run/torq-project-vm /run/torq-project-vm/folder; ${pkgs.coreutils}/bin/cat /proc/self/mountinfo; } > "$state/debug" 2>&1
@@ -75,7 +81,8 @@ pkgs.testers.runNixOSTest {
     state = "/var/lib/torq-agent-alice/projects/web"
 
     with subtest("a project starts in its unit, as the agent, its folder shared at a place of the unit's own"):
-        machine.succeed("systemctl start 'torq-project-alice@web.service'")
+        # Started by alice herself: her own project's unit is hers to start (polkit), no administrator needed.
+        machine.succeed("su - alice -c \"systemctl start torq-project-alice@web.service\"")
         # (The proxy waits up to 30 s for the site, which this machine, with no network, never reaches.)
         machine.wait_until_succeeds(f"test -s {state}/home", timeout=120)
         who = machine.succeed(f"cat {state}/who").strip()
@@ -86,7 +93,7 @@ pkgs.testers.runNixOSTest {
         assert path.strip() == "/home/alice/My Code/web", path
         args = machine.succeed(f"cat {state}/args").splitlines()
         coded = base64.b64encode(b"/home/alice/My Code/web").decode()
-        assert f"oem_strings=[io.systemd.credential.binary:torq.folder={coded}]" in args, args
+        assert any(a.startswith("oem_strings=[") and f"io.systemd.credential.binary:torq.folder={coded}" in a for a in args), args
         assert f"socket={state}/project.sock,tag=project" in args, args
         # virtiofsd, the real one, as the agent, serving the bound folder (not the home's path).
         procs = machine.succeed("ps -eo user:20,args | grep '[v]irtiofsd'")
@@ -107,6 +114,26 @@ pkgs.testers.runNixOSTest {
         # The same agent, outside a project's unit: no project, so not served there.
         _, out = machine.execute("printf 'CONNECT example.org:443 HTTP/1.1\\r\\n\\r\\n' | runuser -u torq-agent-alice -- timeout 10 socat -d -d -t 5 - UNIX-CONNECT:/run/torq-model-proxy/projects.sock 2>&1")
         assert "HTTP/1.1 403" in out and "the caller is none" in out, out + machine.succeed("journalctl -b -u torq-model-proxy -o cat | tail -5")
+
+    with subtest("a session's way in: the person's and their agent's alone; the bridge reaches the guest's sshd"):
+        session = "/run/torq-session/alice/web"
+        mode = machine.succeed(f"stat -c %U:%a {session}; ls -la {session}")
+        # (Its group bits show the ACL's mask, r-x: the folder's own group has nothing, below.)
+        assert mode.startswith("torq-agent-alice:750"), mode
+        acl = machine.succeed(f"getfacl -p {session}")
+        assert "user:alice:r-x" in acl and "group::---" in acl and "other::---" in acl and "user:bob" not in acl, acl
+        key = machine.succeed(f"su - alice -c 'head -c 35 {session}/key'")
+        assert key.startswith("-----BEGIN OPENSSH PRIVATE KEY-----"), key
+        out = machine.succeed(f"su - alice -c 'timeout 10 socat -t 2 - UNIX-CONNECT:{session}/session.sock < /dev/null'")
+        assert "guest got: CONNECT 22" in out, out
+        # The key the guest was given is this start's.
+        coded = base64.b64encode(machine.succeed(f"cat {session}/key.pub").strip().encode()).decode()
+        assert f"io.systemd.credential.binary:torq.ssh={coded}" in machine.succeed(f"cat {state}/args"), "the guest's key"
+        machine.fail(f"su - bob -c 'ls {session}'")
+        machine.fail(f"su - bob -c 'cat {session}/key'")
+        # Nor does bob start or stop alice's project.
+        machine.fail("su - bob -c 'systemctl stop torq-project-alice@web.service'")
+        machine.succeed("systemctl is-active torq-project-alice@web.service")
     with subtest("nothing of any home is seen from the unit, and the bound folder is root's outside it"):
         seen = machine.succeed(f"cat {state}/home")
         assert "alice" not in seen.splitlines()[0:1] and ".ssh" not in seen and "My Code" not in seen, seen
@@ -120,10 +147,11 @@ pkgs.testers.runNixOSTest {
         assert "torq-var" in machine.succeed(f"${pkgs.e2fsprogs}/bin/dumpe2fs -h {state}/var.img 2>/dev/null | grep 'volume name'")
 
     with subtest("stopped: the bind undone, its place removed"):
-        machine.succeed("systemctl stop 'torq-project-alice@web.service'")
+        machine.succeed("su - alice -c \"systemctl stop torq-project-alice@web.service\"")
         # (Root's part stops once the VM's unit no longer needs it.)
         machine.wait_until_fails("findmnt /run/torq-project/alice/web/folder", timeout=30)
         machine.fail("test -e /run/torq-project/alice/web")
+        machine.fail("test -e /run/torq-session/alice/web")
         machine.succeed("test -e \"/home/alice/My Code/web/main.rs\"")
 
     def refused(unit, why):

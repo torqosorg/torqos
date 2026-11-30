@@ -32,6 +32,9 @@ use std::process::Command;
 const CONFIG: &str = "/var/lib/torq/config";
 /// Where each project's folder is bound while its VM runs: root's alone.
 const RUN: &str = "/run/torq-project";
+/// Where each project's session folder is (ADR-062 10): `<person>/<project>`, the person's agent's, which only that person
+/// may also enter (an ACL): the bridge to the guest's sshd and this start's key, the launcher's.
+const SESSIONS: &str = "/run/torq-session";
 
 fn main() {
     if let Err(e) = run(&std::env::args().skip(1).collect::<Vec<_>>()) {
@@ -47,10 +50,11 @@ fn run(args: &[String]) -> Result<()> {
     }
     let mount = program("TORQ_MOUNT")?;
     let umount = program("TORQ_UMOUNT")?;
+    let session = Path::new(SESSIONS).join(person).join(project);
     let place = Path::new(RUN).join(person).join(project);
     match act.as_str() {
-        "start" => start(person, project, &place, &mount, &umount),
-        "stop" => stop(&place, &umount),
+        "start" => start(person, project, &place, &mount, &umount).and_then(|()| session_folder(person, &session)),
+        "stop" => stop(&place, &umount).and(remove(&session)),
         _ => bail!("usage: torq-project-prepare start|stop <person> <project>"),
     }
 }
@@ -92,6 +96,34 @@ fn stop(place: &Path, umount: &Path) -> Result<()> {
     }
     match std::fs::remove_dir_all(place) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("removing {}", place.display())),
+        _ => Ok(()),
+    }
+}
+
+/// The project's session folder, made new (what an earlier run left removed first): the agent's own (the launcher
+/// makes the bridge and the key there), mode 0700, and the person's to enter and read by an ACL. Its parent is root's.
+fn session_folder(person: &str, dir: &Path) -> Result<()> {
+    let passwd = std::fs::read_to_string("/etc/passwd").context("reading /etc/passwd")?;
+    let agent = format!("torq-agent-{person}");
+    let (uid, gid) = passwd
+        .lines()
+        .find_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            (f.len() >= 7 && f[0] == agent).then(|| Some((f[2].parse::<u32>().ok()?, f[3].parse::<u32>().ok()?))).flatten()
+        })
+        .with_context(|| format!("{person} has no agent account ({agent})"))?;
+    remove(dir)?;
+    let parent = dir.parent().context("no parent")?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o755).create(parent).context("making the sessions' folder")?;
+    std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+    std::os::unix::fs::chown(dir, Some(uid), Some(gid))?;
+    sh(Command::new(program("TORQ_SETFACL")?).args(["-m", &format!("u:{person}:rx")]).arg(dir))
+}
+
+/// `dir` and what is in it, gone (links in it are removed, never followed); nothing there, nothing to do.
+fn remove(dir: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("removing {}", dir.display())),
         _ => Ok(()),
     }
 }

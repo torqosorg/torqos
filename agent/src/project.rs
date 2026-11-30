@@ -63,6 +63,9 @@ pub struct Start {
     pub memory_mib: u64,
     /// The model proxy's socket for projects (ADR-062 4), which the guest's port `PROXY_PORT` reaches: none, no way out.
     pub proxy: Option<String>,
+    /// The public half of this start's session key (ADR-062 10), given to the guest as the credential `torq.ssh`: the
+    /// only way into its sshd.
+    pub ssh_key: Option<String>,
     pub cpus: u32,
 }
 
@@ -90,6 +93,16 @@ impl Start {
         [store, common(PROJECT_SOCKET, &self.share)]
     }
 
+    /// The systemd credentials the guest is given (through SMBIOS: cloud-hypervisor's `oem_strings`), each in base64 so
+    /// that any folder's name, and a key's spaces, pass: the folder's path, and this start's session key.
+    pub fn credentials(&self) -> Vec<String> {
+        let mut c = vec![format!("io.systemd.credential.binary:torq.folder={}", base64(self.folder.as_bytes()))];
+        if let Some(key) = &self.ssh_key {
+            c.push(format!("io.systemd.credential.binary:torq.ssh={}", base64(key.as_bytes())));
+        }
+        c
+    }
+
     /// cloud-hypervisor's arguments for `guest`.
     pub fn cloud_hypervisor(&self, guest: &Guest) -> Vec<String> {
         let mut a: Vec<String> = vec![
@@ -108,7 +121,7 @@ impl Start {
             format!("shared=on,size={}M", self.memory_mib),
             // The folder's path, in base64: any folder's name passes, commas and spaces included.
             "--platform".into(),
-            format!("oem_strings=[io.systemd.credential.binary:torq.folder={}]", base64(self.folder.as_bytes())),
+            format!("oem_strings=[{}]", self.credentials().join(",")),
             "--console".into(),
             "null".into(),
             "--serial".into(),
@@ -182,7 +195,7 @@ mod tests {
         Guest::parse(r#"{"kernel":"/nix/store/k/vmlinux","initrd":"/nix/store/i/initrd","cmdline":"console=ttyS0 init=/nix/store/t/init","volumes":[{"image":"store.img","label":"torq-store","size":65536},{"image":"var.img","label":"torq-var","size":65536}],"toplevel":"/nix/store/t"}"#).unwrap()
     }
     fn start() -> Start {
-        Start { folder: "/home/alice/My Projects/web".into(), share: "/run/torq-project-vm/folder".into(), store: "/nix/store".into(), state: "/var/lib/torq-agent-alice/projects/web".into(), memory_mib: 6144, proxy: None, cpus: 4 }
+        Start { folder: "/home/alice/My Projects/web".into(), share: "/run/torq-project-vm/folder".into(), store: "/nix/store".into(), state: "/var/lib/torq-agent-alice/projects/web".into(), memory_mib: 6144, proxy: None, ssh_key: Some("ssh-ed25519 AAAA torq".into()), cpus: 4 }
     }
 
     #[test]
@@ -213,7 +226,7 @@ mod tests {
             "--cpus boot=4",
             "--kernel /nix/store/k/vmlinux --initramfs /nix/store/i/initrd --cmdline console=ttyS0 init=/nix/store/t/init",
             "--memory shared=on,size=6144M",
-            "--platform oem_strings=[io.systemd.credential.binary:torq.folder=L2hvbWUvYWxpY2UvTXkgUHJvamVjdHMvd2Vi]",
+            "--platform oem_strings=[io.systemd.credential.binary:torq.folder=L2hvbWUvYWxpY2UvTXkgUHJvamVjdHMvd2Vi,io.systemd.credential.binary:torq.ssh=c3NoLWVkMjU1MTkgQUFBQSB0b3Jx]",
             "--vsock cid=3,socket=/var/lib/torq-agent-alice/projects/web/vsock.sock",
             "--fs socket=/var/lib/torq-agent-alice/projects/web/store.sock,tag=ro-store socket=/var/lib/torq-agent-alice/projects/web/project.sock,tag=project",
             "--disk path=/var/lib/torq-agent-alice/projects/web/store.img,image_type=raw path=/var/lib/torq-agent-alice/projects/web/var.img,image_type=raw",

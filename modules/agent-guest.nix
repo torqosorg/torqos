@@ -69,6 +69,23 @@ let
     };
     networking.proxy = { default = "http://127.0.0.1:7801"; noProxy = "127.0.0.1,localhost"; };
 
+    # A session's terminal (ADR-062 10): SSH on vsock port 22 (systemd's ssh generator makes sshd's socket there, in a
+    # VM: microvm.nix's `vsock.ssh`), which the host reaches only through the launcher's bridge, root by a key made
+    # at each start (the credential `torq.ssh`, its public half): no password, no other way in.
+    microvm.vsock.ssh.enable = true;
+    services.openssh.settings = { PasswordAuthentication = false; KbdInteractiveAuthentication = false; PermitRootLogin = "prohibit-password"; };
+    systemd.services.torq-session-key = {
+      description = "The key of this start's sessions";
+      wantedBy = [ "multi-user.target" ];
+      before = [ "sshd-vsock.socket" "sshd.service" ];
+      unitConfig.DefaultDependencies = false;
+      serviceConfig = { Type = "oneshot"; RemainAfterExit = true; ImportCredential = "torq.ssh"; };
+      script = ''
+        install -d -m 700 /root/.ssh
+        install -m 600 "$CREDENTIALS_DIRECTORY/torq.ssh" /root/.ssh/authorized_keys
+      '';
+    };
+
     # Prebuilt programs run (npm's native modules, wheels, rustup, Playwright's browsers).
     programs.nix-ld.enable = true;
     environment.systemPackages = with pkgs; [ git coreutils bashInteractive socat ];
@@ -121,7 +138,25 @@ in
       TORQ_MKFS_EXT4 = "${pkgs.e2fsprogs}/bin/mkfs.ext4";
       TORQ_MOUNT = "${pkgs.util-linux}/bin/mount";
       TORQ_UMOUNT = "${pkgs.util-linux}/bin/umount";
+      TORQ_SSH_KEYGEN = "${pkgs.openssh}/bin/ssh-keygen";
+      TORQ_SETFACL = "${pkgs.acl}/bin/setfacl";
     };
+
+    # Each person starts, stops and restarts their own projects' VMs, and no one else's, without an administrator
+    # (ADR-062 1: a project is the person's decision): `torq-project-<their name>@…`, to its `@`, so that alice is
+    # never bob's prefix. What runs is the unit as this module wrote it, as their agent; root's part is its own.
+    security.polkit.enable = true;
+    security.polkit.extraConfig = ''
+      polkit.addRule(function(action, subject) {
+        if (action.id == "org.freedesktop.systemd1.manage-units") {
+          var unit = action.lookup("unit"), verb = action.lookup("verb");
+          if (unit && (verb == "start" || verb == "stop" || verb == "restart")
+              && unit.indexOf("torq-project-" + subject.user + "@") == 0 && /^[A-Za-z0-9_.-]+\.service$/.test(unit.slice(("torq-project-" + subject.user + "@").length))) {
+            return polkit.Result.YES;
+          }
+        }
+      });
+    '';
 
     # One template for each person with an agent: `torq-project-<person>@<project>.service`, the VM itself, its disks
     # and its shares, run as the person's agent account, sandboxed, seeing the folder root bound at /run/torq-project-vm
@@ -149,13 +184,13 @@ in
         User = agent;
         Group = agent;
         SupplementaryGroups = [ "kvm" ];
-        ExecStart = "${cfg.package}/bin/torq-project-vm --guest /etc/torq/agent-guest.json --project /run/torq-project-vm --state /var/lib/${agent}/projects/%i --proxy /run/torq-model-proxy/projects.sock";
+        ExecStart = "${cfg.package}/bin/torq-project-vm --guest /etc/torq/agent-guest.json --project /run/torq-project-vm --state /var/lib/${agent}/projects/%i --proxy /run/torq-model-proxy/projects.sock --session /run/torq-session/${person}/%i";
         # The folder root bound, and its path, at a place of the unit's own: nothing else of the person's.
         BindPaths = [ "/run/torq-project/${person}/%i:/run/torq-project-vm" ];
         ProtectHome = true;
         ProtectSystem = "strict";
-        # Its home (the VM's disks and sockets, under projects/), and nothing else, written.
-        ReadWritePaths = [ "/var/lib/${agent}" ];
+        # Its home (the VM's disks and sockets, under projects/) and the session folder root made it, nothing else, written.
+        ReadWritePaths = [ "/var/lib/${agent}" "/run/torq-session/${person}/%i" ];
         PrivateTmp = true;
         NoNewPrivileges = true;
         # The hypervisor's one device.
