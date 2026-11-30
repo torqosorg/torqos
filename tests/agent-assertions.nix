@@ -242,7 +242,9 @@ let
           && unit.User == "torq-model-proxy" && unit.CapabilityBoundingSet == "" && unit.ProtectSystem == "strict" && unit.ReadWritePaths == [ "/var/lib/torq-model-proxy" ]
           && c.systemd.services ? torq-agent-network
           # The port is systemd's to hold (a socket), never the proxy's to bind; the fence and the proxy require it.
-          && c.systemd.sockets.torq-model-proxy.socketConfig.ListenStream == "127.0.0.1:7801"
+          && c.systemd.sockets.torq-model-proxy.socketConfig.ListenStream == [ "127.0.0.1:7801" ]
+          # Where a harness is enabled, projects' socket too, the second handed over (ADR-062 4).
+          && (configOf { torq.agent.projects.harness.opencode.enable = true; }).systemd.sockets.torq-model-proxy.socketConfig.ListenStream == [ "127.0.0.1:7801" "/run/torq-model-proxy/projects.sock" ]
           && builtins.elem "torq-model-proxy.socket" c.systemd.services.torq-agent-network.bindsTo
           && builtins.elem "torq-model-proxy.socket" c.systemd.services.torq-model-proxy.requires
           # Closed by default; what every program run as an agent is told of the proxy; nothing for a coding tool.
