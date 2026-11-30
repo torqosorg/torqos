@@ -4421,54 +4421,113 @@ content at the next), and a proposal must be judged on what it does, not on what
   file is part of the system's closure (2.5 GB for the 4B model), downloaded from Hugging Face by each machine that sets
   it (no cache of our own, ADR-038/039). llama.cpp is C++ reading what the agents send; what limits it is its unit.
 
-## ADR-062 — Projects: a folder a person gives their agent, and what the agent may use there
-- **Status:** proposed, 2026-11-30, for the owner to read before it is built. Not built.
-- **Context:** On the laptop the owner found the AI tools hard to use (2026-11-30): "the claude sessions have no internet
-  and no tools access even when working on project that have nothing to do with the torqos". Today an agent's reach
-  is the machine's, set once by the owner for every agent and every folder (ADR-057 6, 7): the model, and sites only
-  by `torq agent network hosts` or `web`. A folder is shared for one run (`torq agent run --share`, `claude`), with
-  no network, no project tools (no dev shell) and no way to push. `claude` also runs a copy a person installed in
-  their own account, as them and unfenced, if one is found first, and opencode has no plain command at all. Splitting
-  "your tools, as you" from "the machine's agent" was put to the owner and refused: "this just means everyone will go
-  around it". The plan stands: Claude Code and other AI tools run deeply integrated, **as the person's agent account,
-  never as the person** (except in dev mode, ADR-009), and the fence has to be one real work fits in.
+## ADR-062 — Projects: each AI session in a micro-VM of its project, any harness, the folder's way back fenced
+- **Status:** proposed, 2026-11-30; the owner agreed the shape and its decisions the same day. Not built. Its
+  pressure test (a fresh reviewer, 2026-11-30) changed it before it was written down; what that found is below.
+- **Context:** On the laptop the owner found the AI harnesses hard to use: sessions on ordinary projects had no
+  internet and no project tools, `claude` sometimes ran a copy the person installed, as them and unfenced, and
+  opencode had no plain command. "Let harnesses run as the person" was refused ("everyone will go around it"): AI
+  runs as the person's agent account, never as the person (except dev mode, ADR-009), and the fence must be one real
+  work fits in. Words used here: a **harness** is the program an agent is (Claude Code, opencode, aider, any other);
+  **tools** are what its model calls; the **assistant** is the harness that answers `torq ask` and the desktop.
+  What the pressure test found in the first draft, and this ADR answers: the micro-VM guards the wrong wall if the
+  project folder can carry code back to the person (git hooks, `core.fsmonitor`, `.envrc`, an editor's tasks; the
+  next `git status` runs it as an administrator, KNOWN-GAPS' shared-folder entry); the host's Nix daemon building
+  an agent's flake is a way out around the proxy (fixed-output builds have the network); one Claude Code home for
+  every project lets one project's session read another's transcripts; a NixOS guest without nix-ld runs no prebuilt
+  binary; virtiofs passes no host-side change to the guest's inotify; nothing reached the person's browser (ports,
+  sign-in callbacks, links, pasted images); SSH on 22 and HTTPS git did not fit; "each VM may grow to most of the
+  memory" overcommits once page caches fill; the VS Code extension runs its own Claude Code as the person.
 - **Decision:**
-  1. **A project is a folder of the person's that they give their agent**, by name, in their own part of the tree:
-     `set users <you> agent project <name> folder <path>`, or by answering the question `claude` asks the first time
-     it starts in a folder that is no project ("~/code/myapp is not one of your agent's projects. Give it to your
-     agent? It will read and write this folder, and nothing else of yours."). It is the person's change to make, for
-     their own files: no administrator, ledgered like any other. Never the home itself, a hidden folder of it, a
-     folder holding another project, or a place outside the person's home.
-  2. **What a project grants, each for that project alone:**
-     - *its folder*, read and write; no other folder of the person's, no other project;
-     - *sites* (`… project <name> network hosts <name>`, or `web true`), through the model proxy as now, recorded;
-       TorqOS suggests the ones a project names (its flake's inputs, Cargo, npm, PyPI, Go registries) and asks;
-     - *tools*: the project's own dev shell (`shell true`: its `flake.nix` or `shell.nix`, built by the machine's Nix
-       daemon as an untrusted user, fetched by the daemon, never by the agent) and packages listed for it;
-     - *git*: a key of the project's own, kept as a TorqOS secret (ADR-052) and used through an SSH agent socket that
-       signs for it and never gives it out, only towards the project's remote host (`git remote <host>`), so the
-       agent can fetch and push and never reads the key.
-  3. **The owner sets the most a project may have** (`torq agent projects allow …`: web, hosts, shell, git; by
-     default sites the person lists, shell and git, not the whole web), so a machine's owner can still keep every
-     agent closed. A project asking for more is refused in words naming the setting.
-  4. **Which project asks is decided where the session starts, not by the agent.** Each project's sessions run in a
-     unit of their own (`torq-agent-<you>@<project>`), in a network namespace of their own whose one way out is that
-     project's socket of the model proxy (`/run/torq-model-proxy/<you>/<project>.sock`, presented inside as
-     127.0.0.1:7801); the proxy takes the person from the socket's owner and the project from which socket was used,
-     and the record says which project each request came from. One agent account per person stays: one sign-in, one
-     home, its limit (ADR-060).
-  5. **`claude` and `opencode` are always the agent.** Typed in a project, each starts as the person's agent with that
-     project's grants; typed elsewhere, it asks to make the folder a project, or works in the agent's own folder with
-     the machine's grants. A copy found in the person's own account is not run in its place; running one as the person
-     is dev mode's only. `torq ask`, the panel and the Agent page stay the machine's assistant, as now.
-  6. **Changes to the machine stay proposals** (ADR-055, ADR-056), in every project.
-- **Consequences:** ordinary work (build, test, fetch dependencies, commit, push) fits inside the fence, so going
-  around it buys nothing. A project's agent can send what it reads in that folder to the sites that project allows,
-  and push to its remote: the person grants that knowingly, for that project. One sign-in serves every project. New
-  pieces: the project's unit and namespace, the proxy's sockets, the signing SSH agent, the project's settings in the
-  tree and their ceiling, the question at `claude`. Removed: the "own copy runs first" rule, and "a person's own Claude
-  Code outside the fence" from HARNESS's later list.
-- **Open, to settle while building:** whether a git credential over HTTPS (a token) is needed as well as SSH (it would
-  need the proxy to add it inside TLS); Claude Code's own web search and fetch in a project with `web` off; how a
-  project's dev shell reaches the daemon's builds without the agent naming arbitrary builds (multi-user Nix allows an
-  untrusted user that already).
+  1. **A project is a folder a person gives their agent**: `set users <you> agent project <name> folder <path>`, or
+     by answering the question a harness asks the first time it starts in a folder that is no project. The person's
+     decision for their own files, no administrator, ledgered. Not the home itself or a hidden folder of it, nor a
+     folder holding another project; outside the home (`/srv`, a second disk) only where the owner allows that place.
+  2. **Each project's sessions run in a micro-VM of that project** (microvm.nix, cloud-hypervisor, KVM): the
+     project's folder shared by virtiofs at the same path it has on the host, the host's `/nix/store` read-only under
+     a writable overlay, a disk of the VM's own for what it installs (Docker's images, databases, caches: never on
+     the share), counted in the agent's home limit (ADR-060). Root inside: the agent installs what it needs there,
+     nothing of it reaches the host. nix-ld with a broad set of libraries, so prebuilt binaries run (npm's native
+     modules, wheels, rustup, Playwright's browsers). The project's dev shell is built **inside** the VM, its
+     downloads through the proxy; no build an agent names runs on the host's daemon. The VM keeps what was
+     installed (`request system agent project <name> reset` gives a clean one, the folder kept). The assistant
+     stays where it is, in today's sandbox on the host, because its work is this machine's logs and configuration;
+     there is no third kind.
+  3. **The way back is fenced** (the pressure test's first finding): inside the VM, the files a person's own
+     programs run from the folder are read-only: `.git/config`, `.git/hooks`, `.envrc`, `.vscode`, `.idea`,
+     `.claude/settings*.json`, and the like (a list in one place). The person's git on the host runs with hooks and
+     `core.fsmonitor` from an agent-written file refused for that folder. Before the person opens the folder again
+     after a session, TorqOS says what changed among files that run (an executable bit, a build script). A
+     "review" way (the agent works on a copy, its changes come back as one diff to accept) is later, the
+     "pull request for the computer".
+  4. **Its network: the web, recorded.** A project's session reaches the web by default, every site written down
+     in the proxy's record under the project's name; the owner may narrow it (`torq agent projects web false`, then
+     only the sites a project lists). Plain HTTP and other ports than 443 for the hosts a project lists
+     (package mirrors, its git server). What the VM protects is everything outside the project: the person's home,
+     their keys, the machine, other projects. Inside it, the agent has the project's data whatever its network.
+     Which project asks is decided where the session starts: each VM's one way out is a vsock socket of the proxy
+     for that project, so the proxy names the project, not the agent.
+  5. **Git push through a gateway, as the person.** The agent pushes to a mirror TorqOS keeps for the project;
+     TorqOS pushes on, as the person, with the person's own credentials (SSH on any port, HTTPS, `gh`): no key or
+     token enters the VM. A fast-forward to a branch other than the remote's default goes on by itself; the default
+     branch, a force, a deletion or a remote not the project's asks the person ("push 3 commits to origin/main?"),
+     on the desktop as a notification, at the terminal as a question. `gh pr create` and issues are TorqOS tools that
+     run on the host the same way.
+  6. **Projects apart.** Each project its own VM, its own socket, its own part of the record, and its own harness
+     settings and transcripts (`CLAUDE_CONFIG_DIR` and the like, per project): only the sign-in is shared, so one sign-in
+     serves every project.
+  7. **Bridges to the person's desktop, each shown to them:** a dev server's port is listed and opened on the host for
+     that person alone ("myapp: http://localhost:5173 (open)"); a link the agent opens becomes a notification
+     ("Your agent wants to open …"); a sign-in's callback to localhost is carried back; a pasted image becomes a
+     file in the project (`.torq/paste/`); a watcher on the host passes the person's edits to the guest, so hot
+     reload works.
+  8. **Memory: automatic.** Each VM starts at a quarter of the machine's memory (6 GB on the 24 GB laptop) and grows
+     by virtio-mem as it needs, to the machine's memory less a reserve for the desktop; free pages go back (free page
+     reporting), the guest's cache is dropped under pressure, and a VM nothing is attached to is paused. One budget
+     for the machine, so several projects do not overcommit it; a session that would pass it is told so in words.
+     Nothing to set; `set torq agent microvm memory <size>` and `reserve <size>` only for whoever wants them.
+  9. **Any harness.** Known harnesses come with an adapter TorqOS ships (`set torq agent harness claude-code enable
+     true`; first Claude Code and opencode): one sign-in, every request recorded in full, an API key added by the
+     proxy and never seen, TorqOS's tools, history kept as ADR-060 says, the person's instructions. Any other
+     harness in nixpkgs: `set torq agent harness custom <name> package <attr>`, `command`, `environment`, `model-service
+     <host>`, `files`; fenced the same, recorded by site, its sign-in its own. `custom <name> config <file>` is a NixOS
+     module **evaluated for the guest only**, never the host. Defining a harness is the owner's; choosing one for a
+     project is the person's (`set users <you> agent project <name> harness <harness>`). `torq agent tools` and
+     `torq agent engine` are removed; `torq agent assistant <harness>` names the assistant.
+  10. **Starting a session.** A harness's own name, typed in a folder (`claude`, `opencode`, `aider`), asks once
+      "Start Claude Code as your agent here? [Y/n]" and starts the fenced session; `torq ai <harness> [project]` is
+      the spelled-out form. A session belongs to a TorqOS service, not to a terminal: the terminal, the AI dock, the
+      applets and TorqOS Settings start, attach to and stop the same sessions (`show system agent sessions`,
+      `request system agent session start|stop`); the terminal's own codes pass through unchanged. VS Code's Claude
+      Code extension is set to start through TorqOS (`claudeCode.claudeProcessWrapper`).
+  11. **Changes to the machine stay proposals** (ADR-055, ADR-056), from every project. "Ask the assistant about
+      this" passes a quoted part of a project's session to the assistant, for "my project's service fails here".
+- **Consequences:** building, testing, fetching and pushing fit inside the fence, so going around it buys nothing.
+  The person must know one sentence: AI works inside a project folder, uses the internet (recorded), cannot touch
+  the rest of the computer, and pushes to a main branch and machine changes wait for their click. Costs: a VM
+  for each project at work (memory, a second or two to start), the gateway and the bridges as new code, and a
+  project's data reachable by whatever the web lets it reach.
+- **Not covered yet:** GUI AI editors (Cursor, Zed's AI) fenced (a VM with waypipe, later); a GPU in a project's VM;
+  USB devices (flashing a board); a session's work kept apart for review (3, later).
+
+## ADR-063 — AI services are not for people's own accounts: a nudge, said plainly
+- **Status:** proposed, 2026-11-30, with ADR-062. Not built.
+- **Context:** ADR-062 makes the fenced session the easy way; a harness a person installs themselves (npm, a script)
+  would still run as them, unfenced. TorqOS cannot make that impossible: what a person can run, they can run as
+  themselves, and many AI services sit on shared addresses. The pressure test found that a wide block stops honest
+  work (a person's own program that calls a model's API) and misses the common cases (Copilot, Cursor, browser
+  extensions).
+- **Decision:**
+  1. **`torq agent outside block`** (on by default, off in dev mode): the API addresses of the known harnesses'
+     services (Anthropic's, OpenAI's and the others a known harness or a custom one's `model-service` names) are
+     refused by name to people's own accounts, in the resolver and the packet filter; the agents' accounts reach
+     them only through the proxy. A harness a person installed then fails, and its error is TorqOS's words: "On
+     TorqOS, Claude Code runs as your agent: type `claude` here and answer yes, or `torq ai claude`."
+  2. **A person's own programs may call AI services** where the owner sets `torq agent outside apps <person> true`
+     (for someone building with them); said in `show system agent`.
+  3. **Said plainly, never silent:** `show system alarms` and the desktop say when a harness is found installed in a
+     person's account, and each refusal names the setting. The documentation calls it what it is: a nudge with
+     alarms, not a fence; the fence is ADR-062.
+- **Consequences:** a non-expert who follows a web page's install steps lands in the fenced session instead of an
+  unfenced one; an expert who wants otherwise can, visibly. AI inside other programs (editors' AI, browser
+  extensions) is not judged.
