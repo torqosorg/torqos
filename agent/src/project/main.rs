@@ -2,7 +2,7 @@
 //! formatted) at its first start; the host's store and the project's folder each served by a virtiofsd of its own;
 //! then cloud-hypervisor, until the guest powers off or is stopped. Any of the three ending ends the others.
 //!
-//!   torq-project-vm --guest <file> --folder <path> --state <dir> --memory <MiB> --cpus <n> [--store <dir>]
+//!   torq-project-vm --guest <file> (--folder <path> | --project <dir>) --state <dir> [--memory <MiB>] [--cpus <n>] [--store <dir>]
 //!
 //! What the project is, whose, and whether its folder may be given, are decided before this runs (the service that
 //! starts it); this runs what it is given, as the account it is run as.
@@ -40,11 +40,10 @@ fn run() -> Result<()> {
     let [virtiofsd, cloud_hypervisor, mkfs] = programs()?;
     start.check()?;
     let guest = Guest::parse(&std::fs::read_to_string(&guest).with_context(|| format!("reading {}", guest.display()))?)?;
-    if !std::fs::metadata(&start.state).is_ok_and(|m| m.is_dir()) {
-        bail!("{}: no such folder (where the VM's disks are kept)", start.state.display());
-    }
-    if !std::fs::metadata(&start.folder).is_ok_and(|m| m.is_dir()) {
-        bail!("{}: no such folder", start.folder);
+    // Where its disks and sockets are kept: made here, as the account this runs as (the agent, in its home).
+    std::fs::create_dir_all(&start.state).with_context(|| format!("making {}", start.state.display()))?;
+    if !std::fs::metadata(&start.share).is_ok_and(|m| m.is_dir()) {
+        bail!("{}: no such folder", start.share);
     }
     for v in &guest.volumes {
         volume(&mkfs, &start.state.join(&v.image), &v.label, v.size_mib)?;
@@ -94,36 +93,58 @@ fn run() -> Result<()> {
     }
 }
 
-/// `--guest <file> --folder <path> --state <dir> --memory <MiB> --cpus <n> [--store <dir>]`, each once.
+/// `--guest <file> (--folder <path> | --project <dir>) --state <dir> [--memory <MiB>|auto] [--cpus <n>|auto]
+/// [--store <dir>]`, each once. `--project`: where root bound the folder (torq-project-prepare): its `path` is
+/// the folder's own path, its `folder` the folder. Memory and processors not given, or `auto`: a quarter of
+/// the machine's memory, and all its processors (ADR-062 8: nothing to set).
 fn args(a: Vec<String>) -> Result<(PathBuf, Start)> {
     let mut it = a.into_iter();
-    let (mut guest, mut folder, mut state, mut memory, mut cpus, mut store) = (None, None, None, None, None, None);
+    let (mut guest, mut folder, mut project, mut state, mut memory, mut cpus, mut store) = (None, None, None, None, None, None, None);
     while let Some(k) = it.next() {
         let v = it.next().with_context(|| format!("{k}: needs a value"))?;
         let slot = match k.as_str() {
             "--guest" => &mut guest,
             "--folder" => &mut folder,
+            "--project" => &mut project,
             "--state" => &mut state,
             "--memory" => &mut memory,
             "--cpus" => &mut cpus,
             "--store" => &mut store,
-            _ => bail!("usage: torq-project-vm --guest <file> --folder <path> --state <dir> --memory <MiB> --cpus <n> [--store <dir>] ({k}?)"),
+            _ => bail!("usage: torq-project-vm --guest <file> (--folder <path> | --project <dir>) --state <dir> [--memory <MiB>] [--cpus <n>] [--store <dir>] ({k}?)"),
         };
         if slot.replace(v).is_some() {
             bail!("{k}: given twice");
         }
     }
     let need = |v: Option<String>, k: &str| v.with_context(|| format!("{k} is needed"));
+    let (folder, share) = match (folder, project) {
+        (Some(f), None) => (f.clone(), f),
+        (None, Some(p)) => {
+            let p = PathBuf::from(p);
+            let path = std::fs::read_to_string(p.join("path")).with_context(|| format!("reading {}", p.join("path").display()))?;
+            (path, p.join("folder").display().to_string())
+        }
+        _ => bail!("one of --folder and --project is needed, not both"),
+    };
+    let memory_mib = match memory.as_deref() {
+        None | Some("auto") => total_memory_mib()? / 4,
+        Some(m) => m.parse().context("--memory: a number of MiB, or auto")?,
+    };
+    let cpus = match cpus.as_deref() {
+        None | Some("auto") => std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
+        Some(c) => c.parse().context("--cpus: a number, or auto")?,
+    };
     Ok((
         need(guest, "--guest")?.into(),
-        Start {
-            folder: need(folder, "--folder")?,
-            store: store.unwrap_or_else(|| "/nix/store".into()),
-            state: need(state, "--state")?.into(),
-            memory_mib: need(memory, "--memory")?.parse().context("--memory: a number of MiB")?,
-            cpus: need(cpus, "--cpus")?.parse().context("--cpus: a number")?,
-        },
+        Start { folder, share, store: store.unwrap_or_else(|| "/nix/store".into()), state: need(state, "--state")?.into(), memory_mib, cpus },
     ))
+}
+
+/// The machine's memory, in MiB (/proc/meminfo's MemTotal).
+fn total_memory_mib() -> Result<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").context("reading /proc/meminfo")?;
+    let kib: u64 = info.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok()).context("no MemTotal in /proc/meminfo")?;
+    Ok(kib / 1024)
 }
 
 /// The VM's disk `file`: made at the first start, sparse, of `size_mib`, with an ext4 file system labelled `label`.

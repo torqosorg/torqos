@@ -82,7 +82,6 @@ in
   options.torq.agent.guest = lib.mkOption {
     type = lib.types.attrs;
     internal = true;
-    readOnly = true;
     default = {
       inherit (g.system.build) toplevel;
       kernel = "${g.microvm.kernel.dev}/vmlinux";
@@ -91,6 +90,81 @@ in
       cmdline = "earlyprintk=ttyS0 console=ttyS0 reboot=t panic=-1 ${toString g.microvm.kernelParams}";
       volumes = map (v: { inherit (v) image label size; }) g.microvm.volumes;
     };
-    description = "The project VMs' system: what the launcher starts (/etc/torq/agent-guest.json).";
+    description = "The project VMs' system: what the launcher starts (/etc/torq/agent-guest.json; a VM test's stand-in).";
+  };
+
+  options.torq.agent.projectPrograms = lib.mkOption {
+    type = lib.types.attrsOf lib.types.str;
+    internal = true;
+    description = "The programs a project's VM runs, by their store paths (a VM test puts a stand-in for cloud-hypervisor here).";
+  };
+
+  # Where a harness is enabled: each person's projects can be started, each in its VM, as their agent.
+  config = lib.mkIf (lib.any (h: h.enable) (lib.attrValues cfg.harness)) {
+    environment.etc."torq/agent-guest.json".text = builtins.toJSON cfg.guest;
+    # Each its own default, so that a test may stand one in and keep the others.
+    torq.agent.projectPrograms = lib.mapAttrs (_: lib.mkDefault) {
+      TORQ_VIRTIOFSD = lib.getExe pkgs.virtiofsd;
+      TORQ_CLOUD_HYPERVISOR = "${pkgs.cloud-hypervisor}/bin/cloud-hypervisor";
+      TORQ_MKFS_EXT4 = "${pkgs.e2fsprogs}/bin/mkfs.ext4";
+      TORQ_MOUNT = "${pkgs.util-linux}/bin/mount";
+      TORQ_UMOUNT = "${pkgs.util-linux}/bin/umount";
+    };
+
+    # One template for each person with an agent: `torq-project-<person>@<project>.service`, the VM itself, its disks
+    # and its shares, run as the person's agent account, sandboxed, seeing the folder root bound at /run/torq-project-vm
+    # and nothing of any home.
+    # Root's part, a unit of its own with no namespace (so that its bind is the machine's, which the VM's unit then
+    # carries into its own: run inside the VM's unit, even with `+`, it was made in that unit's namespace and seen by
+    # nothing else; found in tests/agent-projects.nix). Started with the VM's unit, stopped with it.
+    systemd.services = lib.listToAttrs (map (person: lib.nameValuePair "torq-project-prepare-${person}@" {
+      description = "${person}'s project %i: its folder, checked and bound for its VM (ADR-062)";
+      environment = cfg.projectPrograms;
+      unitConfig.StopWhenUnneeded = true;
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${cfg.package}/bin/torq-project-prepare start ${person} %i";
+        ExecStop = "${cfg.package}/bin/torq-project-prepare stop ${person} %i";
+      };
+    }) cfg.people) // lib.listToAttrs (map (person: let agent = "torq-agent-${person}"; in lib.nameValuePair "torq-project-${person}@" {
+      description = "${person}'s project %i, in its VM (ADR-062)";
+      requires = [ "torq-project-prepare-${person}@%i.service" ];
+      after = [ "torq-project-prepare-${person}@%i.service" ];
+      environment = cfg.projectPrograms;
+      serviceConfig = {
+        Type = "simple";
+        User = agent;
+        Group = agent;
+        SupplementaryGroups = [ "kvm" ];
+        ExecStart = "${cfg.package}/bin/torq-project-vm --guest /etc/torq/agent-guest.json --project /run/torq-project-vm --state /var/lib/${agent}/projects/%i";
+        # The folder root bound, and its path, at a place of the unit's own: nothing else of the person's.
+        BindPaths = [ "/run/torq-project/${person}/%i:/run/torq-project-vm" ];
+        ProtectHome = true;
+        ProtectSystem = "strict";
+        # Its home (the VM's disks and sockets, under projects/), and nothing else, written.
+        ReadWritePaths = [ "/var/lib/${agent}" ];
+        PrivateTmp = true;
+        NoNewPrivileges = true;
+        # The hypervisor's one device.
+        DevicePolicy = "closed";
+        DeviceAllow = [ "/dev/kvm rw" ];
+        ProtectKernelModules = true;
+        # Not ProtectKernelTunables, ProtectKernelLogs nor ProtectHostname: each covers part of /proc (the last its
+        # /proc/sys/kernel/hostname), and the kernel then refuses the
+        # new /proc virtiofsd's sandbox mounts in its namespace (each tried alone, 2026-11-30). /proc/sys is written
+        # by root alone, and nothing here is root.
+        ProtectControlGroups = true;
+        ProtectClock = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        LockPersonality = true;
+        # Its sockets are files (the shares', the VM's vsock and API): no network of its own.
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+        # virtiofsd's own sandbox: each share in a user and mount namespace of its own (its pid one too).
+        RestrictNamespaces = "user mnt pid net ipc uts";
+        KillMode = "control-group";
+      };
+    }) cfg.people);
   };
 }

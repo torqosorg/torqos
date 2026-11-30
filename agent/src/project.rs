@@ -52,6 +52,9 @@ impl Guest {
 pub struct Start {
     /// The project's folder, as its person's projects file names it (absolute, in its plain form).
     pub folder: String,
+    /// Where virtiofsd finds it on the host: the folder itself, or where root bound it for the VM's unit
+    /// (/run/torq-project-vm/folder: torq-project-prepare).
+    pub share: String,
     /// The store the guest is given, read-only: the host's, /nix/store (a test's build gives a copy of the guest's
     /// closure in one folder: a build's /nix/store is many mounts, which virtiofsd's sandbox does not carry).
     pub store: String,
@@ -79,7 +82,7 @@ impl Start {
         let common = |socket: &str, dir: &str| vec![format!("--socket-path={}", self.at(socket)), format!("--shared-dir={dir}"), "--sandbox=namespace".into(), "--cache=auto".into()];
         let mut store = common(STORE_SOCKET, &self.store);
         store.push("--readonly".into());
-        [store, common(PROJECT_SOCKET, &self.folder)]
+        [store, common(PROJECT_SOCKET, &self.share)]
     }
 
     /// cloud-hypervisor's arguments for `guest`.
@@ -127,6 +130,9 @@ impl Start {
         if !torq_wire::projects::folder_ok(&self.folder) {
             bail!("{:?}: not a folder's whole path in its plain form", self.folder);
         }
+        if !torq_wire::projects::folder_ok(&self.share) {
+            bail!("{:?}: not a whole path in its plain form", self.share);
+        }
         if !torq_wire::projects::folder_ok(&self.store) {
             bail!("{:?}: not a whole path in its plain form", self.store);
         }
@@ -171,7 +177,7 @@ mod tests {
         Guest::parse(r#"{"kernel":"/nix/store/k/vmlinux","initrd":"/nix/store/i/initrd","cmdline":"console=ttyS0 init=/nix/store/t/init","volumes":[{"image":"store.img","label":"torq-store","size":65536},{"image":"var.img","label":"torq-var","size":65536}],"toplevel":"/nix/store/t"}"#).unwrap()
     }
     fn start() -> Start {
-        Start { folder: "/home/alice/My Projects/web".into(), store: "/nix/store".into(), state: "/var/lib/torq-agent-alice/projects/web".into(), memory_mib: 6144, cpus: 4 }
+        Start { folder: "/home/alice/My Projects/web".into(), share: "/run/torq-project-vm/folder".into(), store: "/nix/store".into(), state: "/var/lib/torq-agent-alice/projects/web".into(), memory_mib: 6144, cpus: 4 }
     }
 
     #[test]
@@ -196,7 +202,7 @@ mod tests {
         let s = start();
         let [store, project] = s.virtiofsd();
         assert_eq!(store, ["--socket-path=/var/lib/torq-agent-alice/projects/web/store.sock", "--shared-dir=/nix/store", "--sandbox=namespace", "--cache=auto", "--readonly"]);
-        assert_eq!(project, ["--socket-path=/var/lib/torq-agent-alice/projects/web/project.sock", "--shared-dir=/home/alice/My Projects/web", "--sandbox=namespace", "--cache=auto"]);
+        assert_eq!(project, ["--socket-path=/var/lib/torq-agent-alice/projects/web/project.sock", "--shared-dir=/run/torq-project-vm/folder", "--sandbox=namespace", "--cache=auto"]);
         let ch = s.cloud_hypervisor(&guest()).join(" ");
         for part in [
             "--cpus boot=4",

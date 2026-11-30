@@ -1,0 +1,124 @@
+# NixOS VM test: a project's VM on the host (ADR-062 2): its unit, root's part of it, and what the VM's own programs
+# are given and can see. cloud-hypervisor stands in (it writes down what it was given and what it sees, then waits:
+# a VM inside this test's VM would be too slow to boot on the check host, tests/agent-guest.nix); virtiofsd is the
+# real one. The claims, each failing if its guard is taken out:
+# - a person's project starts in its unit as their agent account: virtiofsd serves the project's folder, bound for
+#   the unit, at a place of its own (/run/torq-project-vm/folder), and the VM is told the folder's own path;
+# - nothing of any home is seen from the unit (ProtectHome), and the bound folder is root's alone outside it;
+# - the VM's own folder and disks are made by the launcher, as the agent, in its home;
+# - refused, saying why, before anything runs: a project the person's file does not name; a folder reached through
+#   a link (one put where the folder was, to ~/.ssh); a folder in the home that is not the person's own; another
+#   person's project, asked for in one's own unit;
+# - stopped, the bind is undone and its place removed.
+{ pkgs, self }:
+
+let
+  # cloud-hypervisor, standing in: what it was given, as whom it runs, what it sees, then it waits to be stopped.
+  standIn = pkgs.writeShellScript "cloud-hypervisor" ''
+    api=""
+    prev=""
+    for a in "$@"; do [ "$prev" = --api-socket ] && api=$a; prev=$a; done
+    state=$(${pkgs.coreutils}/bin/dirname "$api")
+    printf '%s\n' "$@" > "$state/args"
+    ${pkgs.coreutils}/bin/id -un > "$state/who"
+    ${pkgs.coreutils}/bin/ls -A /run/torq-project-vm/folder > "$state/sees" 2>&1
+    { ${pkgs.coreutils}/bin/ls -la /run/torq-project-vm /run/torq-project-vm/folder; ${pkgs.coreutils}/bin/cat /proc/self/mountinfo; } > "$state/debug" 2>&1
+    ${pkgs.coreutils}/bin/cat /run/torq-project-vm/path > "$state/path"
+    { ${pkgs.coreutils}/bin/ls -A /home 2>&1; ${pkgs.coreutils}/bin/ls /home/alice 2>&1; } > "$state/home"
+    exec ${pkgs.coreutils}/bin/sleep infinity
+  '';
+in
+pkgs.testers.runNixOSTest {
+  name = "torq-agent-projects";
+  node.pkgsReadOnly = false;
+
+  nodes.machine = { pkgs, lib, ... }: {
+    imports = [ self.nixosModules.default ];
+    torq.user = "alice";
+    torq.desktop.enable = false;
+    users.users.root.hashedPasswordFile = lib.mkForce null;
+    users.users.alice.hashedPasswordFile = lib.mkForce null;
+    users.users.bob = { isNormalUser = true; hashedPasswordFile = lib.mkForce null; };
+    torq.agent.people = [ "alice" "bob" ];
+    torq.broker.rebuildCommand = "true";
+    torq.agent.harness.opencode.enable = true;
+    # The guest, standing in: nothing boots it here, but its disk is made.
+    torq.agent.guest = lib.mkForce { kernel = "/nowhere/vmlinux"; initrd = "/nowhere/initrd"; cmdline = "console=ttyS0"; volumes = [ { image = "var.img"; label = "torq-var"; size = 16; } ]; };
+    torq.agent.projectPrograms.TORQ_CLOUD_HYPERVISOR = "${standIn}";
+    environment.systemPackages = [ pkgs.acl ];
+    # (No one logs in to this test machine: its script is root.)
+    users.allowNoPasswordLogin = true;
+    # A quarter of it, the VM's memory when nothing is set: past the launcher's least (256 MiB).
+    virtualisation.memorySize = 2048;
+  };
+
+  testScript = ''
+    import base64
+    machine.wait_for_unit("multi-user.target")
+    projects = "/var/lib/torq/config/users/alice/projects.json"
+    machine.succeed("mkdir -p /var/lib/torq/config/users/alice /var/lib/torq/config/users/bob")
+    machine.succeed("echo '{}' > /var/lib/torq/config/users/bob/projects.json")
+    machine.succeed(f"""cat > {projects} <<'EOF'
+    {{"web.folder": "/home/alice/My Code/web", "link.folder": "/home/alice/link", "theirs.folder": "/home/alice/theirs", "gone.folder": "/home/alice/gone"}}
+    EOF""")
+    # alice's folder, given to her agent as torqcli gives it (ACLs, as her), beside what is hers alone.
+    machine.succeed("su - alice -c 'mkdir -p \"/home/alice/My Code/web\" ~/.ssh && echo code > \"/home/alice/My Code/web/main.rs\" && echo key > ~/.ssh/id && chmod 700 ~/.ssh'")
+    machine.succeed("su - alice -c 'setfacl -R -m u:torq-agent-alice:rwX \"/home/alice/My Code/web\" && setfacl -R -d -m u:torq-agent-alice:rwX,u:alice:rwX \"/home/alice/My Code/web\"'")
+    state = "/var/lib/torq-agent-alice/projects/web"
+
+    with subtest("a project starts in its unit, as the agent, its folder shared at a place of the unit's own"):
+        machine.succeed("systemctl start 'torq-project-alice@web.service'")
+        machine.wait_until_succeeds(f"test -s {state}/home", timeout=60)
+        who = machine.succeed(f"cat {state}/who").strip()
+        assert who == "torq-agent-alice", who
+        sees = machine.succeed(f"cat {state}/sees")
+        assert sees.split() == ["main.rs"], sees + machine.succeed(f"cat {state}/debug | grep -v nix/store")
+        path = machine.succeed(f"cat {state}/path")
+        assert path.strip() == "/home/alice/My Code/web", path
+        args = machine.succeed(f"cat {state}/args").splitlines()
+        coded = base64.b64encode(b"/home/alice/My Code/web").decode()
+        assert f"oem_strings=[io.systemd.credential.binary:torq.folder={coded}]" in args, args
+        assert f"socket={state}/project.sock,tag=project" in args, args
+        # virtiofsd, the real one, as the agent, serving the bound folder (not the home's path).
+        procs = machine.succeed("ps -eo user:20,args | grep '[v]irtiofsd'")
+        assert "--shared-dir=/run/torq-project-vm/folder" in procs and "--shared-dir=/nix/store" in procs, procs
+        assert all(l.split()[0] == "torq-agent-alice" for l in procs.splitlines()), procs
+        assert "--sandbox=namespace" in procs, procs
+
+    with subtest("nothing of any home is seen from the unit, and the bound folder is root's outside it"):
+        seen = machine.succeed(f"cat {state}/home")
+        assert "alice" not in seen.splitlines()[0:1] and ".ssh" not in seen and "My Code" not in seen, seen
+        assert machine.succeed("stat -c %U:%a /run/torq-project/alice").strip() == "root:700"
+        machine.fail("runuser -u torq-agent-alice -- ls /run/torq-project/alice")
+        assert "/run/torq-project/alice/web/folder" in machine.succeed("findmnt -n -o TARGET,OPTIONS /run/torq-project/alice/web/folder")
+        assert "nosuid" in machine.succeed("findmnt -n -o OPTIONS /run/torq-project/alice/web/folder")
+
+    with subtest("the VM's own folder and disk, made by the launcher, as the agent, in its home"):
+        assert machine.succeed(f"stat -c %U {state} {state}/var.img").split() == ["torq-agent-alice", "torq-agent-alice"]
+        assert "torq-var" in machine.succeed(f"${pkgs.e2fsprogs}/bin/dumpe2fs -h {state}/var.img 2>/dev/null | grep 'volume name'")
+
+    with subtest("stopped: the bind undone, its place removed"):
+        machine.succeed("systemctl stop 'torq-project-alice@web.service'")
+        # (Root's part stops once the VM's unit no longer needs it.)
+        machine.wait_until_fails("findmnt /run/torq-project/alice/web/folder", timeout=30)
+        machine.fail("test -e /run/torq-project/alice/web")
+        machine.succeed("test -e \"/home/alice/My Code/web/main.rs\"")
+
+    def refused(unit, why):
+        machine.fail(f"systemctl start '{unit}'")
+        prepare = unit.replace("torq-project-", "torq-project-prepare-", 1)
+        said = machine.succeed(f"journalctl -b -u '{unit}' -u '{prepare}' -o cat")
+        assert why in said, said
+        assert "torq-project-vm" not in machine.succeed("ps -eo args"), "nothing ran"
+
+    with subtest("refused, saying why: no such project; a link where the folder was; not the person's own; another's"):
+        refused("torq-project-alice@nope.service", "alice has no project nope")
+        machine.succeed("su - alice -c 'ln -s ~/.ssh ~/link'")
+        refused("torq-project-alice@link.service", "/home/alice/link: not a folder reached without a link on its way")
+        machine.succeed("mkdir /home/alice/theirs")
+        refused("torq-project-alice@theirs.service", "/home/alice/theirs: not alice's own folder")
+        refused("torq-project-alice@gone.service", "/home/alice/gone: not a folder reached without a link")
+        refused("torq-project-bob@web.service", "bob has no project web")
+        machine.fail("test -e /run/torq-project/alice/link")
+  '';
+}

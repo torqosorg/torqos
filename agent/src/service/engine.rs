@@ -1399,7 +1399,13 @@ mod tests {
         let taken = e.command(Path::new("/x/opencode"), None, None, false, &[(OPENCODE_PORT.into(), port.clone())]).unwrap_err().to_string();
         assert_eq!(taken, format!("opencode cannot start: its own port on this machine, {port}, is taken by another program. Nothing was asked. An administrator can see which program: ss -ltnp 'sport = :{port}'. Once it is closed, ask again"));
         drop(held);
-        assert!(e.command(Path::new("/x/opencode"), None, None, false, &[(OPENCODE_PORT.into(), port)]).is_ok(), "free again: started");
+        // Free: started. (Another test, at the same time, may be given a port just freed: a few tries, each on a port
+        // freed a moment before; failed once under the check host's load, 2026-11-30.)
+        let free = (0..5).any(|_| {
+            let p = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port().to_string();
+            e.command(Path::new("/x/opencode"), None, None, false, &[(OPENCODE_PORT.into(), p)]).is_ok()
+        });
+        assert!(free, "free again: started");
         for bad in ["", "80", "x", "70000"] {
             let given: Vec<(String, String)> = vec![(OPENCODE_PORT.into(), bad.into())];
             assert!(e.command(Path::new("/x/opencode"), None, None, false, &given).is_err(), "{bad}");
