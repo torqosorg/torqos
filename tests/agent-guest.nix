@@ -12,6 +12,8 @@
 # - virtiofsd serves each share in its own namespace sandbox (`--sandbox=namespace`), here, unprivileged.
 # - its one way out: a request through the guest's forwarder (127.0.0.1:7801) reaches, over vsock, what the host gives
 #   as the model proxy (`--proxy`; here a stand-in that writes down what reaches it).
+# - a session's way in: SSH, through the launcher's bridge (`--session`), with the key made for that start, and no
+#   other key.
 { pkgs, self }:
 
 let
@@ -26,8 +28,12 @@ let
       path = [ pkgs.coreutils pkgs.systemd pkgs.curl ];
       script = ''
         folder=$(cat "$CREDENTIALS_DIRECTORY/torq.folder")
-        if [ -e /var/torq-guest-mark ]; then
+        if [ -e /var/torq-guest-second ]; then
+          # The third start: the test comes in by SSH, through the launcher's bridge, and powers it off.
+          exit 0
+        elif [ -e /var/torq-guest-mark ]; then
           echo kept > "$folder/second-start"
+          touch /var/torq-guest-second
         else
           echo first > /var/torq-guest-mark
           echo "seen at $folder" > "$folder/from-guest"
@@ -50,10 +56,11 @@ let
 in
 pkgs.runCommand "torq-agent-guest-test" {
   requiredSystemFeatures = [ "kvm" ];
-  nativeBuildInputs = [ pkgs.coreutils pkgs.socat ];
+  nativeBuildInputs = [ pkgs.coreutils pkgs.socat pkgs.openssh ];
   TORQ_VIRTIOFSD = pkgs.lib.getExe pkgs.virtiofsd;
   TORQ_CLOUD_HYPERVISOR = "${pkgs.cloud-hypervisor}/bin/cloud-hypervisor";
   TORQ_MKFS_EXT4 = "${pkgs.e2fsprogs}/bin/mkfs.ext4";
+  TORQ_SSH_KEYGEN = "${pkgs.openssh}/bin/ssh-keygen";
 } ''
   folder="$TMPDIR/My Project"
   state="$TMPDIR/state"
@@ -75,5 +82,24 @@ pkgs.runCommand "torq-agent-guest-test" {
   start 2
   echo "second start: $(( $(date +%s) - t )) s"
   grep -qx kept "$folder/second-start" || { echo "what the VM put on its own disk was not kept"; exit 1; }
+  # The third start, with a session folder: in by SSH, through the launcher's bridge, with this start's key.
+  mkdir -p "$TMPDIR/session"
+  timeout 900 ${agent}/bin/torq-project-vm --guest ${description} --folder "$folder" --state "$state" --memory 1024 --cpus 1 --store "$TMPDIR/store" --proxy "$TMPDIR/proxy.sock" --session "$TMPDIR/session" > "$TMPDIR/vm-3.log" 2>&1 &
+  vm=$!
+  for i in $(seq 120); do [ -S "$TMPDIR/session/session.sock" ] && [ -s "$TMPDIR/session/key.pub" ] && break; sleep 1; done
+  install -m 600 "$TMPDIR/session/key" "$TMPDIR/key"
+  ssh_in() {
+    ssh -F /dev/null -i "$TMPDIR/key" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+      -o ProxyCommand="socat - UNIX-CONNECT:$TMPDIR/session/session.sock" root@project "$@"
+  }
+  for i in $(seq 60); do ssh_in true 2> "$TMPDIR/ssh.err" && break; sleep 2; done
+  ssh_in "hostname > '$folder/via-ssh'" || { echo "no way in by SSH"; cat "$TMPDIR/ssh.err"; tr -d "\r" < "$TMPDIR/vm-3.log" | grep -av "^[[:space:]]*$" | tail -40; exit 1; }
+  grep -qx project "$folder/via-ssh" || { echo "SSH did not reach the guest"; exit 1; }
+  # Another key is not let in.
+  ssh-keygen -q -t ed25519 -N "" -f "$TMPDIR/other"
+  ! ssh -F /dev/null -i "$TMPDIR/other" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+      -o ProxyCommand="socat - UNIX-CONNECT:$TMPDIR/session/session.sock" root@project true || { echo "another key was let in"; exit 1; }
+  ssh_in "systemctl poweroff" || true
+  wait $vm || { echo "start 3: the VM did not end well"; tr -d "\r" < "$TMPDIR/vm-3.log" | grep -av "^[[:space:]]*$" | tail -40; exit 1; }
   touch $out
 ''

@@ -2,7 +2,7 @@
 //! formatted) at its first start; the host's store and the project's folder each served by a virtiofsd of its own;
 //! then cloud-hypervisor, until the guest powers off or is stopped. Any of the three ending ends the others.
 //!
-//!   torq-project-vm --guest <file> (--folder <path> | --project <dir>) --state <dir> [--memory <MiB>] [--cpus <n>] [--store <dir>] [--proxy <socket>]
+//!   torq-project-vm --guest <file> (--folder <path> | --project <dir>) --state <dir> [--memory <MiB>] [--cpus <n>] [--store <dir>] [--proxy <socket>] [--session <dir>]
 //!
 //! What the project is, whose, and whether its folder may be given, are decided before this runs (the service that
 //! starts it); this runs what it is given, as the account it is run as.
@@ -36,7 +36,7 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let (guest, start) = args(std::env::args().skip(1).collect())?;
+    let (guest, mut start, session) = args(std::env::args().skip(1).collect())?;
     let [virtiofsd, cloud_hypervisor, mkfs] = programs()?;
     start.check()?;
     let guest = Guest::parse(&std::fs::read_to_string(&guest).with_context(|| format!("reading {}", guest.display()))?)?;
@@ -63,6 +63,20 @@ fn run() -> Result<()> {
     }
     if let Some(proxy) = &start.proxy {
         std::os::unix::fs::symlink(proxy, &way_out).with_context(|| format!("linking {} to {proxy}", way_out.display()))?;
+    }
+    // A session's way in (ADR-062 10): a key made for this start, its public half the guest's, its private one beside
+    // the bridge to the guest's sshd, in the person's session folder (root made it, theirs and their agent's alone).
+    if let Some(dir) = &session {
+        start.ssh_key = Some(session_key(dir)?);
+        let socket = dir.join(SESSION_SOCKET);
+        if std::fs::symlink_metadata(&socket).is_ok() {
+            std::fs::remove_file(&socket).with_context(|| format!("removing {}", socket.display()))?;
+        }
+        let listener = std::os::unix::net::UnixListener::bind(&socket).with_context(|| format!("listening on {}", socket.display()))?;
+        // Any who reach it may connect: its folder is the person's and their agent's alone (and the key is needed).
+        std::fs::set_permissions(&socket, std::os::unix::fs::PermissionsExt::from_mode(0o666))?;
+        let vsock = start.state.join(project::VSOCK);
+        std::thread::spawn(move || bridge(listener, vsock));
     }
     let mut children: Vec<Child> = Vec::new();
     let result = (|| -> Result<(usize, std::process::ExitStatus)> {
@@ -106,9 +120,9 @@ fn run() -> Result<()> {
 /// [--store <dir>]`, each once. `--project`: where root bound the folder (torq-project-prepare): its `path` is
 /// the folder's own path, its `folder` the folder. Memory and processors not given, or `auto`: a quarter of
 /// the machine's memory, and all its processors (ADR-062 8: nothing to set).
-fn args(a: Vec<String>) -> Result<(PathBuf, Start)> {
+fn args(a: Vec<String>) -> Result<(PathBuf, Start, Option<PathBuf>)> {
     let mut it = a.into_iter();
-    let (mut guest, mut folder, mut project, mut state, mut memory, mut cpus, mut store, mut proxy) = (None, None, None, None, None, None, None, None);
+    let (mut guest, mut folder, mut project, mut state, mut memory, mut cpus, mut store, mut proxy, mut session) = (None, None, None, None, None, None, None, None, None);
     while let Some(k) = it.next() {
         let v = it.next().with_context(|| format!("{k}: needs a value"))?;
         let slot = match k.as_str() {
@@ -120,7 +134,8 @@ fn args(a: Vec<String>) -> Result<(PathBuf, Start)> {
             "--cpus" => &mut cpus,
             "--store" => &mut store,
             "--proxy" => &mut proxy,
-            _ => bail!("usage: torq-project-vm --guest <file> (--folder <path> | --project <dir>) --state <dir> [--memory <MiB>] [--cpus <n>] [--store <dir>] [--proxy <socket>] ({k}?)"),
+            "--session" => &mut session,
+            _ => bail!("usage: torq-project-vm --guest <file> (--folder <path> | --project <dir>) --state <dir> [--memory <MiB>] [--cpus <n>] [--store <dir>] [--proxy <socket>] [--session <dir>] ({k}?)"),
         };
         if slot.replace(v).is_some() {
             bail!("{k}: given twice");
@@ -146,7 +161,8 @@ fn args(a: Vec<String>) -> Result<(PathBuf, Start)> {
     };
     Ok((
         need(guest, "--guest")?.into(),
-        Start { folder, share, store: store.unwrap_or_else(|| "/nix/store".into()), state: need(state, "--state")?.into(), memory_mib, cpus, proxy },
+        Start { folder, share, store: store.unwrap_or_else(|| "/nix/store".into()), state: need(state, "--state")?.into(), memory_mib, cpus, proxy, ssh_key: None },
+        session.map(PathBuf::from),
     ))
 }
 
@@ -200,4 +216,75 @@ fn programs() -> Result<[PathBuf; 3]> {
         Ok(p)
     };
     Ok([one(PROGRAMS[0])?, one(PROGRAMS[1])?, one(PROGRAMS[2])?])
+}
+
+/// The session's socket and key, in the session folder.
+const SESSION_SOCKET: &str = "session.sock";
+const SESSION_KEY: &str = "key";
+/// The guest's sshd, on its vsock.
+const SSH_PORT: u32 = 22;
+
+/// A key for this start's sessions, made in `dir` (an earlier start's removed): its public half, for the guest. The
+/// private half readable there by the person (its folder lets in no one else), as `ssh` takes a key that is not its
+/// user's own.
+fn session_key(dir: &Path) -> Result<String> {
+    let keygen = PathBuf::from(std::env::var_os("TORQ_SSH_KEYGEN").context("TORQ_SSH_KEYGEN is not set (the unit names the programs)")?);
+    if !keygen.starts_with("/nix/store/") || !keygen.is_file() {
+        bail!("TORQ_SSH_KEYGEN: {} is not a program in the store", keygen.display());
+    }
+    let key = dir.join(SESSION_KEY);
+    for f in [key.clone(), key.with_extension("pub")] {
+        if std::fs::symlink_metadata(&f).is_ok() {
+            std::fs::remove_file(&f).with_context(|| format!("removing {}", f.display()))?;
+        }
+    }
+    let made = Command::new(&keygen).args(["-q", "-t", "ed25519", "-N", "", "-C", "torq-project-session", "-f"]).arg(&key).status().context("running ssh-keygen")?;
+    if !made.success() {
+        bail!("ssh-keygen: {made}");
+    }
+    std::fs::set_permissions(&key, std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
+    Ok(std::fs::read_to_string(key.with_extension("pub"))?.trim().to_string())
+}
+
+/// Each connection to `listener`, carried to the guest's sshd: cloud-hypervisor's vsock socket (`vsock`), asked for its
+/// port as cloud-hypervisor's hybrid vsock asks (`CONNECT <port>`, answered `OK <port>`), then both ways until either
+/// ends. For as long as this program runs.
+fn bridge(listener: std::os::unix::net::UnixListener, vsock: PathBuf) {
+    for client in listener.incoming().flatten() {
+        let vsock = vsock.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = carry(client, &vsock) {
+                eprintln!("torq-project-vm: a session could not reach the guest: {e:#}");
+            }
+        });
+    }
+}
+
+fn carry(client: std::os::unix::net::UnixStream, vsock: &Path) -> Result<()> {
+    use std::io::{Read, Write};
+    let mut guest = std::os::unix::net::UnixStream::connect(vsock).with_context(|| format!("connecting to {}", vsock.display()))?;
+    guest.write_all(format!("CONNECT {SSH_PORT}\n").as_bytes())?;
+    // Its answer, one line, read a byte at a time: nothing past it is taken from the guest's stream.
+    let mut line = Vec::new();
+    let mut b = [0u8; 1];
+    while line.len() < 64 {
+        guest.read_exact(&mut b)?;
+        if b[0] == b'\n' {
+            break;
+        }
+        line.push(b[0]);
+    }
+    if !line.starts_with(b"OK ") {
+        bail!("the guest's port {SSH_PORT}: {}", String::from_utf8_lossy(&line));
+    }
+    let (mut c_in, mut g_out) = (client.try_clone()?, guest.try_clone()?);
+    let up = std::thread::spawn(move || {
+        let _ = std::io::copy(&mut c_in, &mut g_out);
+        let _ = g_out.shutdown(std::net::Shutdown::Write);
+    });
+    let (mut g_in, mut c_out) = (guest, client);
+    let _ = std::io::copy(&mut g_in, &mut c_out);
+    let _ = c_out.shutdown(std::net::Shutdown::Write);
+    let _ = up.join();
+    Ok(())
 }
