@@ -6,7 +6,7 @@
 # their start; nothing of the system is built from it, so a project is added without a build (the broker builds
 # nothing for it). The option below is NixOS's word for it, so the tree names it as it names everything; its value
 # is the file's, and only the file's.
-{ config, lib, ... }:
+{ config, lib, pkgs, ... }:
 
 let
   cfg = config.torq.agent;
@@ -14,6 +14,42 @@ let
   file = "users/<name>/projects.json";
   harnesses = lib.attrNames (lib.filterAttrs (_: h: h.enable) cfg.projects.harness);
   called = { claude-code = "Claude Code"; opencode = "opencode"; };
+  # Claude Code in the projects' VMs: unfree, so only where `torq unfree` allows it; pinned as dev mode pins it.
+  claudeAllowed = config.torq.unfree.all || builtins.elem "claude-code" config.torq.unfree.packages;
+  claudeCodePackage = pkgs.claude-code.override { manifest = lib.importJSON ./claude-code-manifest.json; };
+  # opencode in them: upstream's release pinned (../opencode/package.nix says why not nixpkgs'); x86_64 only.
+  opencodePackage = pkgs.callPackage ../opencode/package.nix { };
+  # What they are told of the model proxy: the address the agents know, which in the guest is its forwarder over
+  # vsock to the proxy's socket for projects (modules/model-proxy.nix), at the same address.
+  proxyEnv = config.torq.modelProxy.agentEnvironment;
+  placeholder = lib.removeSuffix "\n" (builtins.readFile ../wire/model-key-placeholder);
+  # Claude Code asks its model at the proxy, with the placeholder as its key: the proxy puts the person's own key
+  # (kept as a TorqOS secret) in its place, and records every request under the project's name (ADR-059, ADR-062 4).
+  claudeEnvironment = {
+    ANTHROPIC_BASE_URL = proxyEnv.ANTHROPIC_BASE_URL;
+    ANTHROPIC_API_KEY = placeholder;
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
+  };
+  # The same for opencode, in its settings (never /etc/opencode): one provider, Anthropic, asked through the proxy;
+  # nothing shared or fetched of its own; its permissions left to the person at its terminal.
+  opencodeEnvironment = rec {
+    OPENCODE_CONFIG_CONTENT = builtins.toJSON {
+      autoupdate = false;
+      share = "disabled";
+      enabled_providers = [ "anthropic" ];
+      provider.anthropic.options = {
+        baseURL = "${proxyEnv.ANTHROPIC_BASE_URL}/v1";
+        apiKey = placeholder;
+      };
+      permission = { read = "allow"; external_directory = "allow"; doom_loop = "allow"; };
+    };
+    OPENCODE_DISABLE_MODELS_FETCH = "1";
+    OPENCODE_DISABLE_AUTOUPDATE = "1";
+    OPENCODE_DISABLE_SHARE = "1";
+    OPENCODE_DISABLE_LSP_DOWNLOAD = "1";
+    OPENCODE_DISABLE_CLAUDE_CODE = "1";
+    OPENCODE_PURE = "1";
+  };
   # Each person's projects as their file says them: `{ <project> = { folder; harness; }; }` from its
   # `<project>.<setting>` keys (an entry's name may hold a dot; a setting's never does).
   fromFile = name:
@@ -94,7 +130,35 @@ in
     });
   };
 
-  config = {
+  config = lib.mkMerge [
+    (lib.mkIf (harnesses != [ ]) {
+      # What `torq ai` reads (cli/src/agent/projects.rs): the harnesses this machine serves in project VMs.
+      environment.etc."torq/agent-projects.json".text = builtins.toJSON { inherit harnesses; web = cfg.projects.web; };
+
+      # The harnesses in each project's VM (ADR-062 9): the host's own builds (store paths given to the guest, so
+      # nothing unfree is evaluated inside it), told of the model proxy at the address the agents know, which in the
+      # guest is its forwarder over vsock to the proxy's socket for projects (modules/model-proxy.nix); tmux, which
+      # keeps a session when its terminal closes; and root's home on the VM's own disk, so that a project's sign-in,
+      # settings and history are its own and outlive a restart.
+      torq.agent.guestModules = [ ({ pkgs, ... }: {
+        environment.systemPackages = [ pkgs.tmux ]
+          ++ lib.optional (cfg.projects.harness.claude-code.enable && claudeAllowed) claudeCodePackage
+          ++ lib.optional cfg.projects.harness.opencode.enable opencodePackage;
+        environment.variables = proxyEnv // claudeEnvironment // lib.optionalAttrs cfg.projects.harness.opencode.enable opencodeEnvironment;
+        systemd.services.torq-root-home = {
+          description = "Root's home on the VM's own disk";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "var.mount" ];
+          requires = [ "var.mount" ];
+          before = [ "torq-session-key.service" "sshd-vsock.socket" "sshd.service" ];
+          unitConfig.DefaultDependencies = false;
+          serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
+          path = [ pkgs.util-linux pkgs.coreutils ];
+          script = "install -d -m 700 /var/lib/torq-root && mount --bind /var/lib/torq-root /root";
+        };
+      }) ];
+    })
+    {
     users.users = lib.genAttrs withFile (n: { agent.project = fromFile n; });
 
     # The value is the file's alone: a NixOS file that gives a person's agent a folder (an administrator's, say) is
@@ -130,5 +194,6 @@ in
         values = lib.genAttrs harnesses (h: called.${h} or h);
       };
     };
-  };
+    }
+  ];
 }
