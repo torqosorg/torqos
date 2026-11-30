@@ -32,7 +32,7 @@ use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use torq_wire::agent::{Event, Request, MAX_LINE};
 
@@ -61,6 +61,40 @@ struct Agent {
     /// What the engine is given of this service's own environment (`to_the_engine`): TorqOS's model proxy's
     /// settings, and the engine's own (engine.rs, `Engine::settings`), as this service was told them.
     given: Vec<(String, String)>,
+    /// Open once the start's pruning (`prune`) has ended: no engine starts before it, because on a home with no
+    /// database yet two of opencode's processes at once both make it, and the second fails ("Failed to run the
+    /// query 'PRAGMA journal_mode = WAL'"; found when ADR-060 and ADR-061 met, 2026-11-30).
+    pruned: Gate,
+}
+
+/// Shut until `open`, then open for good: whatever waits on it waits for that.
+#[derive(Default)]
+struct Gate {
+    open: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl Gate {
+    fn open(&self) {
+        *self.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        self.opened.notify_all();
+    }
+
+    fn wait(&self) {
+        let mut open = self.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !*open {
+            open = self.opened.wait(open).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+/// Opens its gate when dropped: when the pruning ends, however it ends (a panic included).
+struct Opens<'a>(&'a Gate);
+
+impl Drop for Opens<'_> {
+    fn drop(&mut self) {
+        self.0.open();
+    }
 }
 
 /// The settings of TorqOS's model proxy (ADR-057) that the engine is given as this service's unit has them
@@ -341,6 +375,8 @@ impl Agent {
         if let Some(words) = self.no_room(false) {
             bail!("{words}");
         }
+        // Not before the start's pruning has ended (`pruned`, above).
+        self.pruned.wait();
         let deadline = Instant::now() + ENDING;
         let (input, hearing) = loop {
             let mut now = self.now();
@@ -646,6 +682,7 @@ impl Agent {
     /// Delete the engine's conversations no one has touched for `history_days` days (engine.rs: `prune`), never
     /// the one kept: what was done, and what could not be, said in this unit's journal.
     fn prune(&self) {
+        let _opens = Opens(&self.pruned);
         // Nothing run as the agent, opencode included, while its home is not as it should be (fail closed, above).
         if !self.program.is_file() || self.home_limit().not_ready().is_some() {
             return;
@@ -763,6 +800,7 @@ fn agent(args: &[String]) -> Result<Agent> {
         kept,
         now: Mutex::new(now),
         given: to_the_engine(engine, |name| std::env::var(name).ok()),
+        pruned: Gate::default(),
         procs: unit_procs(&format!("/torq-agent@{person}.service")).or_else(|| {
             // Said once, at the start: without it, what the engine leaves running is not swept.
             eprintln!("torq-agent-service: this unit's processes cannot be listed (its control group's cgroup.procs): what the engine leaves running is not swept");
@@ -888,7 +926,7 @@ done
         }
         let kept = kept::Kept::new(&state);
         let now = Now { conversation: kept.conversation(), generation: kept.generation(), starts: 0, engine: None, asking: None, early: 0 };
-        Arc::new(Agent { person: "alice".into(), uid, engine: Engine::ClaudeCode, program: dir.join("engine"), account: "torq-agent-alice".into(), home: dir.into(), kept, now: Mutex::new(now), plain: true, history_days: 30, home_file, procs: Some(dir.join("procs")), given: vec![("ANTHROPIC_BASE_URL".into(), "http://127.0.0.1:7801".into()), ("HTTPS_PROXY".into(), "http://127.0.0.1:7801".into())] })
+        Arc::new(Agent { person: "alice".into(), uid, engine: Engine::ClaudeCode, program: dir.join("engine"), account: "torq-agent-alice".into(), home: dir.into(), kept, now: Mutex::new(now), plain: true, history_days: 30, home_file, procs: Some(dir.join("procs")), pruned: opened(), given: vec![("ANTHROPIC_BASE_URL".into(), "http://127.0.0.1:7801".into()), ("HTTPS_PROXY".into(), "http://127.0.0.1:7801".into())] })
     }
 
     fn serving(a: &Arc<Agent>, sock: &Path) {
@@ -911,6 +949,33 @@ done
 
     fn me() -> u32 {
         rustix::process::getuid().as_raw()
+    }
+
+    /// A gate already open: a test's agent has no pruning at its start.
+    fn opened() -> Gate {
+        let g = Gate::default();
+        g.open();
+        g
+    }
+
+    /// No engine starts before the start's pruning has ended (two of opencode's processes making its database at
+    /// once fail): a question waits for it, then is answered; and the pruning opens the gate however it ends.
+    #[test]
+    fn the_first_question_waits_for_the_pruning() {
+        let d = tempfile::tempdir().unwrap();
+        let e = d.path().join("engine");
+        std::fs::write(&e, script("say hi; ok")).unwrap();
+        std::fs::set_permissions(&e, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let a = Arc::new(Agent { pruned: Gate::default(), ..Arc::into_inner(agent_in(d.path(), me())).unwrap() });
+        let sock = d.path().join("s.sock");
+        serving(&a, &sock);
+        let asking = std::thread::spawn(move || talk(&sock, &[ask("hi")], done));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(lines(&d, "starts"), Vec::<String>::new(), "no engine started while the pruning has not ended");
+        // The pruning (here of an engine that is not there: it does nothing) opens the gate as it ends.
+        a.prune();
+        assert_eq!(asking.join().unwrap().last(), Some(&Event::Done { exit: 0 }));
+        assert_eq!(lines(&d, "starts").len(), 1, "then the engine started, once");
     }
 
     /// Send `requests`, read events until `until` says stop (or the connection ends).
