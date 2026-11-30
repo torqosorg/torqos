@@ -130,10 +130,16 @@ mod tests {
         assert!(e.to_string().contains("no answer within"), "{e}");
         assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
         assert_eq!(SESSION_TIMEOUT.as_secs(), 30);
-        // A descendant in a session of its own, out of the group's kill, holding the output: still bounded.
+        // A descendant in a session of its own, out of the group's kill, holding the output: still bounded. The
+        // program ends only once the descendant is in its session (it makes `ready` there): ended before, the
+        // group's kill could take the descendant first, and nothing would hold the output (seen under load,
+        // 2026-11-30).
         let t = std::time::Instant::now();
         let setsid = format!("{}/setsid", option_env!("TORQ_TOOLS_BIN").unwrap_or("/run/current-system/sw/bin"));
-        let e = within(sh(&format!("{setsid} sleep 60 & echo id")), std::time::Duration::from_millis(500)).unwrap_err();
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let ready = ready.display();
+        let e = within(sh(&format!("{setsid} /bin/sh -c ': > {ready}; exec sleep 60' & while [ ! -e {ready} ]; do sleep 0.01; done; echo id")), std::time::Duration::from_secs(3)).unwrap_err();
         assert!(e.to_string().contains("still held open"), "{e}");
         assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
     }
