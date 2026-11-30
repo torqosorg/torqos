@@ -958,3 +958,16 @@ owner, 2026-11-18, "we do need to think about custom harnesses in the future but
     passed first time.
   - *Not run:* `nix flake check`; either real model under the unit or with opencode; any machine with AVX2; the
     laptop.
+- 2026-11-30, **phase 4's rest merged and checked** (`work/phase4`: ADR-059, ADR-060 and ADR-061 together; then
+  `main`). The owner had tried the agents' pieces on the laptop. The merge's conflicts were each side's additions,
+  kept both. Unit tests, each crate's whole suite: torqcli 523, broker 339, wire 40, secrets 15, agent 73 (+2
+  ignored), torq-model-proxy 70 (+1 ignored). The full check, each of the 43 checks built alone (`--max-jobs 1`; one
+  `nix flake check` outgrows the check host's 15 GB, as `agent-units`' evaluation alone held 12.9 GB): the first run
+  stopped at `local-model`. **Found by it:** ADR-060's pruning at the service's start (`opencode session list`) and the
+  first question's opencode made opencode's database at once on a fresh home, and the second failed ("Failed to run
+  the query 'PRAGMA journal_mode = WAL'"); neither branch alone had both. Fixed at 421ec70: no engine starts before
+  the pruning has ended (a gate it opens however it ends); a new unit test, which fails with the wait skipped. The
+  second run, at 421ec70: 42 passed, `local-model` among them; `tree` failed because `cli/src/nixos-fixture.json`'s
+  fence lacked `torq.modelProxy` (ADR-059's) and `torq.localModel` (ADR-061's), which no branch had had a full check
+  to find; with them, `tree` and torqcli's tests in the build passed. The fixture is read only by tests, so the other
+  42 were not run again. *Not run:* either real model under the unit; the real Claude Code inside the unit.

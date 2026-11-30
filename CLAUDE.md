@@ -152,10 +152,14 @@ the sites its person allowed, and nothing else on the network; a person reads th
 record with `show system agent activity` or the Agent Activity page in TorqOS Settings. Phase 4's first part (on
 `main` since its full check passed at 9625ac4, 2026-11-18) is opencode as the second engine (ADR-058:
 `torq agent engine opencode`, upstream's pinned baseline build, driven over ACP, its own port fenced for its agent
-alone). Phase 4's rest is being built: the model's API key as a TorqOS secret (ADR-059, `work/harness-p4b`), then a
-local model. And what an agent keeps, bounded (ADR-060, `work/harness-p4h`, not merged, no full check): `torq agent
-history days` (Claude Code's `cleanupPeriodDays`; opencode's old conversations deleted by the bridge) and `torq agent
-home limit` (each agent's home a btrfs subvolume with a simple-quota limit, `show system agent` says how full).
+alone). Phase 4's rest is on `main` since 2026-11-30 (its full check below): the model's API key as a TorqOS secret
+(ADR-059); what an agent keeps, bounded (ADR-060): `torq agent history days` (Claude Code's `cleanupPeriodDays`;
+opencode's old conversations deleted by the bridge, before its first question) and `torq agent home limit` (each
+agent's home a btrfs subvolume with a simple-quota limit, `show system agent` says how full); and a local model
+(ADR-061: `torq agent local model <name>`, `torq-llm`, the proxy's `/local/v1/chat/completions`).
+**Next (proposed, the owner agreed the shape 2026-11-30):** ADR-062, projects (each AI session in a micro-VM of its
+project, any harness, the folder's way back fenced, pushes through a gateway, `torq agent tools`/`engine` replaced by
+`torq agent harness`/`assistant`), and ADR-063 (AI services not for people's own accounts), on `work/agent-projects`.
 
 Milestones as built (`docs/ROADMAP.md`'s checkboxes are the most current record): M1, M1.5, M2 and M3
 are done. M3.5 (the install on real hardware) is partly done: the offline first build, network-first
@@ -219,15 +223,16 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   Each use of a secret by an agent asks its
   person, unless the secret's rule says `without-asking` or a grant of that one secret covers it (ADR-052,
   amended 2026-11-16: two words, one kind of grant; a person reads no word about taint or sessions for it).
-- **Tests.** Unit tests are `#[test]` functions: torqcli 522, broker 339 (across its test binaries), wire 40,
-  secrets 15, agent 72 (+2 ignored), torq-model-proxy 61 (+1 ignored, by hand) (all run 2026-11-24 on
-  `work/harness-p4bh`, phase 4's model key (ADR-059) and what an agent keeps (ADR-060) together; one agent test failed once under the host's load and passed in four runs after). The
+- **Tests.** Unit tests are `#[test]` functions: torqcli 523, broker 339 (across its test binaries), wire 40,
+  secrets 15, agent 73 (+2 ignored), torq-model-proxy 70 (+1 ignored, by hand) (all run 2026-11-30 on
+  `work/phase4`, ADR-059, 060 and 061 together; one agent test failed once under the host's load and passed when run again). The
   `settings/` crate has no tests of its own; it is type-checked with `nix develop .#torq-settings`.
   VM tests are `checks` in `flake.nix`, one file each in `tests/`. CI's `test` workflow runs on pull
   requests, by hand and inside each release, **not on pushes to `main`**, and GitHub does not run the
-  full `nix flake check` for development: it runs on the check host. The last full `nix flake check`
-  passed on 2026-11-18 at 9625ac4 (phase 4's first part of `docs/HARNESS-AS-A-SYSTEM.md`, opencode; `agents-per-person`,
-  `desktop-agent` and `desktop` passed run alone after timing out under the full run's load: what each run failed for is in that file); the Secrets page and the agent's UIs
+  full `nix flake check` for development: it runs on the check host. The last full check passed on 2026-11-30
+  at 421ec70 plus the test fixture's fence (phase 4's rest; each of the 43 checks built alone, `--max-jobs 1`, because
+  one `nix flake check` outgrows the host's 15 GB: 42 passed, `tree` failed on the fixture and passed after it; what
+  was found is in `docs/HARNESS-AS-A-SYSTEM.md`); the Secrets page and the agent's UIs
   are type-checked only. The real Claude Code 2.1.316 was put through the proxy by hand on the check host, outside
   any unit (2026-11-16); never on the laptop. No test presses a button in the approval dialog (a VM test has the applet see a waiting use and send its yes). Say what was actually run; do not write that
   something is tested when it only exists.

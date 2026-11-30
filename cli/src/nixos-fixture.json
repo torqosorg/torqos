@@ -15,6 +15,14 @@
     ],
     [
       "torq",
+      "modelProxy"
+    ],
+    [
+      "torq",
+      "localModel"
+    ],
+    [
+      "torq",
       "packages"
     ],
     [
