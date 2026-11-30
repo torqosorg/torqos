@@ -27,6 +27,11 @@ path = "src/mcp/main.rs"
 name = "torq-agent-scope"
 path = "src/scope/main.rs"
 
+# A project's micro-VM (ADR-062 2): its disks, its two shares and cloud-hypervisor, run as the person's agent.
+[[bin]]
+name = "torq-project-vm"
+path = "src/project/main.rs"
+
 [dependencies]
 anyhow = "1"
 serde_json = "1"

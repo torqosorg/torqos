@@ -1499,7 +1499,7 @@ mod tests {
         let given: Vec<(String, String)> = vec![(OPENCODE_CONFIG.into(), "{}".into())];
         let home = d.path();
         let (deleted, left) = Engine::OpenCode.prune(&program, home, 30, Some("ses_k1"), 41 * DAY_MS, &given);
-        assert_eq!(deleted, 1);
+        assert_eq!(deleted, 1, "{left:?}");
         assert_eq!(left, ["ses_b1: `opencode session delete` ended with exit status: 1: database is locked"]);
         assert_eq!(std::fs::read_to_string(home.join("ran")).unwrap(), "session list --format json --max-count 10000\nsession delete ses_a1\nsession delete ses_b1\n");
         std::fs::write(home.join("fail-list"), "").unwrap();
