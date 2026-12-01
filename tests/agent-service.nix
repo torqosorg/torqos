@@ -189,7 +189,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("not signed in: said, with what to do; signed in as the person would, it answers"):
         code, out = machine.execute("su - alice -c 'torq ask hello' 2>&1")
-        assert code != 0 and "Claude Code is not signed in for your agent. Sign it in once, in a terminal: type `claude`, then type /login" in out, out
+        assert code != 0 and "Claude Code is not signed in for your agent. Sign it in once, in a terminal: type `torq agent run -- claude`, then type /login" in out, out
         assert "(Starting it is an administrator's command: if you are not one, ask one.)" in out, out
         assert "Not logged in" not in out and "Hello" not in out, out
         # The engine that was not signed in is ended: the next question is asked of one that sees the sign-in.
