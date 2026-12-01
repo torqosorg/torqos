@@ -16,11 +16,11 @@
 #   an agent's: it waits for alice;
 # - Ctrl-C stops the answer, all of it (a program in a session of its own, one out of sight), and the service
 #   stays; an engine that dies is said;
-# - a person's standing instructions (their own file) are given to the engine, in the service and by `claude`
-#   typed plainly; a changed text restarts the engine in the same conversation; forget deletes the engine's
+# - a person's standing instructions (their own file) are given to the engine in the service (not by `torq agent run`);
+#   a changed text restarts the engine in the same conversation; forget deletes the engine's
 #   own record of the conversation;
-# - `claude` typed plainly runs Claude Code as the person's agent in the folder they are in, and with nothing
-#   shared where that folder is never shared; someone who is not an administrator is told so;
+# - `torq agent run --share` runs Claude Code as the person's agent in that folder; `claude` typed plainly goes to a
+#   project (asked first; no starts nothing; a folder that cannot be one, said); a non-administrator is told so;
 # - sharing a folder works while the service and its engine run, both frozen through the walk and thawed after
 #   (a walk that fails, or is killed, included); `torq agent run` works beside a running service; a
 #   `torq agent run` session already running still makes a share refuse.
@@ -637,22 +637,12 @@ pkgs.testers.runNixOSTest {
         # (The conversation began with none, so its own record is right again: continued, and nothing to set aside.)
         assert not [a for a in last if a.startswith("--append-system-prompt")] and last[-2:] == ["--resume", session], last
         assert "are not used: they are longer than 16 KiB" in as_user("alice", "torq agent instructions")
-        # `claude`, typed plainly, gives them to Claude Code before her own words; `torq agent run -- claude` does not.
+        # Written again. `torq agent run -- claude` is given none: it runs what it is told. (`claude` typed plainly
+        # starts the harness in a project's VM, ADR-062 10; giving the instructions there is not built yet.)
         as_user("alice", f"printf 'Always answer in German.\\n' > {instr}")
-        out = json.loads(as_user("alice", "cd ~/work && claude --model x 2>/dev/null").strip().splitlines()[-1])
-        assert out["args"] == in_sandbox + ["--model", "x"] and out["cwd"] == "/home/alice/work" and out["told"] == told, out
-        out = json.loads(as_user("alice", "cd ~ && claude --version 2>/dev/null").strip().splitlines()[-1])
-        assert out["args"] == in_sandbox + ["--version"] and out["told"] == told, out
         out = json.loads(as_user("alice", "torq agent run -- claude --version").strip().splitlines()[-1])
         assert out == {"args": ["--version"], "user": "torq-agent-alice", "cwd": home}, out
-        # Inside the sandbox only, and gone after: nothing of it is left on the machine.
         machine.fail("test -e /run/torq-agent-instructions/standing.md")
-        # Seen while `claude` runs: on no command line (sudo's, the launcher's, Claude Code's), in no journal.
-        machine.succeed("su - alice -c \"tmux new-session -d -s t 'cd ~/work && claude --stand-in-sleep 30'\"")
-        machine.wait_until_succeeds("pgrep -u torq-agent-alice -f 'stand-in-sleep'", timeout=30)
-        no_text_anywhere()
-        machine.succeed("su - alice -c 'tmux kill-session -t t'")
-        machine.wait_until_fails("pgrep -u torq-agent-alice -f 'stand-in-sleep'", timeout=30)
         # Put back, the service's engine is given them again; removed, the conversation is continued as it began.
         as_user("alice", "torq ask hello")
         assert starts()[-1]["args"][-6:] == ["--resume", session] + in_service + ["--system-prompt-snapshot", "off"], starts()[-1]
