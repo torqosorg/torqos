@@ -14,6 +14,8 @@
 # - a session's way in: the session folder is the person's and their agent's alone, the bridge in it reaches the guest's
 #   sshd through the VM's vsock, with this start's key; the person starts and stops their project's VM (polkit), and
 #   another person does neither;
+# - the way back fenced: the folder's git hooks, git settings and .envrc are read-only to the VM's programs (a link
+#   where one would be: the project is not started), the rest of the folder theirs to write;
 # - stopped, the bind is undone and its place, and the session folder, removed.
 { pkgs, self }:
 
@@ -32,6 +34,13 @@ let
     ${pkgs.coreutils}/bin/ls -A /run/torq-project-vm/folder > "$state/sees" 2>&1
     { ${pkgs.coreutils}/bin/ls -la /run/torq-project-vm /run/torq-project-vm/folder; ${pkgs.coreutils}/bin/cat /proc/self/mountinfo; } > "$state/debug" 2>&1
     ${pkgs.coreutils}/bin/cat /run/torq-project-vm/path > "$state/path"
+    # The way back: what the person's own programs run from the folder, as the VM's programs find it.
+    f=/run/torq-project-vm/folder
+    { echo hook > $f/.git/hooks/pre-commit && echo "hook: written" || echo "hook: refused"
+      echo "[core]" >> $f/.git/config && echo "config: written" || echo "config: refused"
+      echo "use flake" >> $f/.envrc && echo "envrc: written" || echo "envrc: refused"
+      ${pkgs.coreutils}/bin/rm -rf $f/.git/hooks && echo "hooks: removed" || echo "hooks: not removed"
+      echo plain > $f/plain && echo "plain: written" || echo "plain: refused"; } > "$state/fence" 2>&1
     # The guest's way out, as cloud-hypervisor makes it for a connection to its port 7801 (held open while the answer
     # comes, as a guest's is: a caller that closes its side is taken as gone).
     { printf 'CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\n\r\n'; ${pkgs.coreutils}/bin/sleep 45; } | ${pkgs.coreutils}/bin/timeout 60 ${pkgs.socat}/bin/socat -d -d -t 50 - UNIX-CONNECT:"$state/vsock.sock_7801" > "$state/proxy-answer" 2>&1
@@ -73,10 +82,11 @@ pkgs.testers.runNixOSTest {
     machine.succeed("mkdir -p /var/lib/torq/config/users/alice /var/lib/torq/config/users/bob")
     machine.succeed("echo '{}' > /var/lib/torq/config/users/bob/projects.json")
     machine.succeed(f"""cat > {projects} <<'EOF'
-    {{"web.folder": "/home/alice/My Code/web", "link.folder": "/home/alice/link", "theirs.folder": "/home/alice/theirs", "gone.folder": "/home/alice/gone"}}
+    {{"web.folder": "/home/alice/My Code/web", "linked.folder": "/home/alice/linked", "link.folder": "/home/alice/link", "theirs.folder": "/home/alice/theirs", "gone.folder": "/home/alice/gone"}}
     EOF""")
     # alice's folder, given to her agent as torqcli gives it (ACLs, as her), beside what is hers alone.
     machine.succeed("su - alice -c 'mkdir -p \"/home/alice/My Code/web\" ~/.ssh && echo code > \"/home/alice/My Code/web/main.rs\" && echo key > ~/.ssh/id && chmod 700 ~/.ssh'")
+    machine.succeed("su - alice -c 'cd \"/home/alice/My Code/web\" && mkdir -p .git/hooks && echo \"[core]\" > .git/config && echo \"export X=1\" > .envrc'")
     machine.succeed("su - alice -c 'setfacl -R -m u:torq-agent-alice:rwX \"/home/alice/My Code/web\" && setfacl -R -d -m u:torq-agent-alice:rwX,u:alice:rwX \"/home/alice/My Code/web\"'")
     state = "/var/lib/torq-agent-alice/projects/web"
 
@@ -88,7 +98,7 @@ pkgs.testers.runNixOSTest {
         who = machine.succeed(f"cat {state}/who").strip()
         assert who == "torq-agent-alice", who
         sees = machine.succeed(f"cat {state}/sees")
-        assert sees.split() == ["main.rs"], sees + machine.succeed(f"cat {state}/debug | grep -v nix/store")
+        assert sorted(sees.split()) == [".envrc", ".git", "main.rs"], sees + machine.succeed(f"cat {state}/debug | grep -v nix/store")
         path = machine.succeed(f"cat {state}/path")
         assert path.strip() == "/home/alice/My Code/web", path
         args = machine.succeed(f"cat {state}/args").splitlines()
@@ -134,6 +144,16 @@ pkgs.testers.runNixOSTest {
         # Nor does bob start or stop alice's project.
         machine.fail("su - bob -c 'systemctl stop torq-project-alice@web.service'")
         machine.succeed("systemctl is-active torq-project-alice@web.service")
+
+    with subtest("the way back fenced: what the person's own programs run from the folder is read-only to the VM"):
+        said = machine.succeed(f"cat {state}/fence")
+        for line in ["hook: refused", "config: refused", "envrc: refused", "hooks: not removed", "plain: written"]:
+            assert line in said, said
+        mounts = machine.succeed("findmnt -R -n -o TARGET,OPTIONS /run/torq-project/alice/web/folder")
+        for rel in [".git/config", ".git/hooks", ".envrc"]:
+            assert any(l.split()[0].endswith(rel) and "ro," in l for l in mounts.splitlines()), mounts
+        assert machine.succeed("cat '/home/alice/My Code/web/.envrc'").strip() == "export X=1"
+        machine.succeed("test ! -e '/home/alice/My Code/web/.git/hooks/pre-commit'")
     with subtest("nothing of any home is seen from the unit, and the bound folder is root's outside it"):
         seen = machine.succeed(f"cat {state}/home")
         assert "alice" not in seen.splitlines()[0:1] and ".ssh" not in seen and "My Code" not in seen, seen
@@ -169,6 +189,10 @@ pkgs.testers.runNixOSTest {
         refused("torq-project-alice@theirs.service", "/home/alice/theirs: not alice's own folder")
         refused("torq-project-alice@gone.service", "/home/alice/gone: not a folder reached without a link")
         refused("torq-project-bob@web.service", "bob has no project web")
+        # A link where a fenced file would be: it cannot be fenced, so not started.
+        machine.succeed("su - alice -c 'mkdir -p ~/linked && ln -s /tmp ~/linked/.vscode'")
+        refused("torq-project-alice@linked.service", "/home/alice/linked/.vscode: a link, so it cannot be fenced")
+        machine.fail("findmnt /run/torq-project/alice/linked/folder")
         machine.fail("test -e /run/torq-project/alice/link")
   '';
 }
