@@ -53,7 +53,10 @@ fn run(args: &[String]) -> Result<()> {
     let session = Path::new(SESSIONS).join(person).join(project);
     let place = Path::new(RUN).join(person).join(project);
     match act.as_str() {
-        "start" => start(person, project, &place, &mount, &umount).and_then(|()| session_folder(person, &session)),
+        // A start that fails part-way leaves nothing bound behind it.
+        "start" => start(person, project, &place, &mount, &umount).and_then(|()| session_folder(person, &session)).inspect_err(|_| {
+            let _ = stop(&place, &umount).and(remove(&session));
+        }),
         "stop" => stop(&place, &umount).and(remove(&session)),
         _ => bail!("usage: torq-project-prepare start|stop <person> <project>"),
     }
@@ -85,14 +88,37 @@ fn start(person: &str, project: &str, place: &Path, mount: &Path, umount: &Path)
     std::fs::write(place.join("path"), &p.folder)?;
     let source = format!("/proc/self/fd/{}", fd.as_raw_fd());
     sh(Command::new(mount).arg("--bind").arg(&source).arg(&folder))?;
-    sh(Command::new(mount).args(["-o", "remount,bind,nosuid,nodev"]).arg(&folder))
+    sh(Command::new(mount).args(["-o", "remount,bind,nosuid,nodev"]).arg(&folder))?;
+    // The way back fenced (ADR-062 3): what of the folder the person's own programs run from, read-only to the VM,
+    // each that is there opened from the folder as checked (no link on its way, none at its end: one there is
+    // refused, and said), and bound read-only over itself. virtiofsd serves it as the host has it: writing it, removing
+    // it or moving it fails in the guest, its root's own unmount there included (tried by hand on the check host,
+    // 2026-12-01).
+    for rel in torq_wire::projects::FENCED {
+        let at = match rustix::fs::openat2(&fd, *rel, OFlags::PATH | OFlags::NOFOLLOW, Mode::empty(), ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS | ResolveFlags::BENEATH | ResolveFlags::NO_XDEV) {
+            Ok(at) => at,
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(e) => bail!("{}/{rel}: not fenced ({e}): a link there, or another file system; the project is not started", p.folder),
+        };
+        let st = rustix::fs::fstat(&at)?;
+        let kind = rustix::fs::FileType::from_raw_mode(st.st_mode);
+        if kind == rustix::fs::FileType::Symlink {
+            bail!("{}/{rel}: a link, so it cannot be fenced; the project is not started (make it a file or a folder of the project's own)", p.folder);
+        }
+        if !matches!(kind, rustix::fs::FileType::Directory | rustix::fs::FileType::RegularFile) {
+            bail!("{}/{rel}: neither a folder nor a file; the project is not started", p.folder);
+        }
+        sh(Command::new(mount).args(["-o", "bind,ro"]).arg(format!("/proc/self/fd/{}", at.as_raw_fd())).arg(folder.join(rel)))?;
+    }
+    Ok(())
 }
 
 /// The bind undone and its place removed; nothing there, nothing to do.
 fn stop(place: &Path, umount: &Path) -> Result<()> {
     let folder = place.join("folder");
     if mounted(&folder)? {
-        sh(Command::new(umount).arg(&folder))?;
+        // With what is fenced in it.
+        sh(Command::new(umount).arg("-R").arg(&folder))?;
     }
     match std::fs::remove_dir_all(place) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("removing {}", place.display())),
