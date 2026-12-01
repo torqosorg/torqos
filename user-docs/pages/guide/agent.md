@@ -34,7 +34,7 @@ second enables it for the agents (a **harness** is the AI program itself), the t
 ask. Then sign in once, in a terminal:
 
 ```text
-alice@torq> claude
+alice@torq> torq agent run -- claude
 ```
 
 and type `/login` (your Claude subscription, or an API key). The sign-in is kept in your agent's account,
@@ -171,18 +171,67 @@ place, your agent does not run and says why (and what an administrator can do). 
 no limit, and no quota at all.
 What the model proxy records of what your agent asked (below) is kept apart, with a size of its own.
 
-## `claude`, in a terminal
+## Projects: `claude` in a folder of yours
 
-Typing `claude` in a terminal starts Claude Code **as your agent**, with the folder you are in shared with
-it. It sees that folder and its own account's home, and nothing else of yours. Whatever you type after
-`claude` is passed on to it.
+!!! warning "Experimental, and not tried on a real machine yet"
+    Each part below is tested on its own (the VM from a build, the host's side in a VM test with a stand-in
+    for the VM). Started together, with Claude Code signing in, it has not been tried yet.
 
-In your home folder itself, outside your home, or in a hidden folder of your home (`~/.ssh`, `~/.config`:
-keys and settings live there) nothing is shared: it says so in one line and works in the agent's own
-folder. The spelled-out form is `torq agent run --share <a folder of yours> -- claude`; `torq agent run`
-starts any other program as your agent the same way. Turn the short form off with `set torq agent
-plainCommand false`. A Claude Code you installed in your own account is found first, and runs as you,
-outside the agent's sandbox.
+A **project** is a folder you give your agent. Your agent works there, in a small virtual machine of the
+project's own, and nowhere else of yours. Go into the folder and type the harness's name:
+
+```text
+alice@torq> cd ~/code/web
+alice@torq> claude
+Start Claude Code as your agent in /home/alice/code/web? It works in this folder and nowhere else of yours,
+reaching the web (recorded), as project web. [Y/n]
+```
+
+The first time, you are asked; saying yes makes the folder a project (a change to your own settings,
+recorded, yours alone: no administrator, and your agent cannot make one). After that, `claude` in that
+folder, or any folder inside it, goes straight in. `opencode` works the same where it is enabled, and so
+does `torq ai claude` (or `torq ai claude web`, by the project's name, from anywhere). Whatever you type
+after `claude` is passed on to it.
+
+What a project is:
+
+- **Its folder**, inside your home: never your home itself, a hidden folder of it (`~/.ssh`, `~/.config`), or a
+  folder inside another project. You can also make one yourself:
+  `set users <you> agent project web folder /home/<you>/code/web`.
+- **Its VM**: the folder appears inside it at the same path. Your agent is root there: it installs what it
+  needs (compilers, packages, Docker images), and that stays the VM's, kept between sessions on a disk of the
+  VM's own, never on your machine. Memory and processors are taken without you saying how much (a quarter of
+  the machine's memory, all its processors).
+- **The web**, every site written down in the record under the project's name (`show system agent activity`).
+  An administrator can close it (`set torq agent projects web false`), leaving only the sites the agents may
+  reach.
+- **Its session**: Claude Code runs in a terminal session that stays when you close your terminal. Type
+  `claude` in the folder again to come back to it.
+
+What your agent cannot do from a project:
+
+- reach anything of yours outside the folder: your home, your keys, other projects, the machine;
+- change what your own programs run from the folder: git's hooks and settings (`.git/hooks`, `.git/config`),
+  `.envrc`, `.vscode`, `.idea`, and Claude Code's settings and MCP servers there (`.claude/settings.json`,
+  `.mcp.json`) are read-only to it, so nothing it writes there runs as you at your next `git commit`. A
+  project whose one of these is a link is not started, and says why;
+- change the machine: it proposes, as everywhere, and you approve.
+
+Sign Claude Code in once in each project, inside it (`/login`; with no browser there, it shows a link and
+asks for the code). Claude Code in your agent's own account, the one the assistant answers with, is signed
+in with `torq agent run -- claude`. A Claude Code you installed in your own account is found before
+TorqOS's `claude`, and runs as you, outside every fence. Turn the short commands off with `set torq agent
+plainCommand false` (then `torq ai claude`).
+
+Not yet: one sign-in for every project, pushing as you through TorqOS, opening a project's dev server or a
+link on your desktop, and memory that grows and pauses with use.
+
+## Claude Code in your agent's own account
+
+`torq agent run --share <a folder of yours> -- claude` starts Claude Code as your agent in its own account
+(the one the assistant answers with), with that folder shared with it. It sees that folder and its own
+account's home, and nothing else of yours; `torq agent run` starts any other program as your agent the same
+way.
 
 Each time it starts, TorqOS links its own tools into Claude Code: a set named `torqos` (read the machine's
 alarms, its record of changes, configuration, logs and hardware; propose a change) and a short guide to
