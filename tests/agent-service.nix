@@ -519,7 +519,7 @@ pkgs.testers.runNixOSTest {
         as_user("alice", "mkdir -p ~/.ssh ~/.config/x ~/fresh && echo key > ~/.ssh/id")
         for where, why in [
             ("~", "is your home folder itself"),
-            ("/etc", "outside your home"),
+            ("/etc", "is not inside your home"),
             ("~/.ssh", "hidden folder of your home"),
             ("~/.config/x", "hidden folder of your home"),
         ]:
