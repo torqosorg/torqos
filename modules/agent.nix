@@ -314,14 +314,17 @@ let
     # from opencode's site instead (server/shared/ui.ts). Not settable here: the npm install of its own plugin
     # library at every start (it fails behind the fence, and opencode goes on).
   };
-  # `claude`, typed plainly (torq.agent.plainCommand): `torq agent claude` (cli/src/agent.rs), a command a person
-  # could type themselves. Claude Code as the person's agent, the folder they are in
-  # shared with it, every word after it passed on as it is. On every person's PATH, after their own profile
+  # `claude` and `opencode`, typed plainly (torq.agent.plainCommand): `torq agent claude` and `torq agent opencode`
+  # (cli/src/agent.rs), commands a person could type themselves: the harness as their agent in the project they are
+  # in (ADR-062 10), every word after it passed on. On every person's PATH, after their own profile
   # (a Claude Code of their own is found first). Inside the sandbox the agent's own profile comes before the
   # system's, so `claude` there is the real one; were it missing, this would be found again and `torq agent
   # run` would refuse it ("an agent's account already"): it cannot start itself over and over.
   plainClaude = pkgs.writeShellScriptBin "claude" ''
     exec ${lib.getExe' config.torq.cli.package "torq"} agent claude "$@"
+  '';
+  plainOpencode = pkgs.writeShellScriptBin "opencode" ''
+    exec ${lib.getExe' config.torq.cli.package "torq"} agent opencode "$@"
   '';
   # A setting TorqOS removed, refused where a configuration still sets it. NixOS's mkRemovedOptionModule
   # with words of our own: torqcli shows the first 300 characters of a refusal, so what to type comes first
@@ -521,15 +524,14 @@ in
     type = lib.types.bool;
     default = true;
     description = ''
-      Typing `claude` in a terminal runs Claude Code as your agent (`torq agent claude`, which the command
-      is): the folder you are in is shared with it, as `torq agent run --share <that folder> -- claude` does,
-      and whatever you type after `claude` is passed on to it unchanged. In your home folder itself, outside
-      your home, or in a hidden folder of your home (~/.ssh, ~/.config: keys and settings live there) nothing
-      is shared: it says so in one line and works in the agent's own folder. Your instructions for your agent
-      (`torq agent instructions`) are given to it. Off: `claude` is not a command; use `torq agent run`. Only
-      where `torq agent harness claude-code` is enabled. A Claude Code you installed in your own account is
-      found first, and runs as you, outside the agent's sandbox. (opencode has no such command: `torq agent
-      run --share <folder> -- opencode`.)
+      Typing a harness's own name in a terminal (`claude`, `opencode`) starts it as your agent in the project you
+      are in, in that project's VM (ADR-062 10: `torq agent claude`, the same as `torq ai claude`), whatever you type
+      after it passed on to it. In a folder that is no project yet, you are asked once whether to make it one (your
+      own decision: `set users <you> agent project …`); your home itself, a folder outside it, or a hidden folder of
+      it can never be one, and it says so. Off: neither is a command; use `torq ai <harness>`. Only for the harnesses
+      enabled (`torq agent harness`). A Claude Code you installed in your own account is found first, and runs as
+      you, outside every fence. (Claude Code in your agent's own account, as the assistant answers with it: `torq
+      agent run -- claude`.)
     '';
   };
 
@@ -679,6 +681,7 @@ in
     # program runs with less than they have.
     environment.systemPackages = [ agentRun pkgs.acl ]
       ++ lib.optional (claudeChosen && claudeAllowed && cfg.plainCommand) plainClaude
+      ++ lib.optional (opencodeChosen && cfg.plainCommand) plainOpencode
       # torq-mcp, where a harness run as the agent finds it (/run/current-system/sw/bin/torq-mcp).
       ++ lib.optional (harnesses != [ ]) cfg.package;
     # What torq-mcp reads of this configuration: whether it offers its journal tool.
@@ -689,7 +692,7 @@ in
     # And whether `claude`, typed plainly, is a command here (what a person is told to type to sign in).
     # And how many days a conversation untouched is kept (`torq agent history days`, modules/agent-home.nix):
     # the agent's service deletes opencode's older ones, and the Agent page says it.
-    environment.etc."torq/agent-harness.json".text = builtins.toJSON { inherit harnesses; inherit (cfg) assistant; plainCommand = claudeChosen && claudeAllowed && cfg.plainCommand; historyDays = cfg.history.days; };
+    environment.etc."torq/agent-harness.json".text = builtins.toJSON { inherit harnesses; inherit (cfg) assistant; plainCommand = (claudeChosen && claudeAllowed || opencodeChosen) && cfg.plainCommand; historyDays = cfg.history.days; };
     # The harnesses in each project's VM (ADR-062 9): the same builds as the agents' own (the host's store paths, so
     # nothing unfree is evaluated in the guest), told of the model proxy as the agents are, at the same address (the
     # guest's forwarder); tmux, which keeps a session when its terminal closes; and root's home on the VM's own disk,

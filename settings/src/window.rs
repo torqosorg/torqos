@@ -2088,7 +2088,7 @@ impl Settings {
         );
         // What answers: the assistant (the harness that answers), named, with where what it reads goes; under it
         // how the person signs it in.
-        let (assistant, how) = app::agent_assistant(s.assistant.as_ref(), s.plain);
+        let (assistant, how) = app::agent_assistant(s.assistant.as_ref());
         page = page.push(settings::section().title("What answers").add(settings::item::builder("The assistant: the harness that answers when you ask").description(how).control(widget::text::body(assistant))));
         // What it keeps (ADR-060): its home, with what it holds of its limit, and how long a conversation is kept.
         if s.agent.is_some() {

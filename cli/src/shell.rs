@@ -1640,7 +1640,11 @@ fn run_shell(args: &[String]) -> Result<i32> {
     // `claude`, typed plainly (ADR-055; `torq agent plainCommand`): Claude Code as the person's agent, in the
     // folder they are in, every word after it Claude Code's own.
     if args.first().map(String::as_str) == Some("agent") && args.get(1).map(String::as_str) == Some("claude") {
-        return crate::agent::plain(&args[2..]);
+        return crate::agent::plain("claude-code", &args[2..]);
+    }
+    // `opencode`, typed plainly: the same, opencode.
+    if args.first().map(String::as_str) == Some("agent") && args.get(1).map(String::as_str) == Some("opencode") {
+        return crate::agent::plain("opencode", &args[2..]);
     }
     // A harness as the person's agent, in their project's VM (ADR-062 10).
     if args.first().map(String::as_str) == Some("ai") {

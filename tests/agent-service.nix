@@ -197,7 +197,7 @@ pkgs.testers.runNixOSTest {
         assert raw("alice", {"type": "status"}) == status(False, 0, 1)
         # As the message says: `claude`, typed at a terminal (here in her home: nothing is shared, and it runs as her
         # agent all the same), then the stand-in's own word for /login.
-        assert as_user("alice", "claude --stand-in-login").strip() == "signed in"
+        assert as_user("alice", "torq agent run -- claude --stand-in-login").strip() == "signed in"
         assert machine.succeed(f"stat -c %U {home}/.stand-in/signed-in").strip() == "torq-agent-alice"
 
     with subtest("torq ask: alice's agent answers her; the service and the engine run as her agent"):
@@ -493,7 +493,7 @@ pkgs.testers.runNixOSTest {
         assert as_user("alice", "torq ask hello").strip() == "Hello alice."
         assert machine.succeed(engine).strip() == epid
 
-    with subtest("claude typed plainly: Claude Code as her agent, in the folder she is in, every word passed on"):
+    with subtest("Claude Code in her agent's own account (torq agent run --share): in that folder, every word passed on"):
         # TorqOS's own command, on her PATH: `torq agent claude`, which she could type herself. The tool itself
         # is in her agent's profile and not in hers.
         assert as_user("alice", "command -v claude").strip() == "/run/current-system/sw/bin/claude"
@@ -501,44 +501,39 @@ pkgs.testers.runNixOSTest {
         machine.succeed("grep -q 'bin/torq agent claude \"$@\"' /run/current-system/sw/bin/claude")
         as_user("alice", "mkdir -p ~/work")
         words = ["--dangerously-skip-permissions", "--model", "a b", "it's \"quoted\" $HOME *", "--continue", "--", "-x"]
-        out = json.loads(as_user("alice", "cd ~/work && " + shlex.join(["claude"] + words) + " 2>/tmp/err").strip().splitlines()[-1])
+        out = json.loads(as_user("alice", "cd ~/work && " + shlex.join(["torq", "agent", "run", "--share", "/home/alice/work", "--", "claude"] + words) + " 2>/tmp/err").strip().splitlines()[-1])
         # As her agent, in that folder, with every word as she typed it.
         assert out == {"args": words, "user": "torq-agent-alice", "cwd": "/home/alice/work"}, out
         # The first time the folder is shared, it is said, with how to take it back; after that, nothing.
         err = machine.succeed("cat /tmp/err")
         assert "Shared with your agent (torq-agent-alice): /home/alice/work" in err and "To take that back: setfacl -R -P -x u:torq-agent-alice,d:u:torq-agent-alice -- /home/alice/work" in err, err
-        out = json.loads(as_user("alice", "cd ~/work && claude --again 2>/tmp/err").strip().splitlines()[-1])
+        out = json.loads(as_user("alice", "cd ~/work && torq agent run --share ~/work -- claude --again 2>/tmp/err").strip().splitlines()[-1])
         assert out["cwd"] == "/home/alice/work" and machine.succeed("cat /tmp/err") == "", machine.succeed("cat /tmp/err")
-        # Typed out in full, it is the same command.
-        out = json.loads(as_user("alice", "cd ~/work && torq agent claude --typed-out 2>/dev/null").strip().splitlines()[-1])
-        assert out == {"args": ["--typed-out"], "user": "torq-agent-alice", "cwd": "/home/alice/work"}, out
         # From a script and another shell, its input passed on, and its exit status hers to read.
-        out = json.loads(as_user("alice", "cd ~/work && printf 'from a pipe' | sh -c 'claude --stand-in-stdin' 2>/dev/null").strip().splitlines()[-1])
+        out = json.loads(as_user("alice", "cd ~/work && printf 'from a pipe' | sh -c 'torq agent run --share ~/work -- claude --stand-in-stdin' 2>/dev/null").strip().splitlines()[-1])
         assert out["stdin"] == "from a pipe" and out["cwd"] == "/home/alice/work", out
-        code, _ = machine.execute("su - alice -c 'cd ~/work && claude --stand-in-exit 7' 2>/dev/null")
+        code, _ = machine.execute("su - alice -c 'cd ~/work && torq agent run --share ~/work -- claude --stand-in-exit 7' 2>/dev/null")
         assert code == 7, code
 
-    with subtest("claude where the folder is never shared: it runs all the same, with nothing shared, and says so in one line"):
-        as_user("alice", "mkdir -p ~/.ssh ~/.config/x && echo key > ~/.ssh/id")
-        nothing = "Nothing is shared with your agent here ({}): it works in its own folder. To let it work on a project, go into that project's folder first (cd ~/<folder>)\n"
+    with subtest("claude typed plainly goes to a project: where the folder cannot be one, it says why; else it asks, and no starts nothing"):
+        as_user("alice", "mkdir -p ~/.ssh ~/.config/x ~/fresh && echo key > ~/.ssh/id")
         for where, why in [
-            ("~", "this is your home folder itself"),
-            ("/etc", "this folder is outside your home"),
-            ("~/.ssh", "this is a hidden folder of your home, where keys and settings live"),
-            ("~/.config/x", "this is a hidden folder of your home, where keys and settings live"),
+            ("~", "is your home folder itself"),
+            ("/etc", "outside your home"),
+            ("~/.ssh", "hidden folder of your home"),
+            ("~/.config/x", "hidden folder of your home"),
         ]:
-            out = json.loads(as_user("alice", f"cd {where} && claude --version 2>/tmp/err").strip().splitlines()[-1])
-            # It ran, as her agent, in the agent's own folder: nothing of hers bound in.
-            assert out == {"args": ["--version"], "user": "torq-agent-alice", "cwd": home}, (where, out)
-            err = machine.succeed("cat /tmp/err")
-            assert err == nothing.format(why), (where, err)
-            assert "--share" not in err, err
+            out = machine.fail(f"su - alice -c 'cd {where} && claude --version' 2>&1 </dev/null")
+            assert why in out, (where, out)
+        # A folder that can be one: asked; no (or no answer at all) starts nothing, makes no project, gives nothing away.
+        for answer in ["echo n |", ""]:
+            out = machine.fail(f"su - alice -c 'cd ~/fresh && {answer} claude' 2>&1 </dev/null")
+            assert "Start Claude Code as your agent in /home/alice/fresh?" in out and "nothing started" in out, out
+        machine.fail("test -e /var/lib/torq/config/users/alice/projects.json")
+        assert "torq-agent-alice" not in machine.succeed("getfacl -p /home/alice/fresh")
         # Nothing of those folders was given to the agent.
         for kept in ["/home/alice", "/home/alice/.ssh", "/home/alice/.ssh/id", "/home/alice/.config/x"]:
             assert "torq-agent-alice" not in machine.succeed(f"getfacl -p {kept}"), kept
-        # Words passed on from anywhere, as the real one's `claude -p "hi"` would be (the stand-in only says how it was started).
-        out = json.loads(as_user("alice", "cd ~ && claude --stand-in-plain -x hi 2>/dev/null").strip().splitlines()[-1])
-        assert out["args"] == ["--stand-in-plain", "-x", "hi"] and out["cwd"] == home, out
         # Naming a hidden folder herself is refused, with why; nothing runs, nothing is shared.
         before = len(starts())
         out = machine.fail("su - alice -c 'torq agent run --share ~/.ssh -- true' 2>&1")
@@ -557,7 +552,7 @@ pkgs.testers.runNixOSTest {
         # bob has an agent and is no administrator: starting a program as it is not his today. He is told so in
         # one sentence, before sudo would ask him for a password it then refuses; who may is sudo's rule, as it was.
         machine.succeed("su - bob -c 'mkdir -p ~/work'")
-        for cmd in ["cd ~/work && claude --version", "claude --version", "torq agent run -- true", "torq agent run --share ~/work -- true"]:
+        for cmd in ["torq agent run -- true", "torq agent run --share ~/work -- true", "torq agent run --share ~/work -- claude --version"]:
             out = machine.fail(f"su - bob -c {shlex.quote(cmd)} 2>&1 </dev/null")
             assert "Only an administrator of this machine can start a program as their agent today, and you are not one: ask an administrator." in out, (cmd, out)
             assert "password" not in out.lower() and "Nothing is shared" not in out, (cmd, out)
@@ -577,10 +572,10 @@ pkgs.testers.runNixOSTest {
         # Inside the sandbox, `claude` is the tool itself (the agent's own profile first), not TorqOS's command again.
         assert as_user("alice", "torq agent run -- sh -c 'command -v claude'").strip() == "/etc/profiles/per-user/torq-agent-alice/bin/claude"
 
-    with subtest("a second claude in another terminal: told to close the first, in plain words"):
-        machine.succeed("su - alice -c \"tmux new-session -d -s c 'cd ~/work && claude --stand-in-sleep 600'\"")
+    with subtest("a second Claude Code in her agent's account, in another terminal: told to close the first, in plain words"):
+        machine.succeed("su - alice -c \"tmux new-session -d -s c 'cd ~/work && torq agent run --share ~/work -- claude --stand-in-sleep 600'\"")
         machine.wait_until_succeeds("pgrep -u torq-agent-alice -f 'bin/claude --stand-in-sleep 600'", timeout=30)
-        out = machine.fail("su - alice -c 'cd ~/work && claude --version' 2>&1")
+        out = machine.fail("su - alice -c 'cd ~/work && torq agent run --share ~/work -- claude --version' 2>&1")
         assert "Claude Code is already open as your agent in another terminal: close that one first." in out, out
         assert "nothing was shared and nothing was started (the line above says why)" in out, out
         assert prop("FreezerState") == "running"

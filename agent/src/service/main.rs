@@ -49,8 +49,6 @@ struct Agent {
     home: PathBuf,
     kept: kept::Kept,
     now: Mutex<Now>,
-    /// Whether `claude`, typed plainly, is a command here: what a person is told to type to sign in.
-    plain: bool,
     /// Where the machine says how this agent's home is limited (torq-wire's home.rs: /run/torq-agent-home/<person>.json).
     home_file: PathBuf,
     /// How many days a conversation no one has touched is kept (`torq agent history days`): opencode's older ones
@@ -558,7 +556,7 @@ impl Agent {
             Step::Proposed(seq) => say.push(Event::Proposed { seq }),
             Step::NotSignedIn => {
                 live.unsigned = true;
-                say.push(Event::Error { text: self.engine.sign_in(self.plain) });
+                say.push(Event::Error { text: self.engine.sign_in() });
             }
             Step::End { ok, why, silent } => {
                 // An end no one asked for (the engine went on by itself) ends no one's question.
@@ -792,7 +790,6 @@ fn agent(args: &[String]) -> Result<Agent> {
         uid,
         engine,
         program: engine.program(&account),
-        plain: Engine::plain_command(&written),
         history_days: torq_wire::home::history_days(&written),
         home_file: PathBuf::from(torq_wire::home::path(person)),
         account,
@@ -926,7 +923,7 @@ done
         }
         let kept = kept::Kept::new(&state);
         let now = Now { conversation: kept.conversation(), generation: kept.generation(), starts: 0, engine: None, asking: None, early: 0 };
-        Arc::new(Agent { person: "alice".into(), uid, engine: Engine::ClaudeCode, program: dir.join("engine"), account: "torq-agent-alice".into(), home: dir.into(), kept, now: Mutex::new(now), plain: true, history_days: 30, home_file, procs: Some(dir.join("procs")), pruned: opened(), given: vec![("ANTHROPIC_BASE_URL".into(), "http://127.0.0.1:7801".into()), ("HTTPS_PROXY".into(), "http://127.0.0.1:7801".into())] })
+        Arc::new(Agent { person: "alice".into(), uid, engine: Engine::ClaudeCode, program: dir.join("engine"), account: "torq-agent-alice".into(), home: dir.into(), kept, now: Mutex::new(now), history_days: 30, home_file, procs: Some(dir.join("procs")), pruned: opened(), given: vec![("ANTHROPIC_BASE_URL".into(), "http://127.0.0.1:7801".into()), ("HTTPS_PROXY".into(), "http://127.0.0.1:7801".into())] })
     }
 
     fn serving(a: &Arc<Agent>, sock: &Path) {
@@ -1498,7 +1495,7 @@ printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"
 fi"#;
         let (a, sock, d) = agent(body, me());
         let seen = talk(&sock, &[ask("hi")], done);
-        assert_eq!(seen, [Event::Error { text: "Claude Code is not signed in for your agent. Sign it in once, in a terminal: type `claude`, then type /login and follow what it says. Then ask again. (Starting it is an administrator's command: if you are not one, ask one.)".into() }, Event::Done { exit: 1 }]);
+        assert_eq!(seen, [Event::Error { text: "Claude Code is not signed in for your agent. Sign it in once, in a terminal: type `torq agent run -- claude`, then type /login and follow what it says. Then ask again. (Starting it is an administrator's command: if you are not one, ask one.)".into() }, Event::Done { exit: 1 }]);
         let t = Instant::now();
         while a.now().engine.is_some() {
             assert!(t.elapsed() < Duration::from_secs(10), "the engine that was not signed in still runs");

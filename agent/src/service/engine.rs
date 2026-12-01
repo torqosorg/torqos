@@ -402,23 +402,16 @@ impl Engine {
         left
     }
 
-    /// What the person does when it is not signed in. `plain`: whether `claude`, typed plainly, is a command
-    /// on this machine (`torq agent plainCommand`); else the same spelled out. (opencode does not say it is not
+    /// What the person does when it is not signed in: Claude Code in the agent's own account (`torq agent run --
+    /// claude`; `claude` typed plainly goes to a project, ADR-062 10). (opencode does not say it is not
     /// signed in: `OPENCODE_NO_ANSWER` is said instead, when its model answered nothing.)
-    pub fn sign_in(self, plain: bool) -> String {
+    pub fn sign_in(self) -> String {
         match self {
-            Engine::ClaudeCode => format!(
-                "Claude Code is not signed in for your agent. Sign it in once, in a terminal: type `{}`, then type /login and follow what it says. Then ask again. (Starting it is an administrator's command: if you are not one, ask one.)",
-                if plain { "claude" } else { "torq agent run -- claude" }
+            Engine::ClaudeCode => String::from(
+                "Claude Code is not signed in for your agent. Sign it in once, in a terminal: type `torq agent run -- claude`, then type /login and follow what it says. Then ask again. (Starting it is an administrator's command: if you are not one, ask one.)"
             ),
             Engine::OpenCode => OPENCODE_NO_ANSWER.to_string(),
         }
-    }
-
-    /// Whether `claude`, typed plainly, is a command on this machine, as its configuration wrote it
-    /// (`written`: /etc/torq/agent-harness.json's text, modules/agent.nix). Not said, or not read: it is not.
-    pub fn plain_command(written: &str) -> bool {
-        serde_json::from_str::<Value>(written).is_ok_and(|v| v["plainCommand"] == true)
     }
 
     /// Delete the engine's conversations in the agent's `home` that no one has touched for `days` days, but

@@ -2761,20 +2761,17 @@ pub fn agent_service_line(agent: Option<&str>, service: bool, status: Option<&Re
 }
 
 /// The Agent page's "What answers" section: what answers, in a line; and under it how the person signs it in
-/// (`plain`: whether `claude`, typed plainly, is a command here).
-pub fn agent_assistant(assistant: Option<&crate::agent::setup::Assistant>, plain: bool) -> (String, String) {
+/// (in the agent's own account: `claude` typed plainly goes to a project, ADR-062 10).
+pub fn agent_assistant(assistant: Option<&crate::agent::setup::Assistant>) -> (String, String) {
     match assistant {
         None => ("Nothing yet: no program is chosen to answer (steps 1 to 3, below)".to_string(), String::new()),
-        Some(e) => (e.line(), sign_in_line(plain)),
+        Some(e) => (e.line(), sign_in_line()),
     }
 }
 
 /// How the person signs the assistant in, as the Agent page says it.
-pub fn sign_in_line(plain: bool) -> String {
-    format!(
-        "You sign it in once, in a terminal: `{}`, then type /login (an administrator's command: if you are not one, ask one)",
-        if plain { "claude" } else { "torq agent run -- claude" }
-    )
+pub fn sign_in_line() -> String {
+    "You sign it in once, in a terminal: `torq agent run -- claude`, then type /login (an administrator's command: if you are not one, ask one)".to_string()
 }
 
 /// The Agent page's "Instructions for your agent" section: the text as it is shown ("None" where there is
@@ -4535,12 +4532,12 @@ mod moved_decisions {
         assert_eq!(agent_service_line(Some("a"), true, Some(&idle)), "Set up, and idle");
         assert_eq!(agent_service_line(Some("a"), true, Some(&Err("no".into()))), "Set up, but it did not answer: no");
         assert_eq!(agent_service_line(Some("a"), true, None), "Set up");
-        assert_eq!(agent_assistant(None, true), ("Nothing yet: no program is chosen to answer (steps 1 to 3, below)".to_string(), String::new()));
+        assert_eq!(agent_assistant(None), ("Nothing yet: no program is chosen to answer (steps 1 to 3, below)".to_string(), String::new()));
         let e = crate::agent::setup::Assistant { name: "Claude Code", maker: "Anthropic" };
-        let (line, how) = agent_assistant(Some(&e), true);
+        let (line, how) = agent_assistant(Some(&e));
         assert_eq!(line, "Claude Code · what it reads goes to Anthropic");
-        assert_eq!(how, "You sign it in once, in a terminal: `claude`, then type /login (an administrator's command: if you are not one, ask one)");
-        assert!(agent_assistant(Some(&e), false).1.contains("in a terminal: `torq agent run -- claude`, then type /login"), "where `claude` is not a command");
+        // In the agent's own account: `claude` typed plainly goes to a project (ADR-062 10).
+        assert_eq!(how, "You sign it in once, in a terminal: `torq agent run -- claude`, then type /login (an administrator's command: if you are not one, ask one)");
         // Instructions for your agent, as the page shows them: none, the text (cleaned), or why they are not used.
         use crate::agent::instructions::Instructions;
         assert_eq!(agent_instructions(&Instructions::None), ("None".to_string(), false));

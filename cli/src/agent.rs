@@ -111,20 +111,6 @@ pub(crate) enum NotShared {
     NotYours,
 }
 
-impl NotShared {
-    /// Why, as `claude` typed plainly says it of the folder the person is in.
-    fn here(self) -> &'static str {
-        match self {
-            NotShared::Gone => "this folder is not there any more",
-            NotShared::NotADirectory => "this is not a folder",
-            NotShared::Home => "this is your home folder itself",
-            NotShared::Outside => "this folder is outside your home",
-            NotShared::Hidden => "this is a hidden folder of your home, where keys and settings live",
-            NotShared::NotYours => "this folder belongs to another account",
-        }
-    }
-}
-
 /// The directory to share, checked: it exists, it is a directory, it is the person's own, and it is
 /// inside their home but not the home itself, nor a hidden folder directly under the home (or anything
 /// inside one) — named as it is, every link resolved.
@@ -317,41 +303,13 @@ pub(crate) fn run(args: &[String]) -> Result<i32> {
     launch(&caller()?, r)
 }
 
-/// What `claude`, typed plainly, says where the folder the person is in is not shared.
-pub(crate) fn nothing_shared(why: NotShared) -> String {
-    format!("Nothing is shared with your agent here ({}): it works in its own folder. To let it work on a project, go into that project's folder first (cd ~/<folder>)", why.here())
-}
-
-/// `torq agent claude [<anything Claude Code takes> …]`, which is what `claude` typed plainly runs
-/// (`torq agent plainCommand`): Claude Code as the person's agent, every word after it passed on unchanged.
-/// The folder the person is in is shared with it, as `torq agent run --share <that folder> -- claude` does;
-/// in a folder that is never shared (the home itself, outside it, a hidden folder of it) nothing is shared,
-/// said in one line, and Claude Code runs in the agent's own folder — so `claude --version` works anywhere.
-pub(crate) fn plain(args: &[String]) -> Result<i32> {
-    let who = caller()?;
-    let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set: no home to share from")?);
-    let here = std::env::current_dir().map_err(|_| NotShared::Gone).and_then(|d| shareable(&d, &home, rustix::process::getuid().as_raw()));
-    let share = here.map_err(|why| eprintln!("{}", nothing_shared(why))).ok();
-    let standing = instructions::mine();
-    if let Some(why) = standing.unusable() {
-        eprintln!("{why}");
-    }
-    let instructions = standing.text().map(torq_wire::agent::standing);
-    launch(&who, Run { share, command: plain_command(instructions.is_some(), args), instructions })
-}
-
-/// What `claude`, typed plainly, runs as the agent: Claude Code, given the person's standing instructions where
-/// they have some (`--append-system-prompt-file`, the file the launcher writes in the sandbox:
-/// `INSTRUCTIONS_IN_SANDBOX`), before the person's own words, which follow unchanged. An `--append-system-prompt`
-/// of the person's own, later on the line, is added after them (Claude Code 2.1.316 sends both, the file's
-/// first: tried 2026-11-17). (`torq agent run -- claude` gives no instructions: it runs what it is told.)
-pub(crate) fn plain_command(instructions: bool, args: &[String]) -> Vec<String> {
-    let mut command = vec!["claude".to_string()];
-    if instructions {
-        command.extend(["--append-system-prompt-file".to_string(), INSTRUCTIONS_IN_SANDBOX.to_string()]);
-    }
-    command.extend(args.iter().cloned());
-    command
+/// `torq agent claude [<anything Claude Code takes> …]` and `torq agent opencode […]`, which is what `claude` and
+/// `opencode` typed plainly run (`torq agent plainCommand`): the harness as the person's agent in the project they
+/// are in, as `torq ai` starts it (ADR-062 10), every word after it passed on to it; where the folder is no project,
+/// they are asked once whether to make it one. (Claude Code in the agent's own account, for the assistant: `torq
+/// agent run -- claude`.)
+pub(crate) fn plain(harness: &str, args: &[String]) -> Result<i32> {
+    projects::plain(harness, args)
 }
 
 /// `text` in a file of this process's memory alone (no name anywhere, `memfd_create`), read from its start, kept
@@ -894,37 +852,6 @@ mod tests {
         for fine in ["project", "project/sub", "project/.git", "project/.git/hooks", "not.hidden"] {
             assert_eq!(shareable(&home.join(fine), &home, uid), Ok(std::fs::canonicalize(home.join(fine)).unwrap()), "{fine}");
         }
-    }
-
-    /// `claude`, typed plainly, where the folder is not shared: one line, why, and what to do. It never says
-    /// "--share": the person typed `claude`.
-    #[test]
-    fn what_the_plain_command_says_where_nothing_is_shared() {
-        assert_eq!(
-            nothing_shared(NotShared::Home),
-            "Nothing is shared with your agent here (this is your home folder itself): it works in its own folder. To let it work on a project, go into that project's folder first (cd ~/<folder>)"
-        );
-        for why in [NotShared::Gone, NotShared::NotADirectory, NotShared::Home, NotShared::Outside, NotShared::Hidden, NotShared::NotYours] {
-            let said = nothing_shared(why);
-            assert!(said.starts_with("Nothing is shared with your agent here (") && said.contains("go into that project's folder first") && !said.contains("--share") && !said.contains('\n'), "{said}");
-        }
-        assert!(nothing_shared(NotShared::Hidden).contains("a hidden folder of your home, where keys and settings live"));
-        assert!(nothing_shared(NotShared::Outside).contains("outside your home"));
-    }
-
-    /// `claude`, typed plainly: Claude Code, given the person's standing instructions before their own words,
-    /// which follow as they typed them.
-    #[test]
-    fn the_plain_command_gives_the_instructions_before_the_persons_words() {
-        let words = a("--model opus -p hi");
-        assert_eq!(plain_command(false, &words), a("claude --model opus -p hi"), "none written: Claude Code and the person's words");
-        let with = plain_command(true, &words);
-        assert_eq!(with[..3], ["claude".to_string(), "--append-system-prompt-file".into(), "/run/torq-agent-instructions/standing.md".into()], "the file in the sandbox, never the text");
-        assert_eq!(with[3..], words[..], "then every word as typed");
-        // The person's own, later on the line, stays after TorqOS's.
-        let own = plain_command(true, &a("--append-system-prompt mine"));
-        assert_eq!(own.last().map(String::as_str), Some("mine"));
-        assert_eq!(plain_command(true, &[]).len(), 3);
     }
 
     /// What hands the instructions to the launcher: a file in memory, read from its start, open across exec.

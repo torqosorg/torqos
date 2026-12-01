@@ -104,7 +104,7 @@ pub fn plain_command_of(json: &str) -> bool {
 
 /// The harnesses `json` (agent-harness.json) names that TorqOS knows, for `agent`'s account: installed if its
 /// program is in that account's own profile (`profile`, its `bin`), as `has` says. How to start each: its own
-/// name where that is a command here (`plain_command_of`: Claude Code's alone), else through `torq agent run`.
+/// name where the plain commands are on (`plain_command_of`), else `torq ai <it>` (ADR-062 10).
 pub fn harnesses_of(json: &str, agent: Option<&str>, has: impl Fn(&std::path::Path) -> bool) -> Vec<Harness> {
     let named: Vec<String> = serde_json::from_str::<serde_json::Value>(json).ok().and_then(|v| v["harnesses"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect())).unwrap_or_default();
     let plain = plain_command_of(json);
@@ -114,7 +114,7 @@ pub fn harnesses_of(json: &str, agent: Option<&str>, has: impl Fn(&std::path::Pa
             id: id.to_string(),
             name,
             installed: named.iter().any(|n| n == id) && agent.is_some_and(|a| has(&std::path::Path::new("/etc/profiles/per-user").join(a).join("bin").join(program))),
-            start: if plain && *id == "claude-code" { program.to_string() } else { format!("torq agent run --share <a folder of yours> -- {program}") },
+            start: if plain { program.to_string() } else { format!("torq ai {program}") },
         })
         .collect()
 }
@@ -210,14 +210,14 @@ mod tests {
         let t = harnesses_of(r#"{"harnesses":["claude-code"]}"#, Some("torq-agent-alice"), has);
         assert_eq!(t.len(), 2, "every harness TorqOS knows, each said installed or not");
         assert!(t[0].installed && t[0].id == "claude-code" && t[0].name == "Claude Code", "{t:?}");
-        assert_eq!(t[0].start, "torq agent run --share <a folder of yours> -- claude", "where `claude` is not a command here");
+        assert_eq!(t[0].start, "torq ai claude", "where `claude` is not a command here");
         let plain = harnesses_of(r#"{"harnesses":["claude-code"],"plainCommand":true}"#, Some("torq-agent-alice"), has);
         assert_eq!(plain[0].start, "claude", "where it is: its own name");
-        // opencode: no command of its own name here, whatever `plainCommand` says (that is Claude Code's).
+        // opencode: its own name too, where the plain commands are (ADR-062 10).
         let oc = |p: &std::path::Path| p == std::path::Path::new("/etc/profiles/per-user/torq-agent-alice/bin/opencode");
         let both = harnesses_of(r#"{"harnesses":["claude-code","opencode"],"plainCommand":true}"#, Some("torq-agent-alice"), oc);
         assert!(!both[0].installed && both[1].installed && both[1].id == "opencode" && both[1].name == "opencode", "{both:?}");
-        assert_eq!(both[1].start, "torq agent run --share <a folder of yours> -- opencode");
+        assert_eq!(both[1].start, "opencode");
         assert_eq!(assistant_of(r#"{"assistant":"opencode"}"#).unwrap().line(), "opencode · what it reads goes to Anthropic");
         assert!(plain_command_of(r#"{"plainCommand":true}"#) && !plain_command_of(r#"{"plainCommand":false}"#) && !plain_command_of("{}") && !plain_command_of(""));
         // Not chosen, no agent, another person's agent, nothing written: not installed for this person.

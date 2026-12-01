@@ -181,10 +181,12 @@ pkgs.testers.runNixOSTest {
     with subtest("opencode is a harness and the assistant in the tree, installed in the agent's own profile"):
         values = json.loads(machine.succeed("jq -c '[.settings[] | select(.loc == [\"torq\", \"agent\", \"assistant\"]) | .type.elem.values]' /etc/torq/nixos-schema.json"))
         assert values == [["claude-code", "opencode"]], values
-        assert json.loads(machine.succeed("cat /etc/torq/agent-harness.json")) == {"harnesses": ["opencode"], "assistant": "opencode", "plainCommand": False, "historyDays": 30}
+        assert json.loads(machine.succeed("cat /etc/torq/agent-harness.json")) == {"harnesses": ["opencode"], "assistant": "opencode", "plainCommand": True, "historyDays": 30}
         assert machine.succeed("/etc/profiles/per-user/torq-agent-alice/bin/opencode --version").strip() == "1.15.10"
         machine.fail("test -e /etc/opencode")
-        machine.fail("su - carol -c 'command -v opencode'")
+        # What people have on their PATH is TorqOS's `opencode` (it starts it in a project), not opencode itself.
+        assert machine.succeed("su - carol -c 'command -v opencode'").strip() == "/run/current-system/sw/bin/opencode"
+        machine.succeed("grep -q 'bin/torq agent opencode' /run/current-system/sw/bin/opencode")
         # The fence's rules for opencode's own port: alice's agent's is 7810, bob's 7811.
         table = machine.succeed("nft list table inet torq_agents")
         for want in ['tcp dport 7810 ct mark & 0xff000000 != 0x01000000 drop', 'tcp dport 7811 ct mark & 0xff000000 != 0x02000000 drop', 'tcp sport 7811 drop', 'tcp dport 7810 accept', 'tcp sport 7810 ct direction reply accept']:

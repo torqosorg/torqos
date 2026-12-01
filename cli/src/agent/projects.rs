@@ -51,27 +51,34 @@ pub fn name_for(folder: &Path, taken: &[Project]) -> String {
 
 /// What the person's terminal runs in the guest: the harness in a tmux session named for it, in the folder, attached
 /// to again where it runs already.
-pub fn remote_command(harness_id: &str, program: &str, folder: &str) -> String {
+pub fn remote_command(harness_id: &str, program: &str, folder: &str, extra: &[String]) -> String {
     let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-    format!("exec tmux new-session -A -s {} -c {} {}", q(harness_id), q(folder), q(program))
+    let words: String = std::iter::once(program).chain(extra.iter().map(String::as_str)).map(q).collect::<Vec<_>>().join(" ");
+    format!("exec tmux new-session -A -s {} -c {} {words}", q(harness_id), q(folder))
 }
 
 /// `torq ai …`, from the shell's entry.
 pub fn ai(args: &[String]) -> Result<i32> {
     match args {
         [p, socket] if p == "--pipe" => pipe(Path::new(socket)).map(|()| 0),
-        [h] => start(h, None),
-        [h, project] => start(h, Some(project)),
+        [h] => start(h, None, &[]),
+        [h, project] => start(h, Some(project), &[]),
         _ => bail!("usage: torq ai <harness> [project]   (claude, opencode): a harness as your agent, in your project's VM"),
     }
 }
 
-fn start(word: &str, named: Option<&str>) -> Result<i32> {
+/// `claude` or `opencode` typed plainly: the harness in the project the person is in, `args` its own (ADR-062 10).
+pub fn plain(word: &str, args: &[String]) -> Result<i32> {
+    start(word, None, args)
+}
+
+fn start(word: &str, named: Option<&str>, extra: &[String]) -> Result<i32> {
     let (id, name, program) = harness(word).with_context(|| format!("{word}: not a harness TorqOS knows (claude, opencode)"))?;
     let me = crate::me()?;
     if super::is_agent(&me) {
         bail!("this is an agent's account already ({me}): only a person starts their agent");
     }
+    super::has_agent(&super::agent_of(&me))?;
     let enabled = std::fs::read_to_string("/etc/torq/agent-harness.json").unwrap_or_default();
     if !serde_json::from_str::<serde_json::Value>(&enabled).ok().and_then(|v| v["harnesses"].as_array().cloned()).unwrap_or_default().iter().any(|h| h == id) {
         bail!("{name} is not enabled on this machine: an administrator enables it (`set torq agent harness {id} enable true`, then commit)");
@@ -134,7 +141,7 @@ fn start(word: &str, named: Option<&str>) -> Result<i32> {
         .args(["-F", "/dev/null", "-t", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ConnectionAttempts=30", "-o", &proxy, "-i"])
         .arg(&key)
         .arg("root@project")
-        .arg(remote_command(id, program, &project.folder))
+        .arg(remote_command(id, program, &project.folder, extra))
         .exec();
     Err(err).context("running ssh")
 }
@@ -150,8 +157,9 @@ fn make(me: &str, home: &str, uid: u32, here: &Path, id: &str, name: &str, mine:
     let project = name_for(&dir, mine);
     eprint!("Start {name} as your agent in {folder}? It works in this folder and nowhere else of yours, reaching the web (recorded), as project {project}. [Y/n] ");
     let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer).context("reading your answer")?;
-    if !matches!(answer.trim(), "" | "y" | "Y" | "yes") {
+    // No answer (the end of its input: a script, nothing typed) is no.
+    let read = std::io::stdin().read_line(&mut answer).context("reading your answer")?;
+    if read == 0 || !matches!(answer.trim(), "" | "y" | "Y" | "yes") {
         bail!("nothing started");
     }
     let q = crate::tree::quote;
@@ -225,8 +233,10 @@ mod tests {
 
     #[test]
     fn what_the_terminal_runs_in_the_guest() {
-        assert_eq!(remote_command("claude-code", "claude", "/home/alice/My Code/web"), "exec tmux new-session -A -s 'claude-code' -c '/home/alice/My Code/web' 'claude'");
-        assert_eq!(remote_command("opencode", "opencode", "/home/alice/it's"), "exec tmux new-session -A -s 'opencode' -c '/home/alice/it'\\''s' 'opencode'");
+        assert_eq!(remote_command("claude-code", "claude", "/home/alice/My Code/web", &[]), "exec tmux new-session -A -s 'claude-code' -c '/home/alice/My Code/web' 'claude'");
+        assert_eq!(remote_command("opencode", "opencode", "/home/alice/it's", &[]), "exec tmux new-session -A -s 'opencode' -c '/home/alice/it'\\''s' 'opencode'");
+        // The words typed after it, each its own, passed on.
+        assert_eq!(remote_command("claude-code", "claude", "/w", &["--model".into(), "opus sonnet".into()]), "exec tmux new-session -A -s 'claude-code' -c '/w' 'claude' '--model' 'opus sonnet'");
         assert_eq!(session_folder("alice", "web"), Path::new("/run/torq-session/alice/web"));
     }
 }
