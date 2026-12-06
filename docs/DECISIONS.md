@@ -534,6 +534,9 @@ Short ADRs. Newest at the bottom. Format: context → decision → consequences.
   `nix flake check` on torq5 before each merge to `main`. CI's `test` runs for pull requests, by
   hand, and as the first step of every release. And aarch64 is set aside: no images until x86_64
   has a stable release (the flake still defines it; image.yml's matrix has it commented out).
+- **Amended (2026-12-06, the owner):** torq5 stopped booting on 2026-12-05 and was deleted from the ESXi host
+  after its data was copied off. The dev machine and check host is now peterTorq, an x86_64 VM on the same ESXi
+  server (8 vCPU, 32 GB, nested virtualisation on), repository `~/torqos`. Nothing else in this decision changes.
 
 ## ADR-031 — The ISO installer writes the image, and detects the hardware
 - **Context:** M2's last piece is TorqOS on real hardware: an ISO to boot from a USB stick that

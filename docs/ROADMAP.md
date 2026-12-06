@@ -10,7 +10,7 @@ ADR-055 phase 2, and are in those releases only); 0.4.0 = the desktop (M4) and s
 only in rc1, a Secrets page in TorqOS Settings after it), its first candidate v0.4.0-rc1 published as a pre-release. The checkboxes below are the current record; a box is ticked only for what is built,
 and a part not built has its own unticked line.
 
-## Milestones (built on x86_64; development and full checks on the check host, torq5, since 2026-11-15; the owner's laptop is the try-it-out machine; ADR-030)
+## Milestones (built on x86_64; development and full checks on the check host: torq5 from 2026-11-15, peterTorq since 2026-12-06; the owner's laptop is the try-it-out machine; ADR-030)
 
 ### M1 — The trust loop  ✓ done
 Done in the aarch64 UTM VM on the M4 Mac, which was the dev host at the time (retired, ADR-030):

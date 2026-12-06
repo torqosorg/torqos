@@ -1,10 +1,9 @@
 # Development setup
 
-TorqOS is developed on **the owner's laptop** (hostname `torqlaptop`, user `cwdavis`, the repository
-at `~/torq`), which runs TorqOS itself. It is shared and throttled for heavy work: one job at a
-time, niced, and no fat LTO. Full `nix flake check` runs and the VM tests go to a second machine,
-**the check host**: an x86_64 VM on a VMware ESXi server (ADR-030) with nested virtualisation, so
-there is a `/dev/kvm`. **aarch64 is not built or tested anywhere** (ADR-030, amended): the flake still
+TorqOS is developed on **the check host**, peterTorq (user `cwdavis`, the repository at `~/torqos`), an
+x86_64 VM on a VMware ESXi server (ADR-030) with nested virtualisation, so there is a `/dev/kvm`; it runs
+TorqOS itself. Development, full `nix flake check` runs and the VM tests all happen there. The owner's
+laptop (`torqlaptop`) runs the desktop and is only for trying TorqOS out: nothing is developed on it. **aarch64 is not built or tested anywhere** (ADR-030, amended): the flake still
 evaluates for it, CI's release builds x86_64 only, and there is no arm64 machine to develop on. (The
 earlier aarch64 UTM VM on an M4 Mac is retired; its instructions are in git history.)
 

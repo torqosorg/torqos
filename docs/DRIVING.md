@@ -6,14 +6,14 @@ to stop, and when to hand a session's work to a *different* session to check. Th
 
 Four rules that cover most of what goes wrong:
 
-1. **One session writes in a tree at a time.** Two sessions in `~/torq` overwrite each other.
-   A second piece of work gets its own worktree and branch (`git worktree add ~/torq-<name> -b
-   <name>`), as the other sessions' worktrees beside `~/torq` are.
+1. **One session writes in a tree at a time.** Two sessions in `~/torqos` overwrite each other.
+   A second piece of work gets its own worktree and branch (`git worktree add ~/torqos-<name> -b
+   <name>`), as the other sessions' worktrees beside `~/torqos` are.
 2. **The session that built it never judges it.** A builder will tell you it works. A fresh
    session, given only the diff and the ADR — not the builder's summary — tells you whether it does.
 3. **Nothing ships from a dirty tree.** `git status` before `request system update` on the dev machine: a
    `path:` source builds whatever is on disk, committed or not.
-4. **Run the full check before merging.** `nix flake check` on the check host (the second machine, with KVM), green, before anything merges to `main` —
+4. **Run the full check before merging.** `nix flake check` on the check host (the dev machine, with KVM), green, before anything merges to `main` —
    GitHub's CI does not do it for you: it runs only for pull requests, by hand and at each release (ADR-030,
    amended). aarch64 is set aside until x86_64 is stable: not built, not tested.
 

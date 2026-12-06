@@ -236,8 +236,14 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   are type-checked only. The real Claude Code 2.1.316 was put through the proxy by hand on the check host, outside
   any unit (2026-11-16); never on the laptop. No test presses a button in the approval dialog (a VM test has the applet see a waiting use and send its yes). Say what was actually run; do not write that
   something is tested when it only exists.
-- **The dev host** is torq5, "the check host" (user `viper`, repo `~/torq`), an x86_64 ESXi VM with KVM, since 2026-11-15: development and every heavy build (`nix flake check`, VM tests, the images) run there. The owner's laptop (hostname `torqlaptop`, user `cwdavis`) is a TorqOS machine, the only one the desktop runs on, and is the try-it-out machine: it follows the `tested` branch and nothing is developed on it. Session worktrees live beside
-  `~/torq`; do not edit in another session's.
+- **The dev host** is peterTorq, "the check host" (user `cwdavis`, repo `~/torqos`), an x86_64 ESXi VM with KVM
+  (8 vCPU, 32 GB, AVX2), since 2026-12-06: development and every heavy build (`nix flake check`, VM tests, the images)
+  run there. It replaces torq5 (user `viper`, repo `~/torq`, 2026-11-15 to 2026-12-05), which stopped booting and was
+  deleted; what it held is in `~/torq5-recovery` on peterTorq, and its never-pushed branches under `refs/torq5/` in
+  `~/torqos`. "The check host" in older entries of the docs means torq5. The owner's laptop (hostname `torqlaptop`,
+  192.168.50.14, user `cwdavis`) is a TorqOS machine, the only one the desktop runs on, and is the try-it-out machine:
+  it follows the `tested` branch and nothing is developed on it. Session worktrees live beside `~/torqos` (a full
+  check's in `~/checks/integ`); do not edit in another session's.
 - **Known limits** are in `docs/KNOWN-GAPS.md` (the desktop and launcher items 6zx and 6zy, and 6zz,
   `torq agent run`'s set-id sweep, are fixed; the agents' own are 6zzk to 6zzo, the approval flow's 6zzs, the bridge's 6zzt,
   the old loop's removal 6zzu, the check of an agent's proposal 6zzv, what that check does not bound 6zzw, the model proxy and the agents' network 6zzx, opencode 6zzy, the model's key 6zzz, what an agent keeps 6zzza, the local model 6zzzb).
