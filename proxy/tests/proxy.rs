@@ -170,10 +170,20 @@ async fn proxy_at(model: SocketAddr, an_agent: bool, policy: Policy, dial: Dial,
     }
     let agents: HashMap<u32, Agent> = if an_agent { [(me(), Agent { account: "torq-agent-alice".into(), person: "alice".into() })].into() } else { HashMap::new() };
     let key = StandInKey::default();
+    let tls_cfg = tls(&fixture("ca.pem")).unwrap();
+    let mut openai_upstreams = HashMap::new();
+    openai_upstreams.insert(
+        torq_wire::secrets::Provider::OpenAi,
+        (Upstream { name: "model.test".into(), at: model.to_string(), tls: tls_cfg.clone() }, "/v1/chat/completions".into()),
+    );
+    openai_upstreams.insert(
+        torq_wire::secrets::Provider::OpenRouter,
+        (Upstream { name: "model.test".into(), at: model.to_string(), tls: tls_cfg.clone() }, "/api/v1/chat/completions".into()),
+    );
     let proxy = Arc::new(Proxy {
         agents,
         policy,
-        upstream: Upstream { name: "model.test".into(), at: model.to_string(), tls: tls(&fixture("ca.pem")).unwrap() },
+        upstream: Upstream { name: "model.test".into(), at: model.to_string(), tls: tls_cfg },
         recorder: record::Recorder::new(record.path().into(), record::Bounds::default()),
         dial,
         busy: Mutex::default(),
@@ -183,6 +193,7 @@ async fn proxy_at(model: SocketAddr, an_agent: bool, policy: Policy, dial: Dial,
         conversations: Mutex::default(),
         keys: torq_model_proxy::key::Keys::new(stand_in_keys(key.clone()), Duration::from_millis(300), Duration::ZERO),
         local,
+        openai_upstreams,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap();
@@ -191,7 +202,7 @@ async fn proxy_at(model: SocketAddr, an_agent: bool, policy: Policy, dial: Dial,
 }
 
 fn closed() -> Policy {
-    Policy { hosts: vec![], web: false, model: "model.test".into() }
+    Policy { hosts: vec![], web: false, model: "model.test".into(), extra_models: vec![] }
 }
 
 /// A chunked body, as its bytes.
@@ -387,7 +398,7 @@ async fn the_model_is_not_a_way_round_the_fence() {
 
     // The web open: passed, and recorded.
     let (upstream, mut got) = model("model.pem", "model.key", (0..2).map(|_| whole()).collect()).await;
-    let open = proxy(upstream, true, Policy { hosts: vec![], web: true, model: "model.test".into() }, dial_to(None)).await;
+    let open = proxy(upstream, true, Policy { hosts: vec![], web: true, model: "model.test".into(), extra_models: vec![] }, dial_to(None)).await;
     open.key.lock().unwrap().0 = Some("sk-ant-the-persons-key".into());
     let (head, _) = ask(open.at, &to_the_model("/v1/messages", &placeholder, mcp)).await;
     assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
@@ -510,6 +521,7 @@ async fn a_service_whose_certificate_no_authority_signed_is_not_spoken_to() {
         conversations: Mutex::default(),
         keys: torq_model_proxy::key::Keys::new(stand_in_keys(Arc::default()), Duration::from_secs(30), Duration::ZERO),
         local: None,
+        openai_upstreams: HashMap::new(),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     p.at = listener.local_addr().unwrap();
@@ -626,7 +638,7 @@ fn connects(record: &Path) -> Vec<(String, u16, bool, Why, Option<bool>)> {
 async fn a_site_is_refused_or_carried_and_recorded_either_way() {
     let (model, _got) = model("model.pem", "model.key", vec![]).await;
     let site = site().await;
-    let policy = Policy { hosts: vec!["listed.example".into(), "forbidden.example".into(), "down.example".into()], web: false, model: "model.test".into() };
+    let policy = Policy { hosts: vec!["listed.example".into(), "forbidden.example".into(), "down.example".into()], web: false, model: "model.test".into(), extra_models: vec![] };
     let p = proxy(model, true, policy, dial_to(Some(site))).await;
     let connect = |host: &str| format!("CONNECT {host} HTTP/1.1\r\nHost: {host}\r\nProxy-Authorization: Basic SECRET-PROXY\r\nConnection: close\r\n\r\n").into_bytes();
 
@@ -677,7 +689,7 @@ async fn a_site_is_refused_or_carried_and_recorded_either_way() {
     assert!(!everything(p.record.path()).contains("SECRET"), "nothing of what passed inside, and no credential");
 
     // A listed site that does not answer: allowed, and recorded as not reached.
-    let p = proxy(model, true, Policy { hosts: vec!["down.example".into()], web: false, model: "model.test".into() }, dial_to(None)).await;
+    let p = proxy(model, true, Policy { hosts: vec!["down.example".into()], web: false, model: "model.test".into(), extra_models: vec![] }, dial_to(None)).await;
     let (head, _) = ask(p.at, &connect("down.example:443")).await;
     assert!(head.starts_with("HTTP/1.1 502 "), "{head}");
     assert_eq!(connects(p.record.path()), [("down.example".to_string(), 443, true, Why::Listed, Some(false))]);
@@ -687,7 +699,7 @@ async fn a_site_is_refused_or_carried_and_recorded_either_way() {
 async fn the_web_setting_opens_every_site_and_each_is_still_recorded() {
     let (model, _got) = model("model.pem", "model.key", vec![]).await;
     let site = site().await;
-    let p = proxy(model, true, Policy { hosts: vec![], web: true, model: "model.test".into() }, dial_to(Some(site))).await;
+    let p = proxy(model, true, Policy { hosts: vec![], web: true, model: "model.test".into(), extra_models: vec![] }, dial_to(Some(site))).await;
     let mut c = TcpStream::connect(p.at).await.unwrap();
     c.write_all(b"CONNECT anywhere.example:443 HTTP/1.1\r\nHost: anywhere.example:443\r\n\r\n").await.unwrap();
     let mut back = [0u8; 12];
@@ -702,7 +714,7 @@ async fn the_web_setting_opens_every_site_and_each_is_still_recorded() {
 async fn nothing_is_passed_on_while_the_record_cannot_be_written() {
     let (model, mut got) = model("model.pem", "model.key", vec![Script::Whole("content-type: application/json\r\n", b"{}".to_vec())]).await;
     let site = site().await;
-    let p = proxy(model, true, Policy { hosts: vec![], web: true, model: "model.test".into() }, dial_to(Some(site))).await;
+    let p = proxy(model, true, Policy { hosts: vec![], web: true, model: "model.test".into(), extra_models: vec![] }, dial_to(Some(site))).await;
     std::fs::remove_dir(p.record.path().join("alice")).unwrap();
     let (head, body) = ask(p.at, &request(QUESTION)).await;
     assert!(head.starts_with("HTTP/1.1 503 "), "{head}");
@@ -872,7 +884,7 @@ async fn by_hand() {
     let hosts = std::env::var("TORQ_BY_HAND_HOSTS").unwrap_or_default().split(',').filter(|h| !h.is_empty()).map(String::from).collect();
     let proxy = Arc::new(Proxy {
         agents: [(me(), Agent { account: "torq-agent-alice".into(), person: "alice".into() })].into(),
-        policy: Policy { hosts, web: false, model: torq_model_proxy::MODEL.into() },
+        policy: Policy { hosts, web: false, model: torq_model_proxy::MODEL.into(), extra_models: vec![] },
         upstream: Upstream { name: torq_model_proxy::MODEL.into(), at: format!("{}:443", torq_model_proxy::MODEL), tls: tls(Path::new(torq_model_proxy::AUTHORITIES)).unwrap() },
         recorder: record::Recorder::new(record, record::Bounds::default()),
         dial: torq_model_proxy::outside(),
@@ -883,6 +895,7 @@ async fn by_hand() {
         conversations: Mutex::default(),
         keys: torq_model_proxy::key::Keys::new(torq_model_proxy::key::broker(), Duration::from_secs(torq_wire::secrets::MODEL_KEY_SECONDS), Duration::from_secs(torq_model_proxy::key::NONE_SECONDS)),
         local: None,
+        openai_upstreams: HashMap::new(),
     });
     proxy.serve(TcpListener::bind(("127.0.0.1", port)).await.unwrap()).await.unwrap();
 }
@@ -1067,4 +1080,76 @@ async fn no_local_model_or_one_not_running_is_said() {
     assert!(String::from_utf8_lossy(&body).contains("the local model on this machine was not reached"));
     let Line::Request(r) = &lines(p.record.path(), "alice")[0].line else { panic!() };
     assert!(r.local && r.outcome == Outcome::NotReached);
+}
+
+/// ADR-064: OpenAI-compatible routes (`/openai/v1/chat/completions`, `/openrouter/v1/chat/completions`,
+/// `/custom/v1/chat/completions`) substitute Bearer keys from the broker, rewrite the path to the provider's
+/// upstream path, refuse non-chat paths and server-side web-search tools when web is closed, and record in
+/// the OpenAI dialect.
+#[tokio::test]
+async fn openai_compatible_routes_substitute_bearer_keys_and_record() {
+    use torq_wire::secrets::MODEL_KEY_PLACEHOLDER;
+    let body = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#;
+    let reply = r#"{"choices":[{"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}"#;
+    let (m, mut got) = model(
+        "model.pem",
+        "model.key",
+        vec![Script::Whole("Content-Type: application/json\r\n", reply.as_bytes().to_vec())],
+    )
+    .await;
+    let p = proxy(m, true, closed(), dial_to(None)).await;
+
+    let make = |path: &str, auth: &str, payload: &str| {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:7801\r\nAuthorization: {auth}\r\nx-torq-session: torq-s1\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{payload}",
+            payload.len()
+        )
+        .into_bytes()
+    };
+
+    // Unconfigured /custom is refused 404.
+    let (head, resp) = ask(p.at, &make("/custom/v1/chat/completions", &format!("Bearer {MODEL_KEY_PLACEHOLDER}"), body)).await;
+    assert!(head.starts_with("HTTP/1.1 404 "), "{head}");
+    assert!(String::from_utf8_lossy(&resp).contains("no Custom model endpoint"));
+
+    // Non-chat path under /openai is refused 404.
+    let (head, _) = ask(p.at, &make("/openai/v1/models", &format!("Bearer {MODEL_KEY_PLACEHOLDER}"), body)).await;
+    assert!(head.starts_with("HTTP/1.1 404 "), "{head}");
+
+    // Server-side web_search_options refused 403 while web is closed.
+    let ws_body = r#"{"model":"gpt-4o","web_search_options":{},"messages":[{"role":"user","content":"hi"}]}"#;
+    let (head, _) = ask(p.at, &make("/openai/v1/chat/completions", &format!("Bearer {MODEL_KEY_PLACEHOLDER}"), ws_body)).await;
+    assert!(head.starts_with("HTTP/1.1 403 "), "{head}");
+
+    // Missing OpenAI key -> 401 OpenAI JSON error.
+    let (head, resp) = ask(p.at, &make("/openai/v1/chat/completions", &format!("Bearer {MODEL_KEY_PLACEHOLDER}"), body)).await;
+    assert!(head.starts_with("HTTP/1.1 401 "), "{head}");
+    assert!(String::from_utf8_lossy(&resp).contains("no OpenAI API key"), "{}", String::from_utf8_lossy(&resp));
+
+    // With key set -> substituted as `Authorization: Bearer SECRET-OAI`, relayed to `/api/v1/chat/completions` for OpenRouter, recorded with session `torq-s1`.
+    p.key.lock().unwrap().0 = Some("SECRET-OAI".into());
+    let (head, resp) = ask(p.at, &make("/openrouter/v1/chat/completions", &format!("Bearer {MODEL_KEY_PLACEHOLDER}"), body)).await;
+    assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+    assert_eq!(String::from_utf8(resp).unwrap(), reply);
+
+    let sent = got.recv().await.unwrap();
+    assert!(sent.head.starts_with("POST /api/v1/chat/completions HTTP/1.1\r\n"), "{}", sent.head);
+    assert!(sent.head.contains("Authorization: Bearer SECRET-OAI\r\n") || sent.head.to_ascii_lowercase().contains("authorization: bearer secret-oai\r\n"), "{}", sent.head);
+    assert!(!everything(p.record.path()).contains("SECRET-OAI"));
+
+    let record = lines(p.record.path(), "alice");
+    let Line::Request(r) = &record.last().unwrap().line else { panic!() };
+    assert!(!r.local && r.outcome == Outcome::Complete && r.session.as_deref() == Some("torq-s1"));
+    assert_eq!(r.answer, [Item::Text { text: "hello".into(), cut_from: None }]);
+}
+
+#[test]
+fn custom_endpoint_parsing() {
+    use torq_model_proxy::parse_custom_endpoint;
+    assert_eq!(parse_custom_endpoint("https://llm.example.com/v1").unwrap(), ("llm.example.com".into(), 443, "/v1/chat/completions".into()));
+    assert_eq!(parse_custom_endpoint("https://llm.example.com:8443/api/v1/").unwrap(), ("llm.example.com".into(), 8443, "/api/v1/chat/completions".into()));
+    assert_eq!(parse_custom_endpoint("https://llm.example.com").unwrap(), ("llm.example.com".into(), 443, "/v1/chat/completions".into()));
+    for bad in ["http://llm.example.com/v1", "https://user:pass@llm.example.com/v1", "https://llm.example.com/v1?x=1", "https://llm.example.com/../v1", "https://llm.example.com:0/v1"] {
+        assert!(parse_custom_endpoint(bad).is_err(), "{bad}");
+    }
 }

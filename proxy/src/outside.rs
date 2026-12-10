@@ -241,6 +241,55 @@ pub fn reaches(body: &[u8], beta: &[&str]) -> Option<Reaches> {
     Some(out)
 }
 
+/// OpenAI Chat Completions equivalent of `reaches` (ADR-064): while the agents' web is closed, refuse any
+/// tool whose `type` is not `"function"` (e.g. `web_search`, `web_search_preview`, `mcp`), any top-level
+/// `web_search_options`, or a key named twice where it matters. None: body is not JSON.
+pub fn reaches_openai(body: &[u8]) -> Option<Reaches> {
+    let mut out = Reaches::default();
+    if !body.trim_ascii_start().starts_with(b"{") {
+        serde_json::from_slice::<serde::de::IgnoredAny>(body).ok()?;
+        return Some(out);
+    }
+    match no_key_twice(body) {
+        Err(()) => return None,
+        Ok(false) => {
+            out.twice = true;
+            return Some(out);
+        }
+        Ok(true) => {}
+    }
+    #[derive(serde::Deserialize)]
+    struct OpenAiTop {
+        #[serde(default)]
+        tools: Option<Value>,
+        #[serde(default)]
+        web_search_options: Option<Value>,
+    }
+    let check = |tools: Option<&Value>, web_search: Option<&Value>, out: &mut Reaches| {
+        if let Some(v) = web_search {
+            if !v.is_null() {
+                out.server_tools.push("web_search_options".into());
+            }
+        }
+        for t in tools.and_then(Value::as_array).into_iter().flatten() {
+            match t.get("type") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(k)) if k == "function" => {}
+                Some(Value::String(k)) => out.server_tools.push(shown(k)),
+                Some(_) => out.server_tools.push("(a type that is not a word)".into()),
+            }
+        }
+    };
+    match serde_json::from_slice::<OpenAiTop>(body) {
+        Ok(top) => check(top.tools.as_ref(), top.web_search_options.as_ref(), &mut out),
+        Err(_) => {
+            let v: Value = serde_json::from_slice(body).ok()?;
+            check(v.get("tools"), v.get("web_search_options"), &mut out);
+        }
+    }
+    Some(out)
+}
+
 /// What a refused request asked for, in a few words.
 fn asked(r: &Reaches) -> String {
     let mut what = Vec::new();
@@ -357,5 +406,17 @@ mod tests {
         // The agent is told what was refused, never how to open its fence (ADR-057).
         let told = refusal_for_the_agent(&batch);
         assert!(told.contains("web_search_20250305") && !told.contains("torq agent") && !told.contains("set torq"), "{told}");
+    }
+
+    #[test]
+    fn openai_server_tools_and_web_search_options_are_refused() {
+        let ok = r#"{"model":"gpt-4o","messages":[],"tools":[{"type":"function","function":{"name":"read_journal"}}]}"#;
+        assert!(!reaches_openai(ok.as_bytes()).unwrap().any());
+        let ws = r#"{"model":"gpt-4o","web_search_options":{"search_context_size":"low"},"messages":[]}"#;
+        assert_eq!(reaches_openai(ws.as_bytes()).unwrap().server_tools, ["web_search_options"]);
+        let st = r#"{"model":"gpt-4o","tools":[{"type":"web_search_preview"},{"type":"mcp"}]}"#;
+        assert_eq!(reaches_openai(st.as_bytes()).unwrap().server_tools, ["web_search_preview", "mcp"]);
+        let dup = r#"{"tools":[],"tools":[{"type":"web_search"}]}"#;
+        assert!(reaches_openai(dup.as_bytes()).unwrap().twice);
     }
 }

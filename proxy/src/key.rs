@@ -76,7 +76,7 @@ impl Keys {
     fn kept(&self, which: &Which) -> Option<Result<(String, HeaderValue), String>> {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
         let fresh = match kept.get(which)? {
-            Kept::Key { secret, value, at } if at.elapsed() < self.keep => Some(header(&value.0).map(|h| (secret.clone(), h))),
+            Kept::Key { secret, value, at } if at.elapsed() < self.keep => Some(header(&which.1.header_value(&value.0)).map(|h| (secret.clone(), h))),
             Kept::None { why, at } if at.elapsed() < self.keep_none => Some(Err(why.clone())),
             _ => None,
         };
@@ -107,7 +107,7 @@ impl Keys {
         match answer {
             ModelKey::Key { secret, value } => {
                 let value = Held(value);
-                let h = header(&value.0)?;
+                let h = header(&provider.header_value(&value.0))?;
                 kept.insert(which, Kept::Key { secret: secret.clone(), value, at: Instant::now() });
                 Ok((secret, h))
             }
@@ -130,10 +130,17 @@ fn header(value: &str) -> Result<HeaderValue, String> {
     Ok(h)
 }
 
-/// Whether a request's headers ask for TorqOS's key: exactly one `x-api-key`, and it the placeholder.
+/// Whether a request's headers ask for TorqOS's key for `provider`: exactly one header of `provider.header()`,
+/// equal to `provider.header_value(MODEL_KEY_PLACEHOLDER)`.
+pub fn asks_for_provider(headers: &hyper::HeaderMap, provider: Provider) -> bool {
+    let want = provider.header_value(MODEL_KEY_PLACEHOLDER);
+    let mut all = headers.get_all(provider.header()).iter();
+    matches!((all.next(), all.next()), (Some(v), None) if v.as_bytes() == want.as_bytes())
+}
+
+/// Whether a request's headers ask for TorqOS's Anthropic key: exactly one `x-api-key`, and it the placeholder.
 pub fn asks_for_ours(headers: &hyper::HeaderMap) -> bool {
-    let mut all = headers.get_all(HEADER).iter();
-    matches!((all.next(), all.next()), (Some(v), None) if v.as_bytes() == MODEL_KEY_PLACEHOLDER.as_bytes())
+    asks_for_provider(headers, Provider::Anthropic)
 }
 
 /// Whether a request is one the key is added to: the model's messages (and counting their tokens), nothing else
@@ -306,5 +313,17 @@ mod tests {
             assert!(header(bad).is_err(), "{bad:?}");
         }
         assert!(header("sk-ant-api03-abc_DEF-123").is_ok());
+    }
+
+    #[test]
+    fn bearer_providers_match_only_the_bearer_placeholder() {
+        let want = format!("Bearer {MODEL_KEY_PLACEHOLDER}");
+        for p in [Provider::OpenAi, Provider::OpenRouter, Provider::Custom] {
+            assert!(asks_for_provider(&headers(&[("authorization", &want)]), p));
+            assert!(asks_for_provider(&headers(&[("Authorization", &want)]), p));
+            assert!(!asks_for_provider(&headers(&[("authorization", MODEL_KEY_PLACEHOLDER)]), p));
+            assert!(!asks_for_provider(&headers(&[("x-api-key", MODEL_KEY_PLACEHOLDER)]), p));
+            assert!(!asks_for_provider(&headers(&[("authorization", &want), ("authorization", "Bearer other")]), p));
+        }
     }
 }
