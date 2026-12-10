@@ -1983,36 +1983,21 @@ const fn draft(label: &'static str, command: &'static str) -> Action {
 /// The Agent page's Forget (asked first): the person's conversation with their agent deleted, through its own socket.
 pub const AGENT_FORGET: &str = "request system agent forget";
 
-/// The Agent page's words on Claude Code's claude.ai connectors (ADR-057, consequences): where they run, that the
-/// agents' closed network closes them, and what opening them costs. user-docs/pages/guide/agent.md says the same.
-pub const AGENT_CONNECTORS: &str = "Claude Code's claude.ai connectors (Gmail, Google Calendar, Google Docs and the like) run at Anthropic, not on this machine: they act in your accounts there, and your agent only sees what they return. With your agent's network as it is, closed to all but TorqOS's model proxy and the sites an administrator lists, they do not work for your agent. Opening them means listing two sites for the agents: api.anthropic.com and mcp-proxy.anthropic.com (set torq agent network hosts …). Listing api.anthropic.com also lets a program run as your agent reach its model directly, past the record of what it asked: what it asks that way is not in Agent Activity.";
-
 /// Every **Decline** (the Proposals page, the agent's applet and window): turn a waiting proposal down, as
 /// torqcli does it (it shows the proposal and asks first; who may, the broker says).
 pub fn decline_line(seq: u64) -> String {
     format!("request system decline {seq}")
 }
 
-/// The Agent page's buttons (ADR-051 2 and 5, ADR-055, ADR-058), in the order the steps are done: allow Claude Code,
-/// install it, make it the agent; opencode instead; then how to have none; `claude` typed in a terminal; who has an agent.
-/// Each is a line of the tree, into the draft and committed as every other change is.
+/// The Agent page's buttons (ADR-051 2, ADR-064): choose a model provider and model for the internal TorqOS
+/// agent, disable it, or manage who has an agent. Each is a line of the tree into the draft.
 pub const AGENT_SETTINGS: &[Action] = &[
-    // Claude Code is unfree in nixpkgs, and nothing unfree is installed unasked (ADR-039): what that means, said.
-    draft("1. Allow Claude Code to be installed (it is not open-source software, and none of that kind is installed until you allow it)", "set torq unfree packages claude-code"),
-    draft("2. Install Claude Code for the agents", "set torq agent tools claude-code"),
-    // The engine (ADR-055): the program that answers, everywhere the desktop offers the agent.
-    draft("3. Make Claude Code the agent: the program that answers when you ask", "set torq agent engine claude-code"),
-    // opencode (ADR-058): open-source, so nothing to allow first. It asks Anthropic's service with an API key,
-    // which TorqOS does not give it yet: the label says so.
-    draft("Install opencode for the agents (open-source; it has no API key yet, so its model answers nothing until a later TorqOS adds one)", "set torq agent tools opencode"),
-    draft("Make opencode the agent instead", "set torq agent engine opencode"),
-    draft("No agent: nothing answers when you ask", "delete torq agent engine"),
-    draft("Uninstall the coding tools for the agents (all of them)", "delete torq agent tools"),
-    // Typing `claude` in a terminal (on by default where Claude Code is installed).
-    draft("Typing `claude` in a terminal starts Claude Code as your agent, in the folder you are in (this is how it is unless changed)", "delete torq agent plainCommand"),
-    draft("Typing `claude` in a terminal does nothing (start it with `torq agent run -- claude` instead)", "set torq agent plainCommand false"),
-    // `set` adds to the list in the configuration; but until the list is written, its default (the owner) is the
-    // module's, and the first `set` replaces it: the label says so.
+    draft("Use Anthropic as the internal agent's provider", "set torq agent provider anthropic"),
+    draft("Use OpenAI as the internal agent's provider", "set torq agent provider openai"),
+    draft("Use OpenRouter as the internal agent's provider", "set torq agent provider openrouter"),
+    draft("Use a local model on this machine (`torq-llm`, no API key)", "set torq agent provider local"),
+    cf("Choose the internal agent's model… (e.g. claude-sonnet-4-5, gpt-4o)", "set torq agent model "),
+    draft("Turn off the internal agent", "delete torq agent provider"),
     cf("Give another person an agent of their own… (the first time, name yourself too: the list replaces its default)", "set torq agent people "),
 ];
 
@@ -2760,21 +2745,19 @@ pub fn agent_service_line(agent: Option<&str>, service: bool, status: Option<&Re
     }
 }
 
-/// The Agent page's "What answers" section: what answers, in a line; and under it how the person signs it in
-/// (`plain`: whether `claude`, typed plainly, is a command here).
-pub fn agent_engine(engine: Option<&crate::agent::setup::Engine>, plain: bool) -> (String, String) {
+/// The Agent page's "What answers" section: provider/model line and how its API key (or local model) is set.
+pub fn agent_engine(engine: Option<&crate::agent::setup::Engine>) -> (String, String) {
     match engine {
-        None => ("Nothing yet: no program is chosen to answer (steps 1 to 3, below)".to_string(), String::new()),
-        Some(e) => (e.line(), sign_in_line(plain)),
+        None => ("Nothing yet: no model provider is chosen (`torq agent provider` and `torq agent model`, below)".to_string(), String::new()),
+        Some(e) if e.needs_key() => (
+            e.line(),
+            format!(
+                "API key is kept as a TorqOS Secret (`request system secret set {} user <you>`, then `allow {} model {} user <you>`, or on the Secrets page). Your agent never reads the key: TorqOS's proxy adds it.",
+                e.provider, e.provider, e.provider
+            ),
+        ),
+        Some(e) => (e.line(), "Runs locally via torq-llm with no network and no API key.".to_string()),
     }
-}
-
-/// How the person signs the engine in, as the Agent page says it.
-pub fn sign_in_line(plain: bool) -> String {
-    format!(
-        "You sign it in once, in a terminal: `{}`, then type /login (an administrator's command: if you are not one, ask one)",
-        if plain { "claude" } else { "torq agent run -- claude" }
-    )
 }
 
 /// The Agent page's "Instructions for your agent" section: the text as it is shown ("None" where there is
@@ -4535,12 +4518,13 @@ mod moved_decisions {
         assert_eq!(agent_service_line(Some("a"), true, Some(&idle)), "Set up, and idle");
         assert_eq!(agent_service_line(Some("a"), true, Some(&Err("no".into()))), "Set up, but it did not answer: no");
         assert_eq!(agent_service_line(Some("a"), true, None), "Set up");
-        assert_eq!(agent_engine(None, true), ("Nothing yet: no program is chosen to answer (steps 1 to 3, below)".to_string(), String::new()));
-        let e = crate::agent::setup::Engine { name: "Claude Code", maker: "Anthropic" };
-        let (line, how) = agent_engine(Some(&e), true);
-        assert_eq!(line, "Claude Code · what it reads goes to Anthropic");
-        assert_eq!(how, "You sign it in once, in a terminal: `claude`, then type /login (an administrator's command: if you are not one, ask one)");
-        assert!(agent_engine(Some(&e), false).1.contains("in a terminal: `torq agent run -- claude`, then type /login"), "where `claude` is not a command");
+        assert_eq!(agent_engine(None), ("Nothing yet: no model provider is chosen (`torq agent provider` and `torq agent model`, below)".to_string(), String::new()));
+        let e = crate::agent::setup::Engine { provider: "anthropic".into(), model: "claude-sonnet-4-5".into(), maker: "Anthropic".into() };
+        let (line, how) = agent_engine(Some(&e));
+        assert_eq!(line, "claude-sonnet-4-5 · what it reads goes to Anthropic");
+        assert!(how.contains("request system secret set anthropic") && how.contains("Secrets page"), "{how}");
+        let loc = crate::agent::setup::Engine { provider: "local".into(), model: "qwen3-4b".into(), maker: "this machine (local model)".into() };
+        assert!(agent_engine(Some(&loc)).1.contains("no API key"));
         // Instructions for your agent, as the page shows them: none, the text (cleaned), or why they are not used.
         use crate::agent::instructions::Instructions;
         assert_eq!(agent_instructions(&Instructions::None), ("None".to_string(), false));
