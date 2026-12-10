@@ -191,9 +191,28 @@ One consistent deletion, so nothing dead is left behind.
       opencode. Below.)
 - [x] A build of opencode that TorqOS can pin and that runs on the check host. (Upstream's baseline release,
       `opencode/package.nix`, ADR-058 1.)
+- [x] One full check (2026-11-30, at 421ec70 + fixture fix; 43 checks built individually).
+
+### Phase 4.5: TorqOS as the internal API-only harness + Projects MVP (ADR-064, ADR-062; owner decision 2026-12-10)
+Simplifies the internal OS agent before building the desktop AI dock, and cleanly separates the internal assistant
+from normal NixOS user space (`claude`, `opencode`, Paseo) and opt-in Project micro-VMs.
+- [ ] **Internal API-only agent (ADR-064):** `torq-agent-service` runs TorqOS's own Rust API-only loop (Anthropic,
+      OpenAI-compatible, local `torq-llm`) through `torq-model-proxy` using API keys in TorqOS Secrets (`torq agent
+      provider`, `torq agent model`, optional `torq agent endpoint`). Removes Claude Code and opencode subprocess
+      bridges, per-agent opencode TCP port fencing (`7810-7999`), and plain `claude` PATH hijacking (`torq agent
+      plainCommand`). Keeps `torq-mcp`, `torq-model-proxy`, `torq-llm`, `torq-check`, btrfs home quotas, standing
+      instructions, and `torq ask` / desktop UIs.
+- [ ] **Internal agent tools:** OS tools (`agent/src/tools.rs`) + bounded sandbox shell (`run_command`) + file
+      view/edit (`read_file`, `edit_file`: direct in agent home/tmp; person-asked `FileRequest`/`FileResponse` over
+      `/run/torq-agent/<person>.sock` for `/home/<person>` files, keeping `ProtectHome=true` intact).
+- [ ] **Projects MVP (ADR-062 amended, ADR-063 dropped):** rebase `work/agent-projects`, strip plain `claude` /
+      `opencode` PATH hijacking, keep isolated per-project micro-VMs + project-tagged proxy + `.git/hooks`/`.envrc`
+      read-only fence + explicit `torq ai <harness> [project]`. Warn/recommend Projects as the safe way for AI
+      harnesses without blocking user space. Heavy ADR-062 bridges (git push gateway, desktop port/paste/watcher
+      bridges, virtio-mem) deferred until after Phase 5 (UX & Desktop).
 - [ ] One full check.
 
-### Phase 5: the agent in the desktop
+### Phase 5: the agent in the desktop (UX & Desktop track)
 Its place is the **TorqOS AI dock** (the owner, 2026-11-15): a slim rail on the **left edge** of the
 screen that opens into a drawer, beside COSMIC's own dock and panel and not part of them. It is a
 program of TorqOS's own (the toolkit TorqOS Settings uses, a layer-shell surface, its own service), so

@@ -4423,3 +4423,90 @@ content at the next), and a proposal must be judged on what it does, not on what
   of the model's quality and speed on a processor. Every person's agent shares one model, one question at a time. The
   file is part of the system's closure (2.5 GB for the 4B model), downloaded from Hugging Face by each machine that sets
   it (no cache of our own, ADR-038/039). llama.cpp is C++ reading what the agents send; what limits it is its unit.
+
+## ADR-062 — Projects: explicit opt-in micro-VMs for isolated AI and application development
+- **Status:** proposed 2026-11-30; **accepted (MVP-first, amended 2026-12-10)**. First half built on
+  `work/agent-projects`.
+- **Context:** Running coding harnesses (Claude Code, opencode, custom tools) or building applications needs a real
+  workspace with the web, package tooling and project dependencies, while still isolating untrusted repos and agent runs
+  from the rest of the machine. Earlier drafts also hijacked plain `claude` and `opencode` on every user's `PATH` and
+  paired this with blocking AI services on people's own accounts (ADR-063). On 2026-12-10 the owner reversed that:
+  system and user configuration stay NixOS style, and people stay free in their own account (so `claude`, `opencode`,
+  Paseo and other user tools run normally outside TorqOS). Projects are the **explicit, opt-in** isolated development
+  environment that TorqOS recommends for AI harnesses and application work.
+- **Decision (MVP first, then bridges after UX & Desktop):**
+  1. **A project is an isolated micro-VM configured in `torqcli`**: `set users <you> agent project <name> folder <path>`
+     (user tier, theirs alone, ledgered in `users/<you>/projects.json`). Not the home directory itself, not a hidden
+     folder of it, and not nested inside another project.
+  2. **Micro-VM isolation** (microvm.nix, cloud-hypervisor, KVM): the project folder shared via virtiofs at its host
+     path; host `/nix/store` read-only under a writable overlay; its own writable disk counted in the agent's home limit
+     (ADR-060); root inside the VM so project tooling and dev shells build inside the VM rather than on the host's Nix
+     daemon.
+  3. **The way back is fenced:** files that host programs execute from the folder (`.git/config`, `.git/hooks`,
+     `.envrc`, `.vscode`, `.idea`, `.claude/settings*.json`) are read-only to the VM.
+  4. **Recorded network through the proxy:** each VM's one way out is its project socket on `torq-model-proxy`
+     (web allowed by default, every site recorded under the project's name; `torq agent projects web false` narrows it).
+  5. **Explicit entry, no `PATH` hijacking:** sessions start explicitly via `torq ai <harness> [project]` (or
+     `torq project …`). TorqOS does **not** install `claude` or `opencode` wrappers on people's `PATH`; users running
+     harnesses outside a project see a plain recommendation in docs / `show system agent` that a Project micro-VM is the
+     safer way.
+  6. **Deferred until after Desktop & UX (Phase 5):** git push gateway, desktop bridges (localhost dev-server ports,
+     link notifications, clipboard paste, host-to-guest file watcher), automatic virtio-mem memory management, and
+     custom harness guest modules.
+- **Consequences:** users get a clean, isolated `"develop in here"` micro-VM when they ask for one, without fighting
+  their normal NixOS tools (`claude`, `opencode`, Paseo, IDE extensions) outside projects.
+
+## ADR-063 — AI services on people's own accounts (dropped)
+- **Status:** proposed 2026-11-30; **dropped 2026-12-10** by the owner.
+- **Decision:** TorqOS does **not** block AI API endpoints or harnesses in people's own accounts. People stay free in
+  their own NixOS user space (`docs/VISION.md`); TorqOS recommends and warns that Projects (ADR-062) are the right,
+  isolated way to run AI harnesses and applications, without attempting to police or break tools like Paseo, Claude
+  Code or opencode running in user space.
+
+## ADR-064 — TorqOS is the internal agent's harness: API-key and local-model only, with bounded shell and person-asked file access
+- **Status:** accepted, 2026-12-10 (owner decision). Amends ADR-055; supersedes ADR-058's use of opencode as an
+  internal agent engine.
+- **Context:** Driving Claude Code and opencode as subprocesses inside `torq-agent@<person>.service` (ADR-055,
+  ADR-058) blurred the line between TorqOS's internal OS assistant and the person's own coding tools, required fragile
+  CLI/ACP bridges, OAuth subscription workarounds, per-agent opencode TCP port fencing (`7810-7999`), and plain `claude`
+  PATH wrappers. Meanwhile, development work belongs in Projects (ADR-062) or normal user space — the internal TorqOS
+  agent's job is helping the person inspect, operate and configure the machine.
+- **Decision:**
+  1. **TorqOS is the harness for the internal agent.** `torq-agent-service` (`torq-agent@<person>.service`, running as
+     `torq-agent-<person>` inside the existing systemd + Landlock + seccomp + nftables sandbox) runs TorqOS's own
+     small, boring Rust API-only agent loop directly. External coding CLIs (Claude Code, opencode) are no longer run as
+     the internal agent engine, and the per-agent opencode TCP port rules (`7810-7999`, `torq-agent-own-port`) and plain
+     `claude` wrapper (`torq-agent-claude`) are removed.
+  2. **API-key and local-model only.** The internal agent talks exclusively to `torq-model-proxy` using either:
+     - **Anthropic Messages API** (`provider = "anthropic"`, key from TorqOS Secrets via `secret-model-key`),
+     - **OpenAI-compatible Chat Completions API** (`provider = "openai"`, `"openrouter"`, or an administrator-configured
+       `"custom"` HTTPS endpoint; key from TorqOS Secrets via `secret-model-key`), or
+     - **Local `torq-llm`** (`provider = "local"`, ADR-061, `/local/v1/chat/completions`, no key needed).
+     No OAuth subscription sign-in flows exist in the internal agent. Configured via `torq agent provider`,
+     `torq agent model`, and (for `custom`) `torq agent endpoint` (administrator-only, never an agent's to propose).
+  3. **Internal agent tools (closed Rust enum, bounded, auditable):**
+     - **TorqOS OS tools** (`agent/src/tools.rs`): `read_journal`, `hardware_facts`, `show_configuration`,
+       `show_ledger`, `show_alarms`, `nixos_option_docs`, and `propose_change` (checked by `torq-check`, ADR-056;
+       always waits for the person's approval). `torq-mcp` remains available as an optional standalone MCP server.
+     - **Bounded shell (`run_command`):** runs `sh -c <command>` inside the existing `torq-agent-<person>` sandbox
+       (read-only system, private `/tmp` and `/dev/shm`, btrfs-quota'd agent home, no sudo/setuid, Landlock + seccomp,
+       nftables network fence through `torq-model-proxy`, own process group with `PROGRAM_TIMEOUT` and
+       `MAX_PROGRAM_BYTES`, killed immediately on `Stop`).
+     - **File view and edit (`read_file`, `edit_file`):**
+       - Inside the agent's own home (`/var/lib/torq-agent-<person>`) or its private `/tmp`: allowed directly.
+       - For the person's files outside the agent's sandbox (`/home/<person>/…`): `torq-agent-<person>` retains
+         **zero OS access** (`ProtectHome=true`, kernel `EACCES`). Instead, the service sends a structured
+         `Event::FileRequest` over `/run/torq-agent/<person>.sock` to the person's connected client (`torq ask`,
+         `torq-agent-ui`, or the AI dock), showing the exact path, operation (`read` or `edit`), reason, and full
+         proposed diff. Only if the person explicitly approves does the person's client perform that single bounded
+         read or edit and return `Request::FileResponse` over the socket. System configuration paths (`/etc`,
+         `/var/lib/torq`, etc.) are never edited by `edit_file` (refused with a pointer to `propose_change`), and
+         sensitive credential directories (`~/.ssh`, `~/.gnupg`, `~/.config/torq`, etc.) are refused by default.
+  4. **Conversation history & retention:** stored as JSONL in the agent's own state directory
+     (`/var/lib/torq-agent-memory/<person>`), pruned by `torq agent history days` (ADR-060), erased cleanly by `Forget`.
+  5. **Proxy compression (Headroom):** considered and **deferred** on 2026-12-10; users can run Headroom inside their
+     own projects or user space if they want it.
+- **Consequences:** removes thousands of lines of brittle CLI/ACP/OAuth/port-fencing complexity and Anthropic
+  subscription-terms exposure; keeps the kernel-enforced `ProtectHome=true` fence intact while still letting the
+  internal agent run bounded shell commands and ask the person to view/edit files; gives TorqOS full ownership of
+  streaming, tool events, and future Phase 5/6 AI dock & workbench UX.

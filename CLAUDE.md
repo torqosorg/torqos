@@ -157,9 +157,17 @@ alone). Phase 4's rest is on `main` since 2026-11-30 (its full check below): the
 opencode's old conversations deleted by the bridge, before its first question) and `torq agent home limit` (each
 agent's home a btrfs subvolume with a simple-quota limit, `show system agent` says how full); and a local model
 (ADR-061: `torq agent local model <name>`, `torq-llm`, the proxy's `/local/v1/chat/completions`).
-**Next (proposed, the owner agreed the shape 2026-11-30):** ADR-062, projects (each AI session in a micro-VM of its
-project, any harness, the folder's way back fenced, pushes through a gateway, `torq agent tools`/`engine` replaced by
-`torq agent harness`/`assistant`), and ADR-063 (AI services not for people's own accounts), on `work/agent-projects`.
+**Next (decided by the owner 2026-12-10; ADR-064, ADR-062 amended, ADR-063 dropped):**
+1. **ADR-064 (Internal API-only agent):** TorqOS becomes its own small Rust API-only harness for the internal OS
+   assistant (`torq-agent@<person>`), talking via `torq-model-proxy` to Anthropic, OpenAI-compatible APIs (key in
+   TorqOS Secrets) or local `torq-llm`, with OS tools, bounded sandbox shell, and person-asked file view/edit over
+   the agent socket (keeping `ProtectHome=true`). Removes Claude Code/opencode subprocess bridges, opencode port
+   fencing, and plain `claude` PATH hijacking so normal NixOS tools (`claude`, `opencode`, Paseo) run freely outside
+   TorqOS.
+2. **ADR-062 MVP (Projects, `work/agent-projects`):** explicit opt-in isolated micro-VMs (`torq ai <harness> [project]`)
+   with read-only host-exec fence and project-tagged proxy, no PATH hijacking, ADR-063 dropped (recommend Projects
+   instead of blocking user space); heavier bridges deferred until after UX & Desktop.
+3. **UX & Desktop (Phase 5 + M4 gaps)**, then a focused bug sweep.
 
 Milestones as built (`docs/ROADMAP.md`'s checkboxes are the most current record): M1, M1.5, M2 and M3
 are done. M3.5 (the install on real hardware) is partly done: the offline first build, network-first
