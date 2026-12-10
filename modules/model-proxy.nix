@@ -41,6 +41,8 @@ let
     inherit (net) hosts web;
     # Whether a local model answers here (modules/local-model.nix, ADR-061): where it is, the proxy's own constant.
     local = config.torq.localModel.socket != null;
+    # Where a custom OpenAI-compatible model's service is (ADR-064, `torq agent endpoint`): asked at /custom/v1/chat/completions.
+    custom_endpoint = config.torq.agent.endpoint;
   });
   secretsPort = 7800; # wire/src/secrets.rs, `PORT`
   nft = lib.getExe pkgs.nftables;
@@ -61,102 +63,11 @@ let
       }
       chain agent {
         oifname "lo" ip saddr 127.0.0.1 ip daddr 127.0.0.1 tcp dport { ${lib.concatMapStringsSep ", " toString ([ cfg.port ] ++ lib.optional config.torq.secrets.enable secretsPort)} } accept
-        ${ownRules}meta l4proto tcp reject with tcp reset
+        meta l4proto tcp reject with tcp reset
         reject with icmpx admin-prohibited
       }
-    ${ownInput}
     }
   '';
-  # opencode's own HTTP server (ADR-058), where it is the engine: `opencode acp` drives itself through a server it
-  # opens on 127.0.0.1, and the fence would refuse it its own connection. Each person's agent gets a port of its
-  # own for it (7810 and up, in the order of the agents' names: adding a person can move the ports of those after,
-  # which changes their units' environment, so a switch restarts those that run), and the fence lets through to
-  # that port, and back from it, exactly what goes between sockets of that agent's own service: by the account on
-  # the way out, by the receiving socket's control group on the way in (a set per agent, `own_<n>`, which the
-  # agent's service puts its control group in as it starts, `torq-agent-own-port`). So no other account reaches the
-  # server (its packets are let in, and the server's answers are dropped before they reach anyone but the agent's
-  # service), and the agent reaches nothing else through the port (a program of the agent's that listens there in
-  # the server's place is not in the set, and nor is anything another account listens there with). The server also
-  # asks a password, new at every start (agent/src/service/engine.rs).
-  #
-  # A connection to the port counts only if it began with a SYN to the port that the fence saw reach a socket in the
-  # set: that SYN marks the connection (conntrack's mark, `mark`), and every later packet to the port, and every packet
-  # from it, must carry the mark. Without it, TCP's simultaneous open got through (the security reader, 2026-11-17):
-  # another account's program bound to the port while it is free and connecting to an agent's socket that is
-  # connecting to the port at the same moment sends a SYN *from* the port to a socket in the set, which was taken;
-  # the connection was then established, and the agent's later packets to the port were not new. The mark is one
-  # byte, the conntrack mark's top one (0xff000000), a value of its own for each agent (its index + 1), set with the
-  # rest of the mark kept as it was: no other user of the mark is clobbered (none in TorqOS; NixOS's own firewall uses
-  # none; tools that use one, a VPN's, use low bits), and one agent's mark is no use on another's port.
-  opencodeBridged = config.torq.agent.engine == "opencode";
-  agentNames = lib.attrNames agents;
-  firstOwnPort = 7810;
-  lastOwnPort = 7999;
-  markMask = "0xff000000";
-  hex = n: "0x${lib.toLower (lib.fixedWidthString 8 "0" (lib.toHexString n))}";
-  ownPorts = lib.optionalAttrs opencodeBridged (lib.listToAttrs (lib.imap0 (i: a: lib.nameValuePair a { port = firstOwnPort + i; set = "own_${toString i}"; mark = hex ((i + 1) * 16777216); }) agentNames));
-  ownRules = lib.concatStrings (lib.mapAttrsToList (a: o: ''
-    meta skuid "${a}" oifname "lo" ip saddr 127.0.0.1 ip daddr 127.0.0.1 tcp dport ${toString o.port} accept
-    meta skuid "${a}" oifname "lo" ip saddr 127.0.0.1 ip daddr 127.0.0.1 tcp sport ${toString o.port} ct direction reply accept
-  '') ownPorts);
-  # On the way in: a new connection to the port only to a socket in the set, and marked; anything else to the port
-  # only if marked; anything from the port only if marked, and to a socket in the set. (`nft list` prints these
-  # sets as `typeof socket cgroupv2 level 0`: how nftables 1.1.6 prints that key, whatever its level; the rules say
-  # level 3, and are what is matched.)
-  ownInput = lib.optionalString (ownPorts != { }) ''
-    ${lib.concatStrings (lib.mapAttrsToList (_: o: ''
-      set ${o.set} {
-        typeof socket cgroupv2 level 3
-      }
-    '') ownPorts)}
-      chain in {
-        type filter hook input priority filter; policy accept;
-    ${lib.concatStrings (lib.mapAttrsToList (_: o: ''
-        iifname "lo" tcp dport ${toString o.port} ct state new socket cgroupv2 level 3 @${o.set} ct mark set ct mark and 0x00ffffff or ${o.mark} accept
-        iifname "lo" tcp dport ${toString o.port} ct mark and ${markMask} != ${o.mark} drop
-        iifname "lo" tcp sport ${toString o.port} ct mark and ${markMask} == ${o.mark} socket cgroupv2 level 3 @${o.set} accept
-        iifname "lo" tcp sport ${toString o.port} drop
-    '') ownPorts)}  }
-  '';
-  # `torq-agent-own-port add|remove <agent>`: the control group this runs in (the agent's service's, whose
-  # ExecStartPre and ExecStopPost run it as root) put in, or taken out of, that agent's set. And `restore`: each
-  # running agent service's group put back, after the fence's table was loaded anew (a reload empties the sets).
-  ownPort = pkgs.writeShellApplication {
-    name = "torq-agent-own-port";
-    runtimeInputs = [ pkgs.nftables pkgs.coreutils pkgs.gnused config.systemd.package ];
-    text = ''
-      set_of() {
-        case "$1" in
-          ${lib.concatStrings (lib.mapAttrsToList (a: o: "${a}) echo ${o.set} ;;\n") ownPorts)}
-          *) echo "torq-agent-own-port: $1 has no port of its own for opencode" >&2; exit 2 ;;
-        esac
-      }
-      case "''${1-}" in
-        add | remove)
-          set=$(set_of "''${2:?torq-agent-own-port add|remove <agent>}")
-          group=$(sed -n 's|^0::/||p' /proc/self/cgroup)
-          case "$group" in
-            system.slice/system-torq\\x2dagent.slice/torq-agent@*.service) ;;
-            *) echo "torq-agent-own-port: run from an agent's service only, not from $group" >&2; exit 2 ;;
-          esac
-          if [ "$1" = add ]; then
-            nft add element inet torq_agents "$set" "{ \"$group\" }"
-          else
-            nft delete element inet torq_agents "$set" "{ \"$group\" }"
-          fi
-          ;;
-        restore)
-          ${lib.concatStrings (lib.mapAttrsToList (a: o: ''
-          group=$(systemctl show -P ControlGroup -- "torq-agent@${agents.${a}}.service" || true)
-          if [ -n "$group" ]; then
-            nft add element inet torq_agents ${o.set} "{ \"''${group#/}\" }" || echo "torq-agent-own-port: ${a}'s service could not be named again: its opencode cannot reach its own server until it starts again" >&2
-          fi
-          '') ownPorts)}
-          ;;
-        *) echo "usage: torq-agent-own-port add|remove <agent> | restore" >&2; exit 2 ;;
-      esac
-    '';
-  };
   # Whether the fence is there for one agent account, by the kernel's word and not by its unit's: the unit stays
   # active through a `nft flush ruleset` or a table deleted by hand, which leave the account the whole network
   # (the security reader, 2026-11-17). The table must be loaded, its rule must name the account (nft writes the
@@ -178,16 +89,6 @@ let
       # The rule's words, one a line: the account named, by its name or its number.
       printf '%s\n' "$rule" | tr -d '{},"' | tr -s ' \t' '\n' | grep -qx -e "$agent" -e "$uid" || refuse "its rule does not name $agent"
       printf '%s\n' "$table" | grep -qE '^[[:space:]]*reject with icmpx admin-prohibited$' || refuse "its chain refuses nothing"
-      # Where opencode is the engine: the rules that keep everyone else from the agent's own port (ownInput).
-      case "$agent" in
-        ${lib.concatStrings (lib.mapAttrsToList (a: o: "${a}) port=${toString o.port} mark=${o.mark} ;;\n") ownPorts)}
-        *) port="" mark="" ;;
-      esac
-      if [ -n "$port" ]; then
-        for want in "tcp dport $port ct mark & ${markMask} != $mark drop" "tcp sport $port drop"; do
-          printf '%s\n' "$table" | grep -qxE "[[:space:]]*iifname \"lo\" $want" || refuse "its rule that keeps every other account from opencode's own port, $port, is not there"
-        done
-      fi
     '';
   };
 in
@@ -218,27 +119,6 @@ in
       };
       description = "What every program run as an agent is told of the proxy: the agent's service and the launcher of `torq agent run` set it (modules/agent.nix).";
     };
-    opencodePorts = lib.mkOption {
-      type = lib.types.attrsOf lib.types.port;
-      internal = true;
-      readOnly = true;
-      default = lib.mapAttrs (_: o: o.port) ownPorts;
-      description = "Where opencode is the engine: each agent account's own port for opencode's own server, on 127.0.0.1, which the fence lets only that agent's service reach (ADR-058).";
-    };
-    opencodePortRange = lib.mkOption {
-      type = lib.types.str;
-      internal = true;
-      readOnly = true;
-      default = "${toString firstOwnPort}-${toString lastOwnPort}";
-      description = "The ports kept for opencode's own servers (ADR-058): no person's program binds them, nor a program run as an agent at a terminal, nor an agent's service but on its own port.";
-    };
-    ownPort = lib.mkOption {
-      type = lib.types.package;
-      internal = true;
-      readOnly = true;
-      default = ownPort;
-      description = "`torq-agent-own-port add|remove <agent>`: the agent's service's control group named in the fence as the one place its opencode port leads (its ExecStartPre and ExecStopPost, modules/agent.nix).";
-    };
     fenceCheck = lib.mkOption {
       type = lib.types.package;
       internal = true;
@@ -267,11 +147,6 @@ in
         only a site listed here. Each site an agent asks for is recorded, allowed or refused (the agent's
         activity); what passes to an allowed site is encrypted between the agent and the site and is not
         recorded. A site listed here can be read by the agents, and anything they can read can be sent to it.
-
-        Two names matter for Claude Code. Its claude.ai connectors (tools that run at Anthropic and act in
-        your accounts, such as Gmail) need `api.anthropic.com` and `mcp-proxy.anthropic.com`: unlisted, the
-        agents have no connectors. Listing `api.anthropic.com` also lets a program run as an agent ask the
-        model directly, past the record.
       '';
     };
     web = lib.mkOption {
@@ -306,11 +181,6 @@ in
           && u.shell == noShell && u.home == "/var/empty" && !u.createHome
           && u.openssh.authorizedKeys.keys == [ ] && u.openssh.authorizedKeys.keyFiles == [ ];
         message = "users.users.${account}: the model proxy's account (ADR-057) is a system account in its own group and no other, alone in that group, with no password, no shell, no home and no SSH key: it sees what every agent asks its model, writes each person's record, and is handed the agents' API keys (ADR-059).";
-      }
-      {
-        # opencode's own ports, 7810 and up: below the next service TorqOS knows of (8000), one for each agent.
-        assertion = lib.length (lib.attrNames ownPorts) <= 190;
-        message = "torq.agent.people: where opencode is the engine, each person's agent has a port of its own on this machine for opencode's own server (7810 and up), and there are at most 190: ${toString (lib.length agentNames)} people have an agent.";
       }
       {
         # The fence is a table of its own in the kernel's packet filter. NixOS's nftables service, told to
@@ -430,17 +300,13 @@ in
         ExecStart = "${nft} -f ${rules}";
         # A reload that fails stops the fence, and with it every agent's service and every `torq agent run`
         # (the slice below): the unit is never left up over rules it could not load.
-        ExecReload = pkgs.writeShellScript "torq-agent-network-reload" (''
+        ExecReload = pkgs.writeShellScript "torq-agent-network-reload" ''
           if ! ${nft} -f ${rules}; then
             echo "the fence's rules could not be loaded: the fence is stopped, and every agent with it" >&2
             ${config.systemd.package}/bin/systemctl stop --no-block torq-agent-network.service
             exit 1
           fi
-        '' + lib.optionalString (ownPorts != { }) ''
-          # The table loaded anew has its sets empty: each running agent service named in its own again
-          # (opencode's own port, ownInput).
-          ${ownPort}/bin/torq-agent-own-port restore
-        '');
+        '';
         # Not there already is as good as deleted.
         ExecStop = "-${nft} delete table inet torq_agents";
       };
@@ -453,20 +319,6 @@ in
       description = "TorqOS: the programs run as an agent at a terminal (torq agent run)";
       bindsTo = [ "torq-agent-network.service" ];
       after = [ "torq-agent-network.service" ];
-      # opencode's own ports (ownPorts): no program run as an agent at a terminal binds one (it would stand where
-      # the person's opencode listens).
-      sliceConfig.SocketBindDeny = lib.optional (ownPorts != { }) "tcp:${cfg.opencodePortRange}";
-    };
-
-    # And no person's program binds one (the security reader, 2026-11-17): any account could otherwise take a
-    # person's port while it is free, and their opencode would never start (a web server for development on 7810
-    # does it without meaning to). The kernel refuses the bind (systemd's socket-bind programs, cgroup BPF on the
-    # slice, which hold for everything under it: every login session and every person's own user manager).
-    # System services an administrator installs are not under it: one that binds such a port is not stopped
-    # (KNOWN-GAPS 6zzy), and the bridge says the port is taken.
-    systemd.slices.user = lib.mkIf (ownPorts != { }) {
-      overrideStrategy = "asDropin";
-      sliceConfig.SocketBindDeny = [ "tcp:${cfg.opencodePortRange}" ];
     };
 
     # systemd-resolved answers a name for anyone on the system bus, and so does avahi (mDNS, where a desktop runs it:
@@ -488,23 +340,7 @@ in
       '')
     ];
 
-    # Claude Code's settings for the agents (ADR-057): where its model is and how it reaches a site. Claude
-    # Code reads /etc/claude-code/managed-settings.json before every other settings file, and the account
-    # cannot override it. That file would hold for every account on the machine, so it is not put there: it is
-    # kept here, and shown as /etc/claude-code only inside an agent's sandbox (the agent's service and `torq
-    # agent run`, modules/agent.nix). A person's own Claude Code sees an /etc/claude-code with no settings in it.
-    # And how long it keeps a conversation no one has touched (`torq agent history days`, ADR-060): Claude Code's
-    # own sweep deletes older transcripts (2.1.316: a few seconds after it starts, at most once a day). Set here,
-    # where the account cannot override it: Claude Code 2.1.316 then never skips the sweep for not knowing the value
-    # (it skips it where the value could also come from its organisation's settings and those could not be read).
-    environment.etc."torq/claude-code/managed-settings.json".text = builtins.toJSON { env = cfg.agentEnvironment; cleanupPeriodDays = config.torq.agent.history.days; };
-    environment.etc."claude-code/README".text = ''
-      TorqOS keeps no settings for Claude Code here: a Claude Code you run as yourself is not managed by it.
-      Inside an agent's account this folder shows the agents' settings instead (/etc/torq/claude-code): the
-      agents ask their model through TorqOS's model proxy, which keeps a record of each request.
-    '';
     # What the launcher of `torq agent run` sets for every program it runs as an agent, one NAME=value a line.
-    # And, where opencode is one of the agents' tools, what it is told (modules/agent.nix): its settings, one line of JSON.
-    environment.etc."torq/agent-environment".text = lib.concatStrings (lib.mapAttrsToList (k: v: "${k}=${v}\n") (cfg.agentEnvironment // config.torq.agent.opencodeEnvironment));
+    environment.etc."torq/agent-environment".text = lib.concatStrings (lib.mapAttrsToList (k: v: "${k}=${v}\n") cfg.agentEnvironment);
   };
 }

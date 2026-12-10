@@ -293,15 +293,13 @@ systemd-run --scope --slice=torq-agents.slice --expand-environment=no --quiet --
     bwrap --die-with-parent --unshare-pid --seccomp 9 --dev-bind / / --proc /proc
       --tmpfs /run/user --tmpfs /tmp --tmpfs /var/tmp --tmpfs /dev/shm --tmpfs /root --tmpfs /var/lib/torq-agent-memory --tmpfs /run/credentials
       --tmpfs /run/nscd --tmpfs /run/systemd/resolve --tmpfs /run/avahi-daemon
-      --ro-bind /etc/torq/claude-code /etc/claude-code
       --clearenv
       --setenv HOME "$home" --setenv USER "$agent" --setenv LOGNAME "$agent"
       --setenv SHELL /run/current-system/sw/bin/bash
       --setenv PATH "/run/wrappers/bin:/etc/profiles/per-user/$agent/bin:/run/current-system/sw/bin"
       --setenv TERM "${TERM:-dumb}")
-  # Where the model of the engine is and how a site is reached: the model proxy of TorqOS (ADR-057), told to
-  # every program run here, one NAME=value a line. For Claude Code the settings bound above (/etc/claude-code)
-  # say the same, and it cannot override those.
+  # Where the model is and how a site is reached: the model proxy of TorqOS (ADR-057), told to every program run
+  # here, one NAME=value a line.
   while IFS="=" read -r name value; do
     sandbox+=(--setenv "$name" "$value")
   done < /etc/torq/agent-environment
@@ -310,16 +308,6 @@ systemd-run --scope --slice=torq-agents.slice --expand-environment=no --quiet --
   # from boot wherever a local model is set, modules/local-model.nix).
   if [ -d /run/torq-llm ]; then
     sandbox+=(--tmpfs /run/torq-llm)
-  fi
-  # TorqOS linked into the coding tools the owner chose (torq agent tools; ADR-051 5 and 7): its MCP server and
-  # skill in the settings of Claude Code, in the home of the agent — done as the agent in its sandbox (the
-  # memory of the services and the credentials hidden), never as root, so nothing is written there with
-  # privilege and no link there is followed but as the agent. Advice only: it failing leaves the tool without
-  # the tools of TorqOS, and the tool runs all the same. (No apostrophe in this script: it is one
-  # single-quoted word.)
-  if jq -e ".tools | index(\"claude-code\")" /etc/torq/agent-tools.json >/dev/null 2>&1 && [ -x /run/current-system/sw/bin/torq-mcp ]; then
-    "${sandbox[@]}" --chdir "$home" -- "$scope" -- /run/current-system/sw/bin/torq-mcp --link </dev/null 9</etc/torq/agent-socket-families.bpf \
-      || echo "torq agent run: TorqOS is not linked into the settings of Claude Code this time (it runs without them)" >&2
   fi
   rc=0
   "${sandbox[@]}" --chdir "${share:-$home}" -- "$scope" -- "$@" 9</etc/torq/agent-socket-families.bpf || rc=$?

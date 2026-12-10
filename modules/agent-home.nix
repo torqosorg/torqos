@@ -1,10 +1,8 @@
 # What each person's agent keeps, bounded (ADR-060): how long its engine keeps a conversation, and how much
 # its home may hold.
 #
-# - `torq agent history days` (30): a conversation untouched that long is deleted. Claude Code is told so in the
-#   settings an account cannot override (`cleanupPeriodDays`, /etc/torq/claude-code/managed-settings.json:
-#   modules/model-proxy.nix); it sweeps its own transcripts. opencode has no such setting: the agent's service
-#   deletes its old conversations at its start, through opencode's own `session delete` (agent/src/service).
+# - `torq agent history days` (30): a conversation untouched that long is deleted: the agent's service starts afresh
+#   when the one it kept is older (agent/src/service/kept.rs, ADR-064).
 # - `torq agent home limit` (10G; `off`): the most the agent's home (/var/lib/torq-agent-<person>) may hold, a hard
 #   limit, btrfs's own. torq-agent-homes.service makes each home a subvolume of its own from the start (one made
 #   before this TorqOS is converted at a start of the machine), and sets that subvolume's quota
@@ -40,11 +38,10 @@ in
     default = 30;
     description = ''
       How many days your agent keeps a conversation no one has touched: one older is deleted. 30 by default,
-      from 1 to 365. Claude Code deletes its own (its `cleanupPeriodDays`, which TorqOS sets for the agents, at
-      most once a day, a few seconds after it starts); for opencode, which has no such setting, your agent's
-      service deletes them when it starts. The conversation your agent is in is never deleted while you use it:
-      each question touches it. What the model proxy records of what your agent asked (`show system agent
-      activity`) is kept apart from this, with a size of its own.
+      from 1 to 365: your agent's service starts a new conversation when the one it kept is older.
+      The conversation your agent is in is never deleted while you use it: each question touches it. What the model
+      proxy records of what your agent asked (`show system agent activity`) is kept apart from this, with a size of
+      its own.
     '';
   };
 
