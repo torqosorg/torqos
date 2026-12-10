@@ -118,23 +118,21 @@ What the page does not do:
 
 ### Your model's API key
 
-A secret can be the API key of your agent's model (Anthropic's, for opencode): `request system secret allow
-<name> model anthropic user <you>`, or "Use it as the Anthropic API key" on the Secrets page. TorqOS's model
-proxy, the one program TorqOS's broker hands it to, then puts it in your agent's requests to Anthropic's model, and
-nowhere else: only to `api.anthropic.com`, only in its API key's header, only for requests your agent makes of the
-model, and only where your agent's engine
-asks for TorqOS's key (opencode does; a Claude Code you signed in with `/login` uses its own sign-in, untouched).
-Your agent never sees it, and you are not asked before each request: each one is in `show system agent
-activity`, which names the secret it used, never its value. What your agent can do with it is ask the model, on
-your account, as much as it likes: set a spending limit with Anthropic. A key you delete or replace stops being
-used within 30 seconds.
+A secret can be the API key of your agent's model: `request system secret allow <name> model <provider> user <you>`,
+where `<provider>` is `anthropic`, `openai`, `openrouter` or `custom` (the machine's `torq agent provider`), or the
+Secrets page. TorqOS's model proxy, the one program TorqOS's broker hands it to, then puts it in your agent's requests
+to that provider's model, and nowhere else: only to its address (`api.anthropic.com`, `api.openai.com`,
+`openrouter.ai`, or the administrator's `torq agent endpoint`), only in its key's header (`x-api-key` for
+Anthropic, `Authorization: Bearer` for the others), and only for requests your agent makes of the model. Your agent
+never sees it, and you are not asked before each request: each one is in `show system agent activity`, which names
+the secret it used, never its value. What your agent can do with it is ask the model, on your account, as much as it
+likes: set a spending limit with the provider. A key you delete or replace stops being used within 30 seconds.
 
-While your agents' web is closed (the default), TorqOS also refuses a request that would have Anthropic's
-service reach the internet for your agent: its own web search and page fetching, its other tools, and the MCP
-servers a request can name. Anthropic would reach any site for it, past what keeps your agent's network closed.
-This holds for Claude Code signed in with your account too: its web search and fetching are refused, and say so,
-until your web is open (`set torq agent network web true`, an administrator's). With it open they pass, and your
-agent's activity shows what each asked for.
+While your agents' web is closed (the default), TorqOS also refuses a request that would have the model's service
+reach the internet for your agent: its own web search and page fetching, its other tools, and the MCP servers a
+request can name. The service would reach any site for it, past what keeps your agent's network closed. With the web
+open (`set torq agent network web true`, an administrator's) they pass, and your agent's activity shows what each
+asked for.
 
 
 ### When your agent asks to use a secret

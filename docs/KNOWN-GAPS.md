@@ -2192,7 +2192,8 @@ Its §5 lists claims without a test.
      proxy, as the machine's user); opencode; an IPv6-only network; many agents at once; a full disk for
      real.
 
-6zzy. **opencode as the engine: what is open (ADR-058, 2026-11-17).**
+6zzy. **opencode as the engine: what is open (ADR-058, 2026-11-17).** *Moot since ADR-064 (2026-12-10): opencode is no longer
+   run as the agent; kept for the record.*
    - **It answers only with an API key** (since 2026-11-18, ADR-059: the person's own or the machine's, a TorqOS
      secret the proxy adds; 6zzz). Without one the proxy answers 401 itself, and the bridge says what to do, but only
      by inference: opencode 1.15.10 ends a refused question over ACP as answered, with nothing said and no word used,
@@ -2302,3 +2303,27 @@ Its §5 lists claims without a test.
    - **The record reads the OpenAI shape as opencode and llama.cpp write it**, unit-tested with lines in that shape and
      seen in the VM with llama.cpp's own answers; other fields of the shape (a refusal, audio, logprobs) are not read.
    - **Not seen on the laptop or a desktop**; the Activity page's "local" words are type-checked only.
+
+6zzzc. **TorqOS as the internal agent's harness: what is open (ADR-064, 2026-12-10).**
+   - **Never run against a real model's service.** The harness's requests and answers were checked against scripted
+     stand-ins (unit tests in `agent/src/service/api.rs`, and the VM tests' stand-in model behind the proxy); no real
+     Anthropic, OpenAI, OpenRouter or local model has answered it yet, so a model's way of calling tools (several at
+     once, arguments it gets wrong) is untried.
+   - **`run_command` runs in the agent's sandbox, not a VM.** It is the unit's own sandbox (read-only system, no
+     homes, no privilege, the fence); what the agent can do there is what any program run as the agent could. Bounded
+     to 30 s and 1 MiB of output per command; a command's children in a session of their own are swept at Stop by
+     the unit's control group, not at the command's timeout.
+   - **File requests need a person at a program.** With no window or terminal answering, a request waits 5 minutes
+     and is denied; `torq ask` without a terminal denies at once. The sensitive-folder list
+     (`torq_wire::agent::sensitive_home_path`) is a fixed list, checked on both sides; a secret kept elsewhere in the
+     home is readable with the person's yes.
+   - **The record reads the OpenAI shape as it does the local model's** for `/openai`, `/openrouter` and `/custom`;
+     fields those services add beyond llama.cpp's are not read.
+   - **The custom endpoint is any HTTPS host the administrator names**; its certificate is checked against the
+     machine's authorities, and the agents reach it only through the proxy. Listing a model's host in `torq agent
+     network hosts` lets a program run as the agent reach it directly, past the record, as for Anthropic's (6zzx).
+   - **Old settings refused by name**: `torq agent engine`, `tools`, `plainCommand` and `opencodeModel`. The internal
+     ones (`claudeCode`, `opencode`) are simply gone.
+   - **Leftovers of the plain `claude` path** in the launcher (`--instructions-fd`, `Run.instructions`): reachable
+     code, no longer used by any command; to be removed in a cleanup.
+   - **Not seen on the laptop or a desktop**: the window's and applet's file dialogs are type-checked only.

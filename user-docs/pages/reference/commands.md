@@ -134,9 +134,8 @@ typed at the `torqcli` prompt:
 | Command | Does |
 |---|---|
 | `torq ask "<question>"` | ask your agent; the answer comes as it is written, and a change it proposes waits for you (`torq ask --forget` deletes the conversation; experimental; see [The agent](../guide/agent.md)) |
-| `claude [<words for Claude Code>]` | Claude Code as your agent, with the folder you are in shared with it (`torq agent claude`; where Claude Code is installed for the agents) |
 | `torq agent instructions [edit \| clear]` | what your agent is always told: show it, edit it, remove it |
-| `torq agent run [--share <dir>] [--] [<command>]` | run a program (Claude Code, say) as the agent's account, in a sandbox, sharing one directory |
+| `torq agent run [--share <dir>] [--] [<command>]` | run a program as your agent's account, in a sandbox, sharing one directory |
 | `torq break-glass "<why>"` | in strict mode, the one way to a root shell: asks your password, records who and why, then opens it |
 | `torq setup` | first-boot setup (the image's console, as root, until change #1) |
 | `torq install` | the ISO installer (its console, as root) |

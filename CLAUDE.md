@@ -54,7 +54,7 @@ modules/               the distribution, as NixOS modules (torq.* options)
   secrets.nix          torq-secrets: a program uses a secret and never reads it (ADR-052)
   model-proxy.nix      torq-model-proxy and the fence around the agents' network: what an agent asks its model, recorded; the sites it may reach, `torq.agent.network` (ADR-057)
   local-model.nix      a local model for the agents: torq-llm, llama.cpp with no network on a socket only the model proxy reaches, `torq.agent.local` (ADR-061)
-  agent.nix            each person's agent account torq-agent-<person>, what it may propose, `torq agent run`, the engine (`torq agent engine`) and torq-agent@<person>, the bridge to it, `torq agent journal` (ADR-041, ADR-051 3, ADR-055)
+  agent.nix            each person's agent account torq-agent-<person>, what it may propose, `torq agent run`, `torq agent provider`/`model`/`endpoint` and torq-agent@<person>, TorqOS's own agent, `torq agent journal` (ADR-041, ADR-051 3, ADR-064)
   agent-home.nix       what an agent keeps, bounded: `torq agent history days`, `torq agent home limit` (each agent's home a btrfs subvolume with a quota, made at boot; ADR-060)
 hosts/
   image/               the release image's own system (`.#image`, `.#image-vmdk`)
@@ -64,10 +64,10 @@ templates/config/      the per-machine config repo the broker manages
                        (`nix flake new -t .#config /var/lib/torq/config`)
 broker/                Rust crate: torq-broker (ledger, policy, git, rebuild, rollback)
 cli/                   Rust crate: torqcli — the grammar, the candidate, the tree (ADR-025)
-agent/                 Rust crate: torq-agent-service — each person's agent on its socket: the bridge to their engine, Claude Code (ADR-055);
+agent/                 Rust crate: torq-agent-service — each person's agent on its socket: TorqOS's API-only harness, its tools, file requests to the person (ADR-064);
                        torq-mcp — TorqOS's tools for a coding tool, an MCP server (ADR-051 7)
 proxy/                 Rust crate: torq-model-proxy — the relay to the model, its record, the sites an agent may reach (ADR-057; modules/model-proxy.nix)
-opencode/              opencode for the agents: upstream's baseline release, pinned (`torq agent tools opencode`, ADR-058)
+opencode/              opencode, upstream's baseline release, pinned (ADR-058); since ADR-064 not run as the agent (for projects, ADR-062)
 local-model/           the local models TorqOS knows (catalogue.nix: each file by commit and sha256) and its llama.cpp build (ADR-061)
 wire/                  Rust crate: torq-wire — the socket's types and the ledger's words, shared by the three (ADR-044); the record's words (`activity`, ADR-057)
 tests/                 NixOS VM tests
@@ -217,13 +217,16 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   the panel applet's dialog; a grant of one secret for minutes, `allow <name> for <minutes>`; `secret-grant --replace`) and
   step 5 (the Secrets page in TorqOS Settings) are on `main`.
 - **The agent is experimental.** The `torq-agent-<person>` accounts, `torq agent run`, the agent's service
-  (`torq-agent@<person>`, the bridge to the engine, `torq agent engine`), `claude` typed plainly, `torq ask`,
-  proposals and `torq-mcp` exist. TorqOS has no agent loop or model of its own (removed in phase 2, above):
-  nothing may be written as if `torq doctor`, a local model, a resident agent or session trust existed. Every
-  proposal of an agent's waits for its person; the ledger's field for that is still called `tainted`, and a
-  person is shown plain words instead. The real Claude Code 2.1.316 was driven through the bridge once, by
-  hand, outside its unit, on the check host (2026-11-15); inside the unit only a stand-in has run. The
-  default allow-list is the owner's own packages. An agent's account is refused at the Nix daemon, so its
+  (`torq-agent@<person>`, TorqOS's own API-only harness since ADR-064: `torq agent provider`, `model`, `endpoint`),
+  `torq ask`, proposals and `torq-mcp` exist. The agent asks its model only through the model proxy, with the
+  person's API key as a TorqOS secret (or the local model); its tools are TorqOS's own, a bounded shell in its
+  sandbox, and files of the person's read or edited by the person's own program on their yes. Claude Code and
+  opencode are not run as the agent (no `torq agent engine`, `tools` or plain `claude` any more): people run them
+  in their own accounts, or in projects (ADR-062). Nothing may be written as if `torq doctor`, a resident agent or
+  session trust existed. Every proposal of an agent's waits for its person; the ledger's field for that is still
+  called `tainted`, and a person is shown plain words instead. Only stand-in models have answered the agent
+  (unit tests, VM tests); no real provider yet. The default allow-list is the owner's own packages. An agent's
+  account is refused at the Nix daemon, so its
   torqcli evaluates nothing: the broker has each proposal checked first by `torq --check-tree`, as the locked
   account `torq-check` in a unit of its own (ADR-056, KNOWN-GAPS 6zzv; found on the laptop on 2026-11-16,
   where no agent could propose; `tests/agent-check.nix` evaluates a real configuration in a VM; not yet seen
@@ -254,7 +257,7 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   check's in `~/checks/integ`); do not edit in another session's.
 - **Known limits** are in `docs/KNOWN-GAPS.md` (the desktop and launcher items 6zx and 6zy, and 6zz,
   `torq agent run`'s set-id sweep, are fixed; the agents' own are 6zzk to 6zzo, the approval flow's 6zzs, the bridge's 6zzt,
-  the old loop's removal 6zzu, the check of an agent's proposal 6zzv, what that check does not bound 6zzw, the model proxy and the agents' network 6zzx, opencode 6zzy, the model's key 6zzz, what an agent keeps 6zzza, the local model 6zzzb).
+  the old loop's removal 6zzu, the check of an agent's proposal 6zzv, what that check does not bound 6zzw, the model proxy and the agents' network 6zzx, opencode 6zzy, the model's key 6zzz, what an agent keeps 6zzza, the local model 6zzzb, TorqOS as the agent's harness 6zzzc).
 
 ## Working here
 

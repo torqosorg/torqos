@@ -1,14 +1,12 @@
 # AI layer
 
-**Status (2026-11-16): experimental, and not released.** TorqOS does not write an AI agent (ADR-055,
-`docs/HARNESS-AS-A-SYSTEM.md`): the machine's agent is the person's coding tool, Claude Code first (`torq
-agent engine`), fenced by TorqOS. TorqOS's own agent loop is gone (phase 2 of ADR-055, 2026-11-16): there is
-no `torq-doctor`, no `torq doctor` or `torq agent propose`, no settings under `torq agent doctor` or `torq
-agent model`, no local model's service, no second account `torq-resident-<person>`, no "resident agent" rule
-at the broker and no session trust. Every proposal from an agent waits for its person, who reads it and
-approves it, one by one. The real Claude Code has been driven through the agent's service by hand, outside its
-unit, once (2026-11-15); in the unit and in every test a stand-in runs. This page says what exists now; how it
-came to be is in `docs/DECISIONS.md` (ADR-041, 042, 051, 055).
+**Status (2026-12-10): experimental, and not released.** Since ADR-064 TorqOS **is** the internal agent's harness: a
+small Rust program (`agent/src/service/`) that asks a model by API key (Anthropic, OpenAI, OpenRouter, an
+administrator's OpenAI-compatible address) or the local model (`torq-llm`), always through the model proxy. Claude
+Code and opencode are no longer run as the agent (ADR-055 and ADR-058, as amended): people run them in their own
+accounts, or isolated in projects (ADR-062). Every proposal from an agent waits for its person, who reads it and
+approves it, one by one. Only a stand-in model has answered the agent so far (unit tests and VM tests); this page says
+what exists now; how it came to be is in `docs/DECISIONS.md` (ADR-041, 042, 051, 055, 064).
 
 Everything built before (the broker as the only writer, actors, tiers, the ledger) was built so that an agent
 could be added without a bypass. Each person's agent is an *account* of its own, `torq-agent-<person>`
@@ -18,18 +16,25 @@ could be added without a bypass. Each person's agent is an *account* of its own,
 
 ## What it is made of
 
-1. **The fence.** The agent runs as its own account, in a sandbox: it sees its own home and the folders the
-   person shares, not the person's home. It cannot change the system; it can propose a change.
-2. **TorqOS as tools** (`torq-mcp`). The agent reads the configuration, the journal (where the owner allows
-   it), the hardware, the ledger and the alarms, and proposes changes, through tools TorqOS gives it.
-3. **The bridge** (`torq-agent@<person>.service`). It hands a question from the desktop or `torq ask` to the
-   engine and brings the answer back as it is written. It decides nothing.
-4. **The model proxy** (`torq-model-proxy`, ADR-057; built on `work/harness-p3`, the record not yet shown
-   anywhere). Every request the engine makes to its model goes through a TorqOS service on the machine that
-   passes it on unchanged and records it for the person: when, which model, how much, what was asked and
-   what the agent had read. It is also the only thing the agent's account reaches on the network: a site
-   is reached through it, if the owner allows that site (`torq agent network hosts`, `torq agent network
-   web`), and each site asked for is recorded.
+1. **The fence.** The agent runs as its own account, in a sandbox: its own home, a read-only system, no person's
+   home, no privilege, its network closed but for the model proxy. It cannot change the system; it can propose a change.
+2. **The harness** (`torq-agent@<person>.service`, ADR-064). One question at a time, it asks the model the
+   configuration names (`torq agent provider`, `torq agent model`; `/etc/torq/agent-service.json`), runs the tools the
+   model calls, and streams the answer to `torq ask`, the agent's window and the applet. Its tools are a closed set:
+   TorqOS's own (configuration, alarms, ledger, hardware, option docs, the journal where allowed, `propose_change`),
+   `run_command` (`sh -c` in its sandbox, 30 s and 1 MiB at most, ended at Stop), and `read_file` / `edit_file`.
+3. **Your files, by your yes.** The agent cannot see `/home` (`ProtectHome`). For a file there, it sends
+   `FileRequest` on the person's socket; the person's own program (`torq ask`, the window, the applet) shows the path,
+   reason and exact edit and, only on yes, reads or edits that one file as the person and answers `FileResponse`.
+   Traversal, links out of the home and sensitive folders (`~/.ssh`, `~/.gnupg`, `~/.config/torq`, …) are refused on
+   both sides; `/etc` and the configuration are never edited (the agent proposes instead).
+4. **The model proxy** (`torq-model-proxy`, ADR-057, ADR-059, ADR-064). Every request the agent makes of its model
+   passes through it: it adds the person's API key (a TorqOS secret the agent never sees: `x-api-key` for Anthropic,
+   `Authorization: Bearer` for the OpenAI-compatible ones), refuses requests that would have the model's service reach
+   the network for the agent while the agents' web is closed, and records each request for the person. It is also
+   the only thing the agent's account reaches on the network.
+5. **TorqOS as tools for other programs** (`torq-mcp`): the same closed tool set as an MCP server, for a program a
+   person runs as their agent with `torq agent run`.
 
 ## One agent per person (ADR-051 3)
 
@@ -38,7 +43,7 @@ could be added without a bypass. Each person's agent is an *account* of its own,
   is one account for each person's agent, and no other.
 - **What it may propose:** packages only in its own person's folder (`users/<person>/packages.json`), never
   another person's; settings only as `torq.agent.mayPropose.settings` allows (the machine's list, the same
-  for every agent). `torq.*` is never the agent's: its own engine, tools and journal access are there. A
+  for every agent). `torq.*` is never the agent's: its own provider, model and journal access are there. A
   refusal is ledgered with the agent account that tried.
 - **Limits** (proposals waiting, refusals ledgered, sessions started and kept) are counted per agent, so one
   person's agent cannot crowd out another's.
@@ -49,39 +54,23 @@ could be added without a bypass. Each person's agent is an *account* of its own,
   agent's service running, `--share` holds it still (systemd's freezer) through the walk. A folder shared is
   inside the person's home, never the home itself, and never a hidden folder directly under it or anything
   inside one (`~/.ssh`, `~/.config`: keys, sign-ins and settings live there).
-- **`claude`, typed plainly** (`torq agent claude`, which the command on people's PATH runs; `torq agent
-  plainCommand`): Claude Code as the person's agent, the folder they are in shared with it as `torq agent run
-  --share` would. Where that folder is never shared (the home itself, outside it, a hidden folder of it)
-  nothing is shared, one line says so, and Claude Code runs in the agent's own folder: `claude --version`
-  works anywhere. The long "Shared with your agent…" line is printed the first time a folder is shared only.
-- **Its service** (ADR-051 3, ADR-055): `torq-agent@<person>.service`, reached only by that person (`torq ask
-  "<question>"`, the agent's window and applet). It is there where an engine is chosen (`torq agent engine
-  claude-code`; the engine is the program that answers) and runs that engine, Claude Code, as one long-lived
-  process for the person's conversation, as `torq-agent-<person>`, in a sandbox at least as strict as `torq
-  agent run`'s: its own home and no other, no runtime directory, a /tmp and a /dev/shm of its own, no
-  privilege, the rest of the system read-only. Stop ends the engine's process and the next question
+- **Its service** (ADR-051 3, ADR-064): `torq-agent@<person>.service`, reached only by that person (`torq ask
+  "<question>"`, the agent's window and applet). It is there where a model's service is chosen (`torq agent
+  provider`) and runs TorqOS's harness as `torq-agent-<person>`, in a sandbox at least as strict as `torq agent
+  run`'s: its own home and no other, no runtime directory, a /tmp and a /dev/shm of its own, no privilege, the rest
+  of the system read-only. Stop cancels the model's request and kills any command it runs; the next question
   continues the conversation; so does closing the window or the terminal that asked. Forget deletes the
-  conversation: the engine is ended, its own record of the conversation is deleted from the agent's home
-  (`agent/src/service/engine.rs`, `erase`), and the next question starts a new one. The engine signs in by
-  itself, once, in the agent's account (`claude` in a terminal, then /login; an administrator's command).
-  A proposal's number, as the engine's output names it, is looked up in the ledger before it is shown as one
-  to apply, by the window and by `torq ask`.
+  conversation (`agent/src/service/kept.rs`), and the next question starts a new one. A proposal's number, as the
+  agent's tool reports it, is looked up in the ledger before it is shown as one to apply, by the window and by
+  `torq ask`.
 - **Instructions for your agent** (the owner, 2026-11-15): a text of the person's own that their agent is
   always given. It lives in the person's home, `~/.config/torq/agent-instructions.md` (at most 16 KiB of
   plain text; `torq agent instructions [edit | clear]`, or the Agent page's **Edit…**). The agent cannot
-  write it (it has no way into the home, and a hidden folder of the home is never shared), so nothing it
+  read or write it (it has no way into the home, and `~/.config/torq` is refused to file requests), so nothing it
   read can rewrite what it is instructed. The person's own programs read it: torqcli's client sends it with
-  every question (`instructions`, a field of the Ask), and the bridge starts the engine with it (Claude Code:
-  `--append-system-prompt`, under the line "[Standing instructions from the person this agent works for]").
-  When a question brings another text than the running engine was started with, the bridge ends the engine
-  and starts it again, continuing the same conversation. Claude Code records its prompt at a conversation's
-  first question and keeps to that record when the conversation is continued, so the bridge keeps a mark of
-  the text a conversation began with (never the text) and, when the text is another, starts Claude Code with
-  `--system-prompt-snapshot off`, which makes it take the new one (both seen by hand with 2.1.316).
-  `claude`, typed plainly, gives Claude Code the same text before the person's own words; a conversation
-  continued there (`claude --continue`) keeps the instructions it began with. `torq agent run -- claude`
-  gives none: it runs what it is told. A file that is too long, not text, or a link is not used, and the
-  person is told so where the answer is shown.
+  every question (`instructions`, a field of the Ask), and the harness puts it in the system prompt under the line
+  "[Standing instructions from the person this agent works for]". A file that is too long, not text, or a link is
+  not used, and the person is told so where the answer is shown.
 
 ## What it is for
 
@@ -100,16 +89,14 @@ in the owner's shell does not have; in a terminal it is torqcli's prompt, the sa
 
 | Component | Privilege | Language | Role |
 |---|---|---|---|
-| The engine: Claude Code, as the person's `torq-agent-<person>` | unprivileged, sandboxed (the agent's service, or `torq agent run`) | not TorqOS's | The agent itself. The person installs it (`torq agent tools`) and signs in; TorqOS ships none |
-| `torq-agent@<person>.service` (`agent/`: `torq-agent-service`), as `torq-agent-<person>` (ADR-055) | unprivileged, the launcher's sandbox and systemd's hardening; socket-activated, its socket the person's alone, SO_PEERCRED checked | Rust | The bridge to the person's engine: runs Claude Code as one long-lived process for their conversation, hands it each question (with the person's standing instructions) and streams what it says to `torq ask`, the agent's window and the applet; `stop` ends the engine and everything it started, `forget` also deletes the engine's record of the conversation. It keeps the conversation's name, count and number, and nothing of what was said |
-| `torq-mcp` (`agent/`), as `torq-agent-<person>` | unprivileged, the same sandbox | Rust | TorqOS's tools for the engine (ADR-051 7): an MCP server on standard input and output with a closed set of tools, six that read and `propose_change`; linked into Claude Code's settings in the agent's home at each start |
+| `torq-agent@<person>.service` (`agent/`: `torq-agent-service`), as `torq-agent-<person>` (ADR-064) | unprivileged, systemd's hardening, Landlock scopes and a socket-family filter; socket-activated, its socket the person's alone, SO_PEERCRED checked | Rust | TorqOS's agent: asks the configured model through the model proxy, runs its closed tool set (TorqOS's tools, a bounded shell in its sandbox, files of the person's by their yes), streams the answer; `stop` cancels the model request and any command; `forget` deletes the conversation. Keeps the conversation (bounded, aged out by `torq agent history days`) in its state directory |
+| `torq-mcp` (`agent/`), as `torq-agent-<person>` | unprivileged, the launcher's sandbox | Rust | TorqOS's tools as an MCP server (ADR-051 7), for a program a person runs as their agent with `torq agent run` |
 | `torq-broker` | privileged (root, minimal) | Rust | Only writer of the config repo; tiers, commits, rebuild, rollback, ledger |
 | The checker: `torq --check-tree`, as `torq-check` (ADR-056) | unprivileged, a locked account of its own, in a transient unit with no network, no home and bounded memory and time | Rust (torqcli's own check) | Evaluates the tree an agent's proposal leaves, before the broker records it: valid, not valid (refused), or not checked (recorded, and said) |
 | `torq-model-proxy` (`proxy/`), as `torq-model-proxy` (ADR-057) | unprivileged, a locked account of its own; a unit that can write the record and nothing else; listens on 127.0.0.1 only | Rust (hyper, rustls) | Passes each request of an agent's to the model's service as it came and records it for the person; allows or refuses each site an agent asks for, by the owner's settings; names its caller from the kernel |
 | torqcli | the person's | Rust | Shows proposals, diffs and the ledger; a person approves at a terminal |
 
-There is no model runtime on the machine: the engine asks its maker's service, through the model proxy. A local model returns
-with opencode (phase 4 of `docs/HARNESS-AS-A-SYSTEM.md`).
+The model runs at the provider's service, or on this machine as `torq-llm` (ADR-061); either way only through the model proxy.
 
 ## Permission tiers
 
