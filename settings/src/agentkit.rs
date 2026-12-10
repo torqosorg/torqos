@@ -37,12 +37,44 @@ pub fn mark(mood: Mood) -> icon::Handle {
     icon::from_svg_bytes(svg.into_bytes())
 }
 
+/// What the agent asked of the person's files, and the way back to the asking thread with their yes or no.
+#[derive(Debug, Clone)]
+pub struct FileAsk {
+    /// What the person is shown: the path, the reason, and for an edit every line it removes and adds.
+    pub summary: String,
+    pub reply: Reply,
+}
+
+/// What the person is shown of a `FileRequest`; none for any other event.
+fn summary_of(e: &Event) -> Option<String> {
+    match e {
+        Event::FileRequest { op, path, reason, old_text, new_text, .. } => Some(torq::agent::files::prompt_text(*op, path, reason, old_text.as_deref(), new_text.as_deref())),
+        _ => None,
+    }
+}
+
+/// The person's answer to a `FileRequest` (ADR-064), carried out here, as the person, only on yes: one read or one edit
+/// inside their own home (torq::agent::files refuses traversal, links out, and sensitive folders).
+fn file_response(e: &Event, yes: bool) -> Option<torq::agent::Request> {
+    let Event::FileRequest { id, op, path, old_text, new_text, .. } = e else { return None };
+    let id = id.clone();
+    if !yes {
+        return Some(torq::agent::Request::FileResponse { id, approved: false, content: None, error: Some("denied by user".into()) });
+    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    Some(match torq::agent::files::execute_approved(&home, *op, path, old_text.as_deref(), new_text.as_deref()) {
+        Ok(content) => torq::agent::Request::FileResponse { id, approved: true, content: Some(content), error: None },
+        Err(err) => torq::agent::Request::FileResponse { id, approved: true, content: None, error: Some(format!("{err:#}")) },
+    })
+}
+
 /// Ask `question`, with what is attached (`context`: untrusted text, given to the agent marked as attached): each event of
 /// the answer as `heard(e)`, or why there is none as `lost(why)`; on a thread of its own. If the program stops
 /// listening, the thread ends the ask (and so the task) when the next event finds no one to hear it: within the
 /// client's QUIET of the last one at most, not at once. `noted(text)`: something the person is told beside the
-/// answer (their standing instructions for their agent could not be used, and why).
-pub fn ask<M: Send + 'static>(client: Client, question: String, context: Option<String>, heard: fn(Event) -> M, lost: fn(String) -> M, noted: fn(String) -> M) -> Task<cosmic::Action<M>> {
+/// answer (their standing instructions for their agent could not be used, and why). `file(ask)`: the agent asks to
+/// read or edit a file in the person's home; the thread waits for the person's answer through `ask.reply`.
+pub fn ask<M: Send + 'static>(client: Client, question: String, context: Option<String>, heard: fn(Event) -> M, lost: fn(String) -> M, noted: fn(String) -> M, file: fn(FileAsk) -> M) -> Task<cosmic::Action<M>> {
     Task::stream(cosmic::iced::stream::channel(16, async move |out: Sender<M>| {
         let (done, over) = cosmic::iced::futures::channel::oneshot::channel::<()>();
         std::thread::spawn(move || {
@@ -57,8 +89,19 @@ pub fn ask<M: Send + 'static>(client: Client, question: String, context: Option<
                     if let Some(note) = answer.note() {
                         tell(noted(note));
                     }
-                    for e in answer {
+                    while let Some(e) = answer.next() {
                         let listening = match e {
+                            Ok(e) if summary_of(&e).is_some() => {
+                                let summary = summary_of(&e).unwrap_or_default();
+                                let (back, answered) = std::sync::mpsc::channel();
+                                let asked = tell(file(FileAsk { summary, reply: Reply(std::sync::Arc::new(std::sync::Mutex::new(Some(back)))) }));
+                                // No one to ask (the program gone), or no answer: a no.
+                                let yes = asked && answered.recv().unwrap_or(false);
+                                match file_response(&e, yes).map(|r| answer.reply_file(&r)) {
+                                    Some(Err(err)) => tell(lost(torq::app::said(&err.into()))),
+                                    _ => asked,
+                                }
+                            }
                             Ok(e) => tell(heard(e)),
                             Err(e) => tell(lost(torq::app::said(&e.into()))),
                         };

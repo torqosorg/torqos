@@ -65,6 +65,8 @@ struct Applet {
     tokens: Option<TokenSender<TokenRequest>>,
     /// The Decline in flight and torqcli's question for it, waiting for the person's answer.
     declining: torq::app::DeclineFlow<agentkit::Reply>,
+    /// The agent asks to read or edit a file of the person's (ADR-064): waiting for their yes or no.
+    file_ask: Option<agentkit::FileAsk>,
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +87,8 @@ enum Message {
     Decline(u64),
     DeclineAsked(u64, String, agentkit::Reply),
     Answer(bool),
+    FileAsked(agentkit::FileAsk),
+    FileAnswer(bool),
     Declined(u64, Result<String, String>),
     Settings,
     Token(TokenUpdate),
@@ -155,6 +159,17 @@ impl Applet {
                     .push(widget::button::standard("Keep it").on_press(Message::Answer(false))),
             );
         }
+        // The agent asks for a file of the person's: exactly what, and why; nothing happens without their yes.
+        if let Some(f) = &self.file_ask {
+            col = col.push(widget::text::heading("Your agent asks for a file of yours"));
+            col = col.push(widget::container(widget::scrollable(widget::text::monotext(f.summary.clone()).width(Length::Fill))).max_height(200.0));
+            col = col.push(
+                widget::row::with_capacity(2)
+                    .spacing(spacing.space_xs)
+                    .push(widget::button::suggested("Allow").on_press(Message::FileAnswer(true)))
+                    .push(widget::button::standard("Deny").on_press(Message::FileAnswer(false))),
+            );
+        }
         if let Some(n) = &self.note {
             col = col.push(widget::text::caption(n.clone()).width(Length::Fill));
         }
@@ -216,7 +231,7 @@ impl cosmic::Application for Applet {
 
     fn init(core: cosmic::Core, _flags: ()) -> (Self, Task<cosmic::Action<Message>>) {
         let client = Client::mine();
-        let app = Applet { core, popup: None, client: client.clone(), reach: Ok(None), engine: None, fates: vec![], looking: true, talk: Conversation::default(), question: String::new(), note: None, remembered: None, tokens: None, declining: Default::default() };
+        let app = Applet { core, popup: None, client: client.clone(), reach: Ok(None), engine: None, fates: vec![], looking: true, talk: Conversation::default(), question: String::new(), note: None, remembered: None, tokens: None, declining: Default::default(), file_ask: None };
         (app, cosmic::task::future(async move { Message::Looked(agentkit::look(client, vec![], vec![]).await) }))
     }
 
@@ -261,7 +276,19 @@ impl cosmic::Application for Applet {
                 self.question.clear();
                 self.note = None;
                 self.talk.asked(&q);
-                return agentkit::ask(client, q, None, Message::Heard, Message::Lost, Message::Noted);
+                return agentkit::ask(client, q, None, Message::Heard, Message::Lost, Message::Noted, Message::FileAsked);
+            }
+            Message::FileAsked(f) => {
+                if let Some(old) = self.file_ask.replace(f) {
+                    old.reply.send(false);
+                }
+                self.note = Some("Your agent asks for a file of yours: open this panel to answer.".into());
+            }
+            Message::FileAnswer(yes) => {
+                if let Some(f) = self.file_ask.take() {
+                    f.reply.send(yes);
+                }
+                self.note = None;
             }
             Message::Heard(e) => {
                 let over = matches!(e, Event::Done { .. });

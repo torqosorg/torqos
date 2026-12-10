@@ -1983,6 +1983,9 @@ const fn draft(label: &'static str, command: &'static str) -> Action {
 /// The Agent page's Forget (asked first): the person's conversation with their agent deleted, through its own socket.
 pub const AGENT_FORGET: &str = "request system agent forget";
 
+/// The Agent page's words on coding harnesses (ADR-064, ADR-062): they are not the internal agent.
+pub const AGENT_HARNESSES: &str = "Claude Code, opencode and other coding tools are not TorqOS's agent: install and run them in your own account like on any NixOS machine. For AI coding or building an application, the safe way is a TorqOS project: an isolated micro-VM with only that folder (`set users <you> agent project <name> folder <path>`, then `torq ai <harness> <name>`).";
+
 /// Every **Decline** (the Proposals page, the agent's applet and window): turn a waiting proposal down, as
 /// torqcli does it (it shows the proposal and asks first; who may, the broker says).
 pub fn decline_line(seq: u64) -> String {

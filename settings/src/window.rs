@@ -2086,10 +2086,9 @@ impl Settings {
                 .add(settings::item::builder("Your agent account").description(format!("{}'s agent, unprivileged; it sees only folders you share", s.me)).control(widget::text::body(account)))
                 .add(settings::item_row(vec![widget::column::with_capacity(2).push(widget::text::body("Its service")).push(widget::text::caption(service)).width(Length::Fill).into()])),
         );
-        // What answers: the engine (the program that answers), named, with where what it reads goes; under it
-        // how the person signs it in.
-        let (engine, how) = app::agent_engine(s.engine.as_ref(), s.plain);
-        page = page.push(settings::section().title("What answers").add(settings::item::builder("The program that answers when you ask").description(how).control(widget::text::body(engine))));
+        // What answers: the provider and model (ADR-064), with where what it reads goes, and how its key is kept.
+        let (engine, how) = app::agent_engine(s.engine.as_ref());
+        page = page.push(settings::section().title("What answers").add(settings::item::builder("The model your agent asks").description(how).control(widget::text::body(engine))));
         // What it keeps (ADR-060): its home, with what it holds of its limit, and how long a conversation is kept.
         if s.agent.is_some() {
             page = page.push(
@@ -2137,20 +2136,8 @@ impl Settings {
                         .control(widget::button::standard("Activity").on_press(Message::OpenActivity)),
                 ),
         );
-        // Claude Code's claude.ai connectors, said plainly: where they run, and what opening them costs.
-        page = page.push(settings::section().title("Claude.ai connectors").add(settings::item_row(vec![widget::text::body(app::AGENT_CONNECTORS).width(Length::Fill).into()])));
-        // The coding tools (ADR-051 5): whether this person's agent has each, and how they start it — as their
-        // agent, in a folder they share, from a terminal.
-        let mut tools = settings::section().title("Coding tools");
-        for t in &s.tools {
-            let state = if t.installed { "Installed for your agent" } else { "Not installed (steps 1 and 2, below)" };
-            tools = tools.add(
-                settings::item::builder(t.name)
-                    .description(format!("Runs as your agent, never as you, and sees only the folder you start it in. In a terminal, go into a project's folder and type: {}. What it proposes always waits for you.", t.start))
-                    .control(widget::text::body(state)),
-            );
-        }
-        page = page.push(tools);
+        // Coding harnesses are not the internal agent (ADR-064): said plainly, with where they belong.
+        page = page.push(settings::section().title("Coding tools").add(settings::item_row(vec![widget::text::body(app::AGENT_HARNESSES).width(Length::Fill).into()])));
         page = page.push(actions(app::AGENT_SETTINGS));
         page.push(
             settings::section().add(
