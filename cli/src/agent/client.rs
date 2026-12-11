@@ -46,7 +46,7 @@ impl std::fmt::Display for Unreachable {
         match self {
             Unreachable::NoAgent(agent) => write!(f, "you have no agent account on this machine ({agent}): `torq agent people` names who has one (the owner, by default) — adding you is a system change, an administrator's"),
             Unreachable::IsAgent => write!(f, "this is an agent: it has no agent of its own to ask"),
-            Unreachable::NoService(path) => write!(f, "your agent has nothing to answer with on this machine yet: no model provider is chosen. An administrator sets one: `set torq agent provider anthropic; set torq agent model claude-sonnet-4-5; commit` (or `provider openai`, `provider openrouter`, or `provider local` with `set torq agent local model …`), then add your API key on the Secrets page or with `request system secret set`. ({path} is not there.)"),
+            Unreachable::NoService(path) => write!(f, "your agent has nothing to answer with on this machine yet: no model provider is chosen. An administrator sets one: `set torq agent provider anthropic; set torq agent model claude-sonnet-5-5; commit` (or `provider openai`, `provider openrouter`, or `provider local` with `set torq agent local model …`), then add your API key on the Secrets page or with `request system secret set`. ({path} is not there.)"),
             Unreachable::NotYours(path) => write!(f, "{path}: not yours to connect to"),
             Unreachable::Silent(what) => write!(f, "your agent did not answer {what}"),
             Unreachable::Refused(text) => write!(f, "{text}"),

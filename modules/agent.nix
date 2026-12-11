@@ -385,10 +385,10 @@ in
   options.torq.agent.model = lib.mkOption {
     type = lib.types.nullOr (lib.types.strMatching "[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}");
     default = null;
-    example = "claude-sonnet-4-5";
+    example = "claude-sonnet-5-5";
     description = ''
-      The model the machine's agent asks, by its service's own name for it (`claude-sonnet-4-5`, `gpt-4o`,
-      `anthropic/claude-sonnet-4.5` on OpenRouter). Needed for every provider but `local`, where the model this
+      The model the machine's agent asks, by its service's own name for it (`claude-sonnet-5-5`, `gpt-4o`,
+      `anthropic/claude-sonnet-5.5` on OpenRouter). Needed for every provider but `local`, where the model this
       machine runs is taken.
     '';
   };
@@ -478,7 +478,7 @@ in
     {
       # ADR-064: what the agent asks is named whole: a model for every provider but the local one.
       assertion = cfg.provider == null || model != null;
-      message = "torq.agent.provider: ${toString cfg.provider} needs the model the agent asks: `set torq agent model <its name>` (for example claude-sonnet-4-5, gpt-4o).";
+      message = "torq.agent.provider: ${toString cfg.provider} needs the model the agent asks: `set torq agent model <its name>` (for example claude-sonnet-5-5, gpt-4o).";
     }
     {
       # The local model is there only where one is set (ADR-061).

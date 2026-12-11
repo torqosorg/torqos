@@ -145,7 +145,7 @@ impl Tool {
             Tool::Propose => ("Propose one change to the configuration, for a person to apply: settings to set and to delete, as words of the tree, and why. It is never applied by this: a person reads it and applies it (`request system apply <n>`); the broker refuses what the agent may not propose. Only what you were asked for.", json!({
                 "type": "object",
                 "properties": {
-                    "reason": { "type": "string", "description": "one line, at most 200 characters: letters, digits, spaces and , . : ( ) _ / + -" },
+                    "reason": { "type": "string", "description": "one line, at most 200 characters: letters, digits, spaces and , . : ( ) _ / + - only (no apostrophes or quotes)" },
                     "set": { "type": "array", "maxItems": 8, "items": { "type": "object", "properties": {
                         "path": { "type": "string", "description": "words of the tree, e.g. \"users viper packages\" or \"networking wireless enable\"" },
                         "value": { "type": ["string", "integer", "boolean"], "description": "one value: a word (a package's name), a number, true or false" }

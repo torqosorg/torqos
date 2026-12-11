@@ -216,7 +216,7 @@ TorqOS secret:
 ```
 configure
 set torq agent provider anthropic          # or openai, openrouter, custom (+ torq agent endpoint), local
-set torq agent model claude-sonnet-4-5
+set torq agent model claude-sonnet-5-5
 commit
 request system secret set anthropic user <you>
 request system secret allow anthropic model anthropic user <you>

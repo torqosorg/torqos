@@ -7,7 +7,7 @@
 pub struct Engine {
     /// Provider word: `"anthropic"`, `"openai"`, `"openrouter"`, `"custom"`, or `"local"`.
     pub provider: String,
-    /// Model name (e.g. `"claude-sonnet-4-5"`, `"gpt-4o"`, `"qwen3-4b-instruct-2507-q4km"`).
+    /// Model name (e.g. `"claude-sonnet-5-5"`, `"gpt-4o"`, `"qwen3-4b-instruct-2507-q4km"`).
     pub model: String,
     /// Human-readable destination ("Anthropic", "OpenAI", "OpenRouter", "custom endpoint", or "this machine (local)").
     pub maker: String,
@@ -43,7 +43,7 @@ pub fn engine() -> Option<Engine> {
 }
 
 impl Engine {
-    /// One-line summary: `"claude-sonnet-4-5 · via Anthropic"` or `"qwen3-4b · on this machine (local model)"`.
+    /// One-line summary: `"claude-sonnet-5-5 · via Anthropic"` or `"qwen3-4b · on this machine (local model)"`.
     pub fn line(&self) -> String {
         if self.provider == "local" {
             format!("{} · runs on {}", self.model, self.maker)
@@ -178,8 +178,8 @@ mod tests {
 
     #[test]
     fn the_provider_and_model_the_configuration_names() {
-        let e = engine_of(r#"{"provider":"anthropic","model":"claude-sonnet-4-5"}"#).unwrap();
-        assert_eq!(e.line(), "claude-sonnet-4-5 · what it reads goes to Anthropic");
+        let e = engine_of(r#"{"provider":"anthropic","model":"claude-sonnet-5-5"}"#).unwrap();
+        assert_eq!(e.line(), "claude-sonnet-5-5 · what it reads goes to Anthropic");
         assert!(e.needs_key());
         let l = engine_of(r#"{"provider":"local","model":"qwen3-4b"}"#).unwrap();
         assert_eq!(l.line(), "qwen3-4b · runs on this machine (local model)");
@@ -229,14 +229,14 @@ mod tests {
             me: "alice".into(),
             agent: Some("torq-agent-alice".into()),
             service: true,
-            engine: engine_of(r#"{"provider":"anthropic","model":"claude-sonnet-4-5"}"#),
+            engine: engine_of(r#"{"provider":"anthropic","model":"claude-sonnet-5-5"}"#),
             instructions: super::super::instructions::Instructions::None,
             home: torq_wire::home::Home::Limited { limit: 10 << 30, used: Some(1288490188) },
             history_days: 30,
         };
         let out = shown(&s);
         assert!(out.contains("Your agent:   torq-agent-alice"));
-        assert!(out.contains("What answers: claude-sonnet-4-5 · what it reads goes to Anthropic"));
+        assert!(out.contains("What answers: claude-sonnet-5-5 · what it reads goes to Anthropic"));
         assert!(out.contains("1.2 GB used of its limit of 10 GB"));
         assert!(out.contains("isolated TorqOS Project"));
         s.home = torq_wire::home::Home::Unlimited { why: "the disk it is on is ext2/ext3".into() };

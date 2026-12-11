@@ -100,7 +100,7 @@ pub fn tool_specs(allow_journal: bool) -> Vec<ToolSpec> {
     });
     specs.push(ToolSpec {
         name: "edit_file".into(),
-        description: "Edit a text file by replacing an exact unique string (or creating a new file when old_text is empty). Files in the person's home require the person's approval. System configuration paths cannot be edited directly; use propose_change instead.".into(),
+        description: "Edit a text file by replacing an exact unique string (or creating a new file when old_text is empty). Files in the person's home require the person's approval; there, hidden files and folders (any part of the path starting with a dot), ~/bin, executable files and sensitive folders are always refused, and an existing file is changed in one exact place, never replaced whole. System configuration paths cannot be edited directly; use propose_change instead.".into(),
         schema: json!({
             "type": "object",
             "properties": {

@@ -28,13 +28,13 @@ any other:
 
 ```text
 alice@torq# set torq agent provider anthropic
-alice@torq# set torq agent model claude-sonnet-4-5
+alice@torq# set torq agent model claude-sonnet-5-5
 alice@torq# commit
 ```
 
 (or the Agent page of TorqOS Settings, then *Your Changes*). `provider` is one of `anthropic`, `openai`,
 `openrouter`, `custom` (an OpenAI-compatible service at the address in `torq agent endpoint`, HTTPS only) or
-`local` (below). `model` is that service's own name for the model (`gpt-4o`, `anthropic/claude-sonnet-4.5` on
+`local` (below). `model` is that service's own name for the model (`gpt-4o`, `anthropic/claude-sonnet-5.5` on
 OpenRouter).
 
 Then each person gives their API key once, **as a TorqOS secret**: TorqOS adds it to their agent's requests, and
@@ -141,7 +141,7 @@ no agent can propose them:
 ```text
 alice@torq> show system agent
 Your agent:   torq-agent-alice (an account of its own: it proposes, you apply)
-What answers: claude-sonnet-4-5 · what it reads goes to Anthropic
+What answers: claude-sonnet-5-5 · what it reads goes to Anthropic
 Its home:     /var/lib/torq-agent-alice
   Space:      1.2 GB used of its limit of 10 GB (`torq agent home limit`)
   History:    A conversation no one has touched for 30 days is deleted (`torq agent history days`)

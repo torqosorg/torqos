@@ -1999,7 +1999,7 @@ pub const AGENT_SETTINGS: &[Action] = &[
     draft("Use OpenAI as the internal agent's provider", "set torq agent provider openai"),
     draft("Use OpenRouter as the internal agent's provider", "set torq agent provider openrouter"),
     draft("Use a local model on this machine (`torq-llm`, no API key)", "set torq agent provider local"),
-    cf("Choose the internal agent's model… (e.g. claude-sonnet-4-5, gpt-4o)", "set torq agent model "),
+    cf("Choose the internal agent's model… (e.g. claude-sonnet-5-5, gpt-4o)", "set torq agent model "),
     draft("Turn off the internal agent", "delete torq agent provider"),
     cf("Give another person an agent of their own… (the first time, name yourself too: the list replaces its default)", "set torq agent people "),
 ];
@@ -4522,9 +4522,9 @@ mod moved_decisions {
         assert_eq!(agent_service_line(Some("a"), true, Some(&Err("no".into()))), "Set up, but it did not answer: no");
         assert_eq!(agent_service_line(Some("a"), true, None), "Set up");
         assert_eq!(agent_engine(None), ("Nothing yet: no model provider is chosen (`torq agent provider` and `torq agent model`, below)".to_string(), String::new()));
-        let e = crate::agent::setup::Engine { provider: "anthropic".into(), model: "claude-sonnet-4-5".into(), maker: "Anthropic".into() };
+        let e = crate::agent::setup::Engine { provider: "anthropic".into(), model: "claude-sonnet-5-5".into(), maker: "Anthropic".into() };
         let (line, how) = agent_engine(Some(&e));
-        assert_eq!(line, "claude-sonnet-4-5 · what it reads goes to Anthropic");
+        assert_eq!(line, "claude-sonnet-5-5 · what it reads goes to Anthropic");
         assert!(how.contains("request system secret set anthropic") && how.contains("Secrets page"), "{how}");
         let loc = crate::agent::setup::Engine { provider: "local".into(), model: "qwen3-4b".into(), maker: "this machine (local model)".into() };
         assert!(agent_engine(Some(&loc)).1.contains("no API key"));
