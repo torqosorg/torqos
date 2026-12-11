@@ -242,7 +242,8 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   requests, by hand and inside each release, **not on pushes to `main`**, and GitHub does not run the
   full `nix flake check` for development: it runs on the check host. The last full check ran on 2026-12-11 at cf97e1a
   (ADR-064; each of the 42 checks alone: 40 passed, `agent-run` failed on a stale expectation and passed after bf3f290,
-  `desktop-defaults` failed as it did on `main` at 4131f6b, the agent's applet in the panel, a 90 s timeout: open).
+  `desktop-defaults` failed as it did on `main` at 4131f6b, the agent's applet in the panel, a 90 s timeout, and passed
+  alone on merged `main`: a flake under load, open).
   The one before, on 2026-11-30
   at 421ec70 plus the test fixture's fence (phase 4's rest; each of the 43 checks built alone, `--max-jobs 1`, because
   one `nix flake check` outgrows the host's 15 GB: 42 passed, `tree` failed on the fixture and passed after it; what
