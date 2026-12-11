@@ -649,7 +649,7 @@ mod tests {
     }
 
     fn connect(host: &str, allowed: bool, why: Why, reached: Option<bool>) -> Line {
-        Line::Connect(Connect { time: "2026-11-17T09:00:30Z".into(), agent: "torq-agent-alice".into(), person: "alice".into(), host: host.into(), port: 443, allowed, why, reached })
+        Line::Connect(Connect { time: "2026-11-17T09:00:30Z".into(), agent: "torq-agent-alice".into(), person: "alice".into(), project: None, host: host.into(), port: 443, allowed, why, reached })
     }
 
     fn text(t: &str) -> Item {

@@ -12,7 +12,7 @@ let
   cfg = config.torq.agent;
   dir = config.torq.packages.configDir;
   file = "users/<name>/projects.json";
-  harnesses = lib.attrNames (lib.filterAttrs (_: h: h.enable) cfg.harness);
+  harnesses = lib.attrNames (lib.filterAttrs (_: h: h.enable) cfg.projects.harness);
   called = { claude-code = "Claude Code"; opencode = "opencode"; };
   # Each person's projects as their file says them: `{ <project> = { folder; harness; }; }` from its
   # `<project>.<setting>` keys (an entry's name may hold a dot; a setting's never does).
@@ -30,6 +30,46 @@ let
   withFile = lib.filter (n: builtins.pathExists (usersDir + "/${n}/projects.json")) (lib.attrNames (lib.filterAttrs (_: t: t == "directory") (if dir != null && builtins.pathExists usersDir then builtins.readDir usersDir else { })));
 in
 {
+  options.torq.agent.projects.web = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = ''
+      Whether a project's session reaches the web (ADR-062 4): every site written down in the record under the
+      project's name (`show system agent activity`). On by default: building, testing and fetching need it, and what
+      the VM keeps apart is everything outside the project (the person's home, their keys, the machine, other
+      projects); inside it, the agent has the project's data whatever its network. Off: only the sites the
+      agents may reach (`torq agent network hosts`), as for an agent outside a project. An administrator's
+      setting; never an agent's to propose.
+    '';
+  };
+
+  # Which harnesses a person's projects may run, each in its own micro-VM (ADR-062 9). Since ADR-064 the machine's
+  # own agent is TorqOS's harness and runs no coding tool; these are for the projects' VMs alone.
+  options.torq.agent.projects.harness = {
+    claude-code.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      example = true;
+      description = ''
+        Claude Code in each project's VM (ADR-062 9): `torq ai claude [project]` starts it there, signed in once
+        inside the VM (its sign-in stays on the VM's own disk). Claude Code is unfree (its licence is not an
+        open-source one, and nothing of that kind is installed unasked): allow it first (`set torq unfree packages
+        claude-code`).
+      '';
+    };
+    opencode.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      example = true;
+      description = ''
+        opencode in each project's VM (ADR-062 9): `torq ai opencode [project]` starts it there. Open-source, so
+        nothing to allow first; x86_64 machines only. It asks its model through the project's VM's one way out,
+        TorqOS's model proxy, which records every request under the project's name; it needs a key kept as a
+        TorqOS secret the VM never sees (as the agents' do), or a local model (`torq agent local model`).
+      '';
+    };
+  };
+
   options.users.users = lib.mkOption {
     type = lib.types.attrsOf (lib.types.submodule {
       options.agent.project = lib.mkOption {
@@ -41,7 +81,7 @@ in
           options.harness = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
             default = null;
-            description = "The harness its sessions run: one this machine has enabled (torq agent harness).";
+            description = "The harness its sessions run: one this machine has enabled (`set torq agent projects harness <name> enable true`).";
           };
         });
         default = { };
@@ -83,7 +123,7 @@ in
       };
       "users <name> agent project <name> harness" = {
         kind = "leaf";
-        help = "The harness its sessions run (one this machine has enabled: torq agent harness)";
+        help = "The harness its sessions run (one this machine has enabled: set torq agent projects harness <name> enable true)";
         inherit file;
         key = "harness";
         tier = "user";

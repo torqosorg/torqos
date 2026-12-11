@@ -184,7 +184,7 @@ mod tests {
     use torq_wire::activity::{Connect, Why};
 
     fn line(host: &str) -> Line {
-        Line::Connect(Connect { time: "t".into(), agent: "torq-agent-alice".into(), person: "alice".into(), host: host.into(), port: 443, allowed: false, why: Why::NotListed, reached: None })
+        Line::Connect(Connect { time: "t".into(), agent: "torq-agent-alice".into(), person: "alice".into(), project: None, host: host.into(), port: 443, allowed: false, why: Why::NotListed, reached: None })
     }
 
     fn read(dir: &std::path::Path) -> Vec<(String, Vec<Entry>)> {

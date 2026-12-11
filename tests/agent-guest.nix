@@ -10,6 +10,8 @@
 #   reaches the guest as the credential `torq.folder`), and what the guest writes there is in the folder;
 # - the VM's own disks are made at its first start and kept: what it put on its /var is there at its next start;
 # - virtiofsd serves each share in its own namespace sandbox (`--sandbox=namespace`), here, unprivileged.
+# - its one way out: a request through the guest's forwarder (127.0.0.1:7801) reaches, over vsock, what the host gives
+#   as the model proxy (`--proxy`; here a stand-in that writes down what reaches it).
 { pkgs, self }:
 
 let
@@ -18,10 +20,10 @@ let
   testGuest = { pkgs, ... }: {
     systemd.services.torq-guest-test = {
       wantedBy = [ "multi-user.target" ];
-      after = [ "torq-project-folder.service" "var.mount" ];
+      after = [ "torq-project-folder.service" "var.mount" "torq-proxy-forward.service" ];
       requires = [ "torq-project-folder.service" ];
       serviceConfig = { Type = "oneshot"; ImportCredential = "torq.folder"; };
-      path = [ pkgs.coreutils pkgs.systemd ];
+      path = [ pkgs.coreutils pkgs.systemd pkgs.curl ];
       script = ''
         folder=$(cat "$CREDENTIALS_DIRECTORY/torq.folder")
         if [ -e /var/torq-guest-mark ]; then
@@ -29,6 +31,8 @@ let
         else
           echo first > /var/torq-guest-mark
           echo "seen at $folder" > "$folder/from-guest"
+          # Its way out: through the forwarder, over vsock, to what the host gave as the proxy.
+          curl -s -m 20 -x http://127.0.0.1:7801 https://example.org/ > /dev/null || true
         fi
         systemctl poweroff
       '';
@@ -46,7 +50,7 @@ let
 in
 pkgs.runCommand "torq-agent-guest-test" {
   requiredSystemFeatures = [ "kvm" ];
-  nativeBuildInputs = [ pkgs.coreutils ];
+  nativeBuildInputs = [ pkgs.coreutils pkgs.socat ];
   TORQ_VIRTIOFSD = pkgs.lib.getExe pkgs.virtiofsd;
   TORQ_CLOUD_HYPERVISOR = "${pkgs.cloud-hypervisor}/bin/cloud-hypervisor";
   TORQ_MKFS_EXT4 = "${pkgs.e2fsprogs}/bin/mkfs.ext4";
@@ -54,9 +58,11 @@ pkgs.runCommand "torq-agent-guest-test" {
   folder="$TMPDIR/My Project"
   state="$TMPDIR/state"
   mkdir -p "$folder" "$state" "$TMPDIR/store"
+  # The model proxy, standing in: what reaches it, written down, and a refusal answered.
+  socat UNIX-LISTEN:"$TMPDIR/proxy.sock",fork SYSTEM:"head -n 1 >> $TMPDIR/proxy-got; printf 'HTTP/1.1 403 Forbidden\\r\\ncontent-length: 0\\r\\n\\r\\n'" &
   xargs -a ${closure}/store-paths cp -a -t "$TMPDIR/store"
   start() {
-    timeout 900 ${agent}/bin/torq-project-vm --guest ${description} --folder "$folder" --state "$state" --memory 1024 --cpus 1 --store "$TMPDIR/store" \
+    timeout 900 ${agent}/bin/torq-project-vm --guest ${description} --folder "$folder" --state "$state" --memory 1024 --cpus 1 --store "$TMPDIR/store" --proxy "$TMPDIR/proxy.sock" \
       > "$TMPDIR/vm-$1.log" 2>&1 || { echo "start $1: the VM did not end well"; tr -d "\r" < "$TMPDIR/vm-$1.log" | grep -av "^[[:space:]]*$" | tail -60; exit 1; }
   }
   t=$(date +%s)
@@ -64,6 +70,7 @@ pkgs.runCommand "torq-agent-guest-test" {
   echo "first start: $(( $(date +%s) - t )) s"
   grep -qx "seen at $folder" "$folder/from-guest" || { echo "the folder was not at its own path in the guest"; cat "$folder/from-guest" || true; exit 1; }
   for img in store.img var.img; do test -s "$state/$img" || { echo "$img was not made"; exit 1; }; done
+  grep -q "CONNECT example.org:443" "$TMPDIR/proxy-got" || { echo "the guest's way out did not reach the proxy"; cat "$TMPDIR/proxy-got" || true; exit 1; }
   t=$(date +%s)
   start 2
   echo "second start: $(( $(date +%s) - t )) s"

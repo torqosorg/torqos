@@ -20,6 +20,7 @@ pub mod key;
 pub mod local;
 pub mod outside;
 pub mod policy;
+pub mod project;
 pub mod read;
 pub mod record;
 pub mod time;
@@ -36,7 +37,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -109,11 +110,12 @@ const OPENCODE_SESSION: &str = "x-session-affinity";
 /// TorqOS's internal agent's conversation session header (ADR-064).
 const TORQ_SESSION: &str = "x-torq-session";
 
-/// An agent's account, and the person it serves.
+/// An agent's account, the person it serves, and the project whose VM is connected, where one is (ADR-062 4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
     pub account: String,
     pub person: String,
+    pub project: Option<String>,
 }
 
 /// What the proxy is given by the machine's configuration (`/etc/torq/model-proxy.json`, written by
@@ -129,6 +131,10 @@ pub struct Settings {
     pub hosts: Vec<String>,
     /// Whether the web is open to them.
     pub web: bool,
+    /// Projects' VMs (ADR-062 4), where one is served: whether the web is open to them. Their socket is the second
+    /// systemd hands over.
+    #[serde(default)]
+    pub projects: Option<ProjectSettings>,
     /// Whether a local model answers on this machine (ADR-061), at `local::SOCKET`.
     pub local: bool,
     /// An administrator-configured OpenAI-compatible HTTPS endpoint for `/custom/v1/chat/completions` (ADR-064).
@@ -222,7 +228,7 @@ pub fn agents_by_uid(passwd: &str, agents: &BTreeMap<String, String>) -> Result<
             (f.len() > 2 && f[0] == account).then(|| f[2].parse::<u32>().ok()).flatten()
         });
         match uid {
-            Some(uid) if uid != 0 && uid < 1000 => by_uid.insert(uid, Agent { account: account.clone(), person: person.clone() }),
+            Some(uid) if uid != 0 && uid < 1000 => by_uid.insert(uid, Agent { account: account.clone(), person: person.clone(), project: None }),
             Some(uid) => return Err(format!("{account} has uid {uid}: not a system account, so not an agent's")),
             None => return Err(format!("{account} is not an account on this machine")),
         };
@@ -311,6 +317,8 @@ pub struct Proxy {
     pub openai_upstreams: HashMap<torq_wire::secrets::Provider, (Upstream, String)>,
     /// The one model the agents ask, where the machine names one (`Settings::model`).
     pub pinned_model: Option<String>,
+    /// Projects' VMs, where this machine serves them (ADR-062 4): on a socket of their own (`serve_projects`).
+    pub projects: Option<Projects>,
 }
 
 /// Words of the proxy's own, as an answer.
@@ -397,6 +405,39 @@ fn turn_away(stream: TcpStream, status: StatusCode, text: &str) {
     }
 }
 
+/// The same, on projects' socket: written once the socket may be written (bounded, as the head is), then closed.
+async fn turn_away_unix(mut stream: tokio::net::UnixStream, status: StatusCode, text: &str) {
+    use tokio::io::AsyncWriteExt;
+    let answer = format!("HTTP/1.1 {} {}\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}", status.as_u16(), status.canonical_reason().unwrap_or(""), text.len());
+    let _ = tokio::time::timeout(HEAD_WAIT, async {
+        let _ = stream.write_all(answer.as_bytes()).await;
+        let _ = stream.shutdown().await;
+    })
+    .await;
+}
+
+/// Projects' VMs as this machine serves them (ADR-062 4).
+#[derive(Debug, Clone)]
+pub struct Projects {
+    /// Whether the web is open to them (`torq agent projects web`, open unless the owner closes it).
+    pub web: bool,
+    /// Where the cgroup tree is, in which each project's VM's unit is found (`project::CGROUPS`; a test's own).
+    pub cgroups: PathBuf,
+}
+
+/// What the proxy is given for projects (`/etc/torq/model-proxy.json`'s `projects`), where one is served.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectSettings {
+    pub web: bool,
+}
+
+/// The proxy's address as a project's guest has it (its forwarder, modules/agent-guest.nix): what a refusal names.
+pub const PROJECT_PORT: u16 = 7801;
+
+/// What a caller on the projects socket that is no project's VM is told.
+const NOT_A_PROJECT: &str = "TorqOS: this is the model proxy's door for projects' VMs, and the caller is none (its process is in no project's unit of its agent's).\n";
+
 /// A connection counted as open (`Open`) for as long as this is held.
 struct Held {
     proxy: Arc<Proxy>,
@@ -442,25 +483,74 @@ impl Proxy {
                     return turn_away(stream, StatusCode::FORBIDDEN, NOT_AN_AGENT);
                 };
                 let Some(held) = proxy.hold(uid) else {
-                    return turn_away(stream, StatusCode::SERVICE_UNAVAILABLE, &format!("TorqOS: your agent has as many connections open to the model proxy as it may ({}), or all the agents together have. Try again when some have closed.\n", proxy.limits.each));
+                    return turn_away(stream, StatusCode::SERVICE_UNAVAILABLE, &proxy.too_many());
                 };
-                let head_wait = proxy.limits.head_wait;
-                let service = hyper::service::service_fn(move |req| {
-                    let (proxy, agent) = (proxy.clone(), agent.clone());
-                    async move { Ok::<_, std::convert::Infallible>(proxy.answer(uid, agent, port.port(), req).await) }
-                });
-                // A connection that ends badly is the caller's to notice; nothing of it is logged. A head that takes
-                // longer than `head_wait`, on a new connection or one kept open, ends it (hyper's timer does that).
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .timer(TokioTimer::new())
-                    .header_read_timeout(head_wait)
-                    .preserve_header_case(true)
-                    .serve_connection(TokioIo::new(stream), service)
-                    .with_upgrades()
-                    .await;
+                proxy.carry(stream, uid, agent, port.port()).await;
                 drop(held);
             });
         }
+    }
+
+    /// Serves projects' VMs on `listener` (ADR-062 4), for ever: each connection a project's, as its unit says
+    /// (`project::of_pid`), its agent's by the kernel's word (SO_PEERCRED), or turned away before a byte is read.
+    pub async fn serve_projects(self: Arc<Self>, listener: tokio::net::UnixListener) -> io::Result<()> {
+        let Some(projects) = self.projects.as_ref().map(|p| p.cgroups.clone()) else {
+            return Err(io::Error::other("no projects are served here"));
+        };
+        loop {
+            let stream = match listener.accept().await {
+                Ok((s, _)) => s,
+                Err(e) => {
+                    eprintln!("torq-model-proxy: a project's connection could not be taken: {e}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            };
+            let (proxy, cgroups) = (self.clone(), projects.clone());
+            tokio::spawn(async move {
+                let cred = stream.peer_cred().ok();
+                let who = cred.and_then(|c| {
+                    let agent = proxy.agents.get(&c.uid())?.clone();
+                    let pid = u32::try_from(c.pid()?).ok()?;
+                    let (person, project) = project::of_pid(&cgroups, pid, [agent.person.as_str()])?;
+                    (person == agent.person).then_some((c.uid(), Agent { project: Some(project), ..agent }))
+                });
+                let Some((uid, agent)) = who else {
+                    // Said in the journal, for whoever looks: who it was, by the kernel's word.
+                    eprintln!("torq-model-proxy: a caller on projects' socket is no project's VM, turned away (uid {}, pid {})", cred.map_or(-1, |c| i64::from(c.uid())), cred.and_then(|c| c.pid()).unwrap_or(-1));
+                    return turn_away_unix(stream, StatusCode::FORBIDDEN, NOT_A_PROJECT).await;
+                };
+                let Some(held) = proxy.hold(uid) else {
+                    return turn_away_unix(stream, StatusCode::SERVICE_UNAVAILABLE, &proxy.too_many()).await;
+                };
+                // The guest's address of the proxy, which a refusal names.
+                proxy.carry(stream, uid, agent, PROJECT_PORT).await;
+                drop(held);
+            });
+        }
+    }
+
+    /// The connection, served as HTTP: each request on it `agent`'s (with `uid`), until it ends.
+    async fn carry<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(self: Arc<Self>, stream: S, uid: u32, agent: Agent, port: u16) {
+        let head_wait = self.limits.head_wait;
+        let service = hyper::service::service_fn(move |req| {
+            let (proxy, agent) = (self.clone(), agent.clone());
+            async move { Ok::<_, std::convert::Infallible>(proxy.answer(uid, agent, port, req).await) }
+        });
+        // A connection that ends badly is the caller's to notice; nothing of it is logged. A head that takes
+        // longer than `head_wait`, on a new connection or one kept open, ends it (hyper's timer does that).
+        let _ = hyper::server::conn::http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(head_wait)
+            .preserve_header_case(true)
+            .serve_connection(TokioIo::new(stream), service)
+            .with_upgrades()
+            .await;
+    }
+
+    /// What an agent with all the connections it may have is told.
+    fn too_many(&self) -> String {
+        format!("TorqOS: your agent has as many connections open to the model proxy as it may ({}), or all the agents together have. Try again when some have closed.\n", self.limits.each)
     }
 
     /// One more connection open for the agent with `uid`, counted until it is dropped; or none: the agent has as
@@ -508,9 +598,14 @@ impl Proxy {
             Some(a) => (a.host().to_string(), a.port_u16().unwrap_or(0)),
             None => (String::new(), 0),
         };
-        let (allowed, why) = self.policy.decide(&host, port);
+        // A project's VM: the web as the owner says for projects; any other agent: as for the agents.
+        let web = match (&agent.project, &self.projects) {
+            (Some(_), Some(p)) => p.web,
+            _ => self.policy.web,
+        };
+        let (allowed, why) = self.policy.decide_with(&host, port, web);
         let shown: String = host.chars().filter(|c| c.is_ascii_graphic()).take(activity::MAX_NAME).collect();
-        let mut line = activity::Connect { time: time::rfc3339(time::now()), agent: agent.account.clone(), person: agent.person.clone(), host: shown.clone(), port, allowed, why, reached: None };
+        let mut line = activity::Connect { time: time::rfc3339(time::now()), agent: agent.account.clone(), person: agent.person.clone(), project: agent.project.clone(), host: shown.clone(), port, allowed, why, reached: None };
         if !allowed {
             self.recorder.write(&agent.person, Line::Connect(line));
             return words(StatusCode::FORBIDDEN, policy::refusal(why, &shown, port, proxy_port));
@@ -875,6 +970,7 @@ fn begun(agent: Agent, parts: &hyper::http::request::Parts) -> activity::Request
         time: time::rfc3339(time::now()),
         agent: agent.account,
         person: agent.person,
+        project: agent.project,
         session: named(TORQ_SESSION).or_else(|| named(SESSION)).or_else(|| named(OPENCODE_SESSION)),
         agent_id: named(AGENT_ID),
         parent_agent_id: named(PARENT_AGENT_ID),
@@ -1152,11 +1248,34 @@ fn start(settings: &Path) -> Result<(), String> {
         local: settings.local.then(|| local::SOCKET.into()),
         openai_upstreams,
         pinned_model: settings.model,
+        projects: settings.projects.as_ref().map(|p| Projects { web: p.web, cgroups: project::CGROUPS.into() }),
     });
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let listener = inherited(listenfd::ListenFd::from_env().take_tcp_listener(0), port)?;
+    let mut fds = listenfd::ListenFd::from_env();
+    let listener = inherited(fds.take_tcp_listener(0), port)?;
+    // Projects' socket, the second systemd hands over, where projects are served (a unix socket in the proxy's own
+    // runtime folder: torq-model-proxy.socket); none where they are not.
+    let projects = match &proxy.projects {
+        Some(_) => Some(
+            fds.take_unix_listener(1)
+                .map_err(|e| format!("projects' socket from systemd: {e}"))?
+                .ok_or("no projects' socket from systemd, though projects are served here (torq-model-proxy.socket)")?,
+        ),
+        None => None,
+    };
     runtime.block_on(async {
         let listener = TcpListener::from_std(listener).map_err(|e| format!("the listening socket from systemd: {e}"))?;
+        if let Some(p) = projects {
+            p.set_nonblocking(true).map_err(|e| e.to_string())?;
+            let p = tokio::net::UnixListener::from_std(p).map_err(|e| format!("projects' socket from systemd: {e}"))?;
+            let served = proxy.clone();
+            tokio::spawn(async move {
+                if let Err(e) = served.serve_projects(p).await {
+                    eprintln!("torq-model-proxy: projects are not served: {e}");
+                }
+            });
+            eprintln!("torq-model-proxy: projects' VMs are served too; the web is {} to them", if proxy.projects.as_ref().is_some_and(|p| p.web) { "open" } else { "closed" });
+        }
         eprintln!("torq-model-proxy: listening on 127.0.0.1:{port} for {} agent account(s); the web is {} to them, {} site(s) listed; {}", proxy.agents.len(), if proxy.policy.web { "open" } else { "closed" }, proxy.policy.hosts.len(), if proxy.local.is_some() { "a local model is asked at /local/v1/chat/completions" } else { "no local model" });
         proxy.serve(listener).await.map_err(|e| e.to_string())
     })
