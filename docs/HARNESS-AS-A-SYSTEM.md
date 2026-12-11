@@ -196,7 +196,7 @@ One consistent deletion, so nothing dead is left behind.
 ### Phase 4.5: TorqOS as the internal API-only harness + Projects MVP (ADR-064, ADR-062; owner decision 2026-12-10)
 Simplifies the internal OS agent before building the desktop AI dock, and cleanly separates the internal assistant
 from normal NixOS user space (`claude`, `opencode`, Paseo) and opt-in Project micro-VMs.
-- [x] **Internal API-only agent (ADR-064):** (built 2026-12-10 on `work/adr-064-internal-agent`: wire, proxy, agent, cli, settings, modules, docs; crates' unit tests pass; VM tests being rewritten; no full check yet.) `torq-agent-service` runs TorqOS's own Rust API-only loop (Anthropic,
+- [x] **Internal API-only agent (ADR-064):** (on `main` since 2026-12-11, 8dbd127: four independent security reads and fix rounds, the VM tests rewritten against a stand-in Anthropic behind the real proxy, one trial against the real Anthropic by hand; KNOWN-GAPS 6zzzc.) `torq-agent-service` runs TorqOS's own Rust API-only loop (Anthropic,
       OpenAI-compatible, local `torq-llm`) through `torq-model-proxy` using API keys in TorqOS Secrets (`torq agent
       provider`, `torq agent model`, optional `torq agent endpoint`). Removes Claude Code and opencode subprocess
       bridges, per-agent opencode TCP port fencing (`7810-7999`), and plain `claude` PATH hijacking (`torq agent
@@ -210,7 +210,8 @@ from normal NixOS user space (`claude`, `opencode`, Paseo) and opt-in Project mi
       read-only fence + explicit `torq ai <harness> [project]`. Warn/recommend Projects as the safe way for AI
       harnesses without blocking user space. Heavy ADR-062 bridges (git push gateway, desktop port/paste/watcher
       bridges, virtio-mem) deferred until after Phase 5 (UX & Desktop).
-- [ ] One full check.
+- [x] One full check for ADR-064 (2026-12-11, cf97e1a): 40 of 42; `agent-run` passed after bf3f290; `desktop-defaults` failed as on `main` before (the bug sweep's).
+- [ ] One full check for the Projects MVP.
 
 ### Phase 5: the agent in the desktop (UX & Desktop track)
 Its place is the **TorqOS AI dock** (the owner, 2026-11-15): a slim rail on the **left edge** of the

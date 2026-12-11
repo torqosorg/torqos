@@ -158,7 +158,7 @@ opencode's old conversations deleted by the bridge, before its first question) a
 agent's home a btrfs subvolume with a simple-quota limit, `show system agent` says how full); and a local model
 (ADR-061: `torq agent local model <name>`, `torq-llm`, the proxy's `/local/v1/chat/completions`).
 **Next (decided by the owner 2026-12-10; ADR-064, ADR-062 amended, ADR-063 dropped):**
-1. **ADR-064 (Internal API-only agent):** TorqOS becomes its own small Rust API-only harness for the internal OS
+1. **ADR-064 (Internal API-only agent), on `main` since 2026-12-11 (8dbd127; full check below):** TorqOS becomes its own small Rust API-only harness for the internal OS
    assistant (`torq-agent@<person>`), talking via `torq-model-proxy` to Anthropic, OpenAI-compatible APIs (key in
    TorqOS Secrets) or local `torq-llm`, with OS tools, bounded sandbox shell, and person-asked file view/edit over
    the agent socket (keeping `ProtectHome=true`). Removes Claude Code/opencode subprocess bridges, opencode port
@@ -234,13 +234,16 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   Each use of a secret by an agent asks its
   person, unless the secret's rule says `without-asking` or a grant of that one secret covers it (ADR-052,
   amended 2026-11-16: two words, one kind of grant; a person reads no word about taint or sessions for it).
-- **Tests.** Unit tests are `#[test]` functions: torqcli 523, broker 339 (across its test binaries), wire 40,
-  secrets 15, agent 73 (+2 ignored), torq-model-proxy 70 (+1 ignored, by hand) (all run 2026-11-30 on
-  `work/phase4`, ADR-059, 060 and 061 together; one agent test failed once under the host's load and passed when run again). The
+- **Tests.** Unit tests are `#[test]` functions: torqcli 526, wire 41, agent 39 (lib 22, service 16, scope 1),
+  torq-model-proxy 75 (+1 ignored, by hand) (all run 2026-12-11 on `work/adr-064-internal-agent`); broker 339 (across
+  its test binaries) and secrets 15 (2026-11-30, on `work/phase4`). The
   `settings/` crate has no tests of its own; it is type-checked with `nix develop .#torq-settings`.
   VM tests are `checks` in `flake.nix`, one file each in `tests/`. CI's `test` workflow runs on pull
   requests, by hand and inside each release, **not on pushes to `main`**, and GitHub does not run the
-  full `nix flake check` for development: it runs on the check host. The last full check passed on 2026-11-30
+  full `nix flake check` for development: it runs on the check host. The last full check ran on 2026-12-11 at cf97e1a
+  (ADR-064; each of the 42 checks alone: 40 passed, `agent-run` failed on a stale expectation and passed after bf3f290,
+  `desktop-defaults` failed as it did on `main` at 4131f6b, the agent's applet in the panel, a 90 s timeout: open).
+  The one before, on 2026-11-30
   at 421ec70 plus the test fixture's fence (phase 4's rest; each of the 43 checks built alone, `--max-jobs 1`, because
   one `nix flake check` outgrows the host's 15 GB: 42 passed, `tree` failed on the fixture and passed after it; what
   was found is in `docs/HARNESS-AS-A-SYSTEM.md`); the Secrets page and the agent's UIs
