@@ -37,12 +37,21 @@ pub fn mark(mood: Mood) -> icon::Handle {
     icon::from_svg_bytes(svg.into_bytes())
 }
 
+/// What the agent asked of the person's files, and the way back to the asking thread with their yes or no.
+#[derive(Debug, Clone)]
+pub struct FileAsk {
+    /// What the person is shown: the path, the reason, and for an edit every line it removes and adds.
+    pub summary: String,
+    pub reply: Reply,
+}
+
 /// Ask `question`, with what is attached (`context`: untrusted text, given to the agent marked as attached): each event of
 /// the answer as `heard(e)`, or why there is none as `lost(why)`; on a thread of its own. If the program stops
 /// listening, the thread ends the ask (and so the task) when the next event finds no one to hear it: within the
 /// client's QUIET of the last one at most, not at once. `noted(text)`: something the person is told beside the
-/// answer (their standing instructions for their agent could not be used, and why).
-pub fn ask<M: Send + 'static>(client: Client, question: String, context: Option<String>, heard: fn(Event) -> M, lost: fn(String) -> M, noted: fn(String) -> M) -> Task<cosmic::Action<M>> {
+/// answer (their standing instructions for their agent could not be used, and why). `file(ask)`: the agent asks to
+/// read or edit a file in the person's home; the thread waits for the person's answer through `ask.reply`.
+pub fn ask<M: Send + 'static>(client: Client, question: String, context: Option<String>, heard: fn(Event) -> M, lost: fn(String) -> M, noted: fn(String) -> M, file: fn(FileAsk) -> M) -> Task<cosmic::Action<M>> {
     Task::stream(cosmic::iced::stream::channel(16, async move |out: Sender<M>| {
         let (done, over) = cosmic::iced::futures::channel::oneshot::channel::<()>();
         std::thread::spawn(move || {
@@ -57,8 +66,23 @@ pub fn ask<M: Send + 'static>(client: Client, question: String, context: Option<
                     if let Some(note) = answer.note() {
                         tell(noted(note));
                     }
-                    for e in answer {
+                    while let Some(e) = answer.next() {
                         let listening = match e {
+                            Ok(e @ Event::FileRequest { .. }) => {
+                                // A file of the person's (ADR-064): checked first (a refusal never reaches them), then
+                                // shown whole; no one to ask, or no answer in time, is a no, and a late yes acts on nothing.
+                                let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+                                let mut still = true;
+                                let resp = torq::agent::files::respond(&home, &e, |summary| {
+                                    let (back, answered) = std::sync::mpsc::channel();
+                                    still = tell(file(FileAsk { summary: summary.to_string(), reply: Reply(std::sync::Arc::new(std::sync::Mutex::new(Some(back)))) }));
+                                    still && answered.recv_timeout(torq::agent::FILE_ANSWER_WAIT).unwrap_or(false)
+                                });
+                                match resp.map(|r| answer.reply_file(&r)) {
+                                    Some(Err(err)) => tell(lost(torq::app::said(&err.into()))),
+                                    _ => still,
+                                }
+                            }
                             Ok(e) => tell(heard(e)),
                             Err(e) => tell(lost(torq::app::said(&e.into()))),
                         };

@@ -323,8 +323,13 @@ static SECRET_AGENT: &[Node] = &[
     value(Value::User, "A system secret: the person whose agent may use it (theirs, torq-agent-<person>)").whole(secret),
 ];
 
-/// After `model`: whose models the secret is the key of (ADR-059). One service now.
-static SECRET_MODEL: &[Node] = &[fixed("anthropic", "Anthropic's (api.anthropic.com): TorqOS puts it in the x-api-key header of your agent's requests to its model, and sends it nowhere else", In::Op).whole(secret).then(SECRET_OWNER)];
+/// After `model`: whose models the secret is the key of (ADR-059, ADR-064).
+static SECRET_MODEL: &[Node] = &[
+    fixed("anthropic", "Anthropic (api.anthropic.com): TorqOS puts it in the x-api-key header of your agent's requests to its model, and sends it nowhere else", In::Op).whole(secret).then(SECRET_OWNER),
+    fixed("openai", "OpenAI (api.openai.com): TorqOS puts it in the Authorization Bearer header of your agent's requests to OpenAI, and sends it nowhere else", In::Op).whole(secret).then(SECRET_OWNER),
+    fixed("openrouter", "OpenRouter (openrouter.ai): TorqOS puts it in the Authorization Bearer header of your agent's requests to OpenRouter, and sends it nowhere else", In::Op).whole(secret).then(SECRET_OWNER),
+    fixed("custom", "Custom OpenAI-compatible endpoint (`torq agent endpoint`): TorqOS puts it in the Authorization Bearer header of your agent's requests there", In::Op).whole(secret).then(SECRET_OWNER),
+];
 
 /// What a secret may be used for, or by whom: given (`allow`) or taken back (`disallow`).
 static SECRET_GRANT: &[Node] = &[

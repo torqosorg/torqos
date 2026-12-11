@@ -496,7 +496,7 @@ mod tests {
         assert_eq!(offered("request system secret allow gh for 60"), ["<[Enter]>", "user"]);
         assert_eq!(offered("request system secret allow all"), ["agent", "for", "https", "ssh", "model"], "a secret named all, as any other");
         assert_eq!(offered("request system secret allow revoke"), ["<[Enter]>", "agent", "all", "https", "ssh", "model", "<secret>"]);
-        assert_eq!(offered("request system secret allow anthropic model"), ["anthropic"]);
+        assert_eq!(offered("request system secret allow anthropic model"), ["anthropic", "openai", "openrouter", "custom"]);
         assert_eq!(offered("request system secret allow anthropic model anthropic"), ["<[Enter]>", "user"]);
         assert_eq!(offered("request system secret disallow anthropic"), ["agent", "https", "ssh", "model"]);
         assert_eq!(offered("request system secret allow revoke gh"), ["<[Enter]>", "user"]);

@@ -260,6 +260,7 @@ dependencies = [
  "landlock",
  "rustix",
  "seccompiler",
+ "serde",
  "serde_json",
  "tempfile",
  "torq-wire",

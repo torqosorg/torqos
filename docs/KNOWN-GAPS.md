@@ -2192,7 +2192,8 @@ Its §5 lists claims without a test.
      proxy, as the machine's user); opencode; an IPv6-only network; many agents at once; a full disk for
      real.
 
-6zzy. **opencode as the engine: what is open (ADR-058, 2026-11-17).**
+6zzy. **opencode as the engine: what is open (ADR-058, 2026-11-17).** *Moot since ADR-064 (2026-12-10): opencode is no longer
+   run as the agent; kept for the record.*
    - **It answers only with an API key** (since 2026-11-18, ADR-059: the person's own or the machine's, a TorqOS
      secret the proxy adds; 6zzz). Without one the proxy answers 401 itself, and the bridge says what to do, but only
      by inference: opencode 1.15.10 ends a refused question over ACP as answered, with nothing said and no word used,
@@ -2302,3 +2303,75 @@ Its §5 lists claims without a test.
    - **The record reads the OpenAI shape as opencode and llama.cpp write it**, unit-tested with lines in that shape and
      seen in the VM with llama.cpp's own answers; other fields of the shape (a refusal, audio, logprobs) are not read.
    - **Not seen on the laptop or a desktop**; the Activity page's "local" words are type-checked only.
+
+6zzzc. **TorqOS as the internal agent's harness: what is open (ADR-064, 2026-12-10).**
+   - **Run against one real service, once, outside a unit.** On 2026-12-10 the harness and the real proxy code (web
+     closed, the model pinned, a key from a file in place of the broker's) were put before the real Anthropic on the
+     check host, with claude-sonnet-5-5: a TorqOS tool, a command through `torq-agent-scope`, a file read the person
+     allowed, and a proposal (TorqOS's own tools a stand-in) each worked and streamed back; another model, a server
+     tool, an image by address, a credential of its own to `/v1/files` and a batch were refused and recorded; the key
+     was in neither the record nor the log. Anthropic itself refused `container` (no code tool) and
+     `context_management` (no beta). Not yet in a VM or on the laptop; OpenAI, OpenRouter and a custom service not at
+     all.
+   - **`run_command` runs in the agent's sandbox, not a VM.** It is the unit's own sandbox (read-only system, no
+     homes, no privilege, the fence); what the agent can do there is what any program run as the agent could. Bounded
+     to 30 s and 1 MiB of output per command, through `torq-agent-scope` (writes only in the agent's home and temporary
+     folders, no signal to the service); what it leaves running is ended after it, pass after pass. The unit is bounded
+     (40% of the machine's memory, 256 tasks; the kernel ending a command for memory ends the command, not the service); one command is not
+     bounded below that.
+   - **File requests need a person at a program.** With no window or terminal answering, a request waits 270 seconds
+     and is denied; `torq ask` without a terminal denies at once. The sensitive-folder list
+     (`torq_wire::agent::sensitive_home_path`) is a fixed list, checked on both sides; a secret kept elsewhere in the
+     home is readable with the person's yes.
+   - **The record reads the OpenAI shape as it does the local model's** for `/openai`, `/openrouter` and `/custom`;
+     fields those services add beyond llama.cpp's are not read.
+   - **The custom endpoint is any HTTPS host the administrator names**; its certificate is checked against the
+     machine's authorities, and the agents reach it only through the proxy. Listing a model's host in `torq agent
+     network hosts` lets a program run as the agent reach it directly, past the record, as for Anthropic's (6zzx).
+   - **Old settings refused by name**: `torq agent engine`, `tools`, `plainCommand` and `opencodeModel`. The internal
+     ones (`claudeCode`, `opencode`) are simply gone.
+   - **Leftovers of the plain `claude` path** in the launcher (`--instructions-fd`, `Run.instructions`): reachable
+     code, no longer used by any command; to be removed in a cleanup.
+   - **Not seen on the laptop or a desktop**: the window's and applet's file dialogs are type-checked only.
+   - **After the security reader's round (2026-12-10, ad42dd4), still open:**
+     - (Closed in the third round: a file request is carried out by handle beneath the home along the path the check
+       judged, `openat2` with no link followed, so a folder swapped for a link between the question and the yes, which
+       an agent with a shared folder, `torq agent run --share`, could do, makes it fail.)
+     - The custom endpoint is judged by its address only where it is written in numbers; a name that resolves to
+       this machine or the LAN is not refused (an administrator's setting).
+     - On the Anthropic route a request carrying a credential of its own (not TorqOS's placeholder: a person's sign-in
+       under `torq agent run -- claude`) still passes to the model's messages, read and judged; anything else asked
+       with it is refused while the web is closed (second round). The headers are not narrowed on that route as they
+       are on the OpenAI-compatible ones, where such a request is refused. The old coding tools' sign-ins are deleted
+       from the agents' homes at each run of torq-agent-homes (a switch runs it); `torq agent run -- claude` can sign
+       in there again.
+     - Reading a hidden, non-sensitive file (`~/.bashrc`) is the person's to allow; editing one never is. Code that is
+       not hidden is editable with a yes (`Makefile`, `build.rs`, `package.json`'s scripts, a `flake.nix`'s shellHook, a
+       script the person sources): the person is shown every line, but "never code as the person" is only what runs
+       by itself (hidden files, `~/bin`, executables).
+     - The closed web's checks are TorqOS's reading of OpenAI's, OpenRouter's and Anthropic's public behaviour, not
+       tried against the services: content parts are an allow-list (text, tool use and results, images and files given
+       inline as `data:` or base64); a kind added later is refused until TorqOS knows it.
+   - **After the second reader's round (2026-12-10), still open:**
+     - A file the person's program changes is put in place by a rename: its owner and group are the person's (not a
+       setgid folder's group), and ACLs, extended attributes and hard links to it are not kept.
+     - Landlock does not judge a change of mode or time: a command can `chmod` what it can see. The service puts its
+       own folder back to 0700 at each load and save; the agent's account owns nothing else of note.
+     - TorqOS's own tools (torqcli, its Nix) run with a home in the service's state, out of every command's reach, and
+       read no Nix user settings; anything else read from the agent's home by a program the service runs is not
+       guarded this way. Their caches count against what the service keeps (`torq agent home limit`'s small one);
+       full, the conversation is not saved.
+   - **After the third reader's round (2026-12-10), still open:**
+     - While the web is closed, a credential of the agent's own reaches only `POST /v1/messages` and its token count;
+       Anthropic's batches with one are refused. With TorqOS's placeholder, a batch passes as it came and the service
+       refuses the placeholder.
+     - The sweep after a command kills by process number, read from the unit's control group just before: a number
+       reused in between could be another process of the same account. Not ended after 200 passes, the service ends
+       itself and systemd's stop takes the control group.
+     - A custom endpoint named `localhost` or a name that resolves to this machine is not refused (a name is judged
+       by what it is). An IPv6 address is refused: the service is named by its host.
+     - While the web is closed, the Anthropic route refuses an agent's own credential (`x-api-key`, `Authorization`)
+       away from the model's messages; a request with no credential, or the placeholder alone, to another path
+       (a batch, which TorqOS does not judge inside) passes as it came, unkeyed, to Anthropic alone.
+     - Mount points inside the home are crossed by a file request, at the check and the doing alike.
+     - A file request whose path leads through a folder whose name is not UTF-8 is refused.

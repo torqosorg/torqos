@@ -1,10 +1,11 @@
-//! A person's agent service (ADR-051 3, ADR-055 3): `torq-agent@<person>.service` on its socket
+//! A person's agent service (ADR-051 3, ADR-064): `torq-agent@<person>.service` on its socket
 //! `/run/torq-agent/<person>.sock`, one JSON line at a time each way. A client (`torq ask`, the panel's
-//! applet, the agent's window) sends a `Request`; the service answers with `Event`s, as they come. The
-//! service is the bridge to the person's engine (their coding tool, `torq agent engine`): it hands the
-//! question over and passes on what the engine says and does, then says `done`. Every request ends
-//! with a last frame, on every way it can go: `done` (an ask; and any refusal or error, exit 1),
-//! `status` (status, stop) or `forgotten` (forget).
+//! applet, the agent's window) sends a `Request`; the service answers with `Event`s, as they come, then says
+//! `done`. When the agent asks to read or edit a file in the person's home (which `torq-agent-<person>` cannot
+//! access under `ProtectHome=true`), the service emits `Event::FileRequest` and waits for the person's client
+//! to confirm and send `Request::FileResponse` on the same connection. Every request ends with a last frame, on
+//! every way it can go: `done` (an ask; and any refusal or error, exit 1), `status` (status, stop) or `forgotten`
+//! (forget).
 //!
 //! Who is asking is never in a request: the service takes it from the kernel (SO_PEERCRED) and answers
 //! only the person it serves.
@@ -21,6 +22,61 @@ pub fn socket(person: &str) -> String {
 
 /// The longest line either side reads: a request, an event (an answer is at most this long).
 pub const MAX_LINE: usize = 1 << 20;
+
+/// The most bytes a person-asked file read or edit carries over the socket (ADR-064).
+pub const MAX_FILE_BYTES: usize = 64 * 1024;
+
+/// What kind of file access the agent is asking the person for (ADR-064).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileOp {
+    Read,
+    Edit,
+}
+
+/// Whether `rel` (a path relative to a person's home directory, with `/` separators) lies inside a sensitive
+/// credential or TorqOS directory that the agent may never ask to read or edit (ADR-064).
+pub fn sensitive_home_path(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+    let Some(&first) = parts.first() else { return true };
+    if matches!(
+        first,
+        ".ssh"
+            | ".gnupg"
+            | ".aws"
+            | ".kube"
+            | ".claude"
+            | ".docker"
+            | ".netrc"
+            | ".git-credentials"
+            | ".npmrc"
+            | ".pypirc"
+            | ".password-store"
+    ) {
+        return true;
+    }
+    if first == ".config" && matches!(parts.get(1).copied(), Some("torq" | "gh" | "gcloud" | "sops" | "age")) {
+        return true;
+    }
+    if first == ".local" && parts.get(1).copied() == Some("share") && matches!(parts.get(2).copied(), Some("keyrings" | "torq")) {
+        return true;
+    }
+    false
+}
+
+/// The longest path a file request may name, in bytes.
+pub const MAX_PATH: usize = 4096;
+
+/// Whether `rel` (relative to a person's home) may not be edited by an agent, whatever the person answers: anything
+/// hidden (a path part that begins with `.`: shell start-up files, `~/.config` and `~/.local` with their autostart
+/// entries, user units, PATH and settings that run commands, a repository's `.git` hooks and config, `.envrc`,
+/// `.vscode`), and `~/bin`. One yes there would be code run as the person, outside every fence (ADR-064, the
+/// security reader, 2026-12-10). The person's client also refuses an edit of a file with an executable bit. Reading
+/// such a file still asks the person.
+pub fn runs_as_person(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+    parts.is_empty() || parts[0] == "bin" || parts.iter().any(|p| p.starts_with('.'))
+}
 
 /// The most of a person's standing instructions for their agent (`~/.config/torq/agent-instructions.md`),
 /// in bytes: a longer text is not used, and said.
@@ -73,6 +129,15 @@ pub enum Request {
     Status,
     /// End the conversation: the next question starts a new one.
     Forget,
+    /// The person's answer to an `Event::FileRequest` on the same connection (ADR-064).
+    FileResponse {
+        id: String,
+        approved: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
 }
 
 /// What the service says. Strict, as `Request` is: a kind or a field one
@@ -84,11 +149,23 @@ pub enum Request {
 pub enum Event {
     /// A part of the answer, cleaned of escapes and invisible characters.
     Say { text: String },
-    /// Something the engine did on the way, in words a person reads ("ran a command", "read a file"); a tool
+    /// Something the agent did on the way, in words a person reads ("ran a command", "read a file"); a tool
     /// TorqOS has no words for, by its own name.
     Called { tool: String },
-    /// A proposal the engine made through TorqOS's tools: the broker's number for it.
+    /// A proposal the agent made through TorqOS's tools: the broker's number for it.
     Proposed { seq: u64 },
+    /// The agent asks the person to view or edit a file in their home (ADR-064). The client shows the path,
+    /// reason and exact edit, asks the person, performs it if approved, and replies with `Request::FileResponse`.
+    FileRequest {
+        id: String,
+        op: FileOp,
+        path: String,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_text: Option<String>,
+    },
     /// Something failed; what, in words.
     Error { text: String },
     /// The ask is over: 0 when it was answered, 137 when it was stopped (128 + the signal that ended the engine),
@@ -173,5 +250,47 @@ mod tests {
     #[test]
     fn where_each_agent_listens() {
         assert_eq!(socket("alice"), "/run/torq-agent/alice.sock");
+    }
+
+    #[test]
+    fn file_requests_and_sensitive_home_paths() {
+        let req = Event::FileRequest {
+            id: "f1".into(),
+            op: FileOp::Edit,
+            path: "~/notes.txt".into(),
+            reason: "fix typo".into(),
+            old_text: Some("teh".into()),
+            new_text: Some("the".into()),
+        };
+        let line = serde_json::to_string(&req).unwrap();
+        assert_eq!(
+            line,
+            r#"{"type":"filerequest","id":"f1","op":"edit","path":"~/notes.txt","reason":"fix typo","old_text":"teh","new_text":"the"}"#
+        );
+        assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), req);
+        let resp = Request::FileResponse { id: "f1".into(), approved: true, content: Some("ok".into()), error: None };
+        let rline = serde_json::to_string(&resp).unwrap();
+        assert_eq!(rline, r#"{"type":"fileresponse","id":"f1","approved":true,"content":"ok"}"#);
+        assert_eq!(serde_json::from_str::<Request>(&rline).unwrap(), resp);
+
+        for blocked in ["", ".ssh/id_ed25519", ".gnupg/secring", ".config/torq/agent-instructions.md", ".config/gh/hosts.yml", ".aws/credentials", ".local/share/keyrings/login", ".claude/.credentials.json", ".netrc"] {
+            assert!(sensitive_home_path(blocked), "{blocked} must be refused");
+        }
+        for ok in ["notes.txt", "projects/app/main.rs", ".config/starship.toml", ".bashrc", ".local/bin/myscript"] {
+            assert!(!sensitive_home_path(ok), "{ok} should be askable");
+        }
+        // Edits that would be code run as the person: never, whatever the person answers.
+        for runs in [
+            "", ".bashrc", ".zshrc", ".profile", ".config/autostart/x.desktop", ".config/systemd/user/x.service",
+            ".config/environment.d/10.conf", ".gitconfig", ".config/git/config", ".local/bin/ls",
+            ".local/share/applications/x.desktop", "src/app/.git/hooks/pre-commit", "src/app/.git/config",
+            "src/app/.envrc", "src/app/.env", ".config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom",
+            ".config/nix/nix.conf", ".ssh/rc", ".config/starship.toml", "src/app/.vscode/tasks.json", "bin/tool",
+        ] {
+            assert!(runs_as_person(runs), "{runs} runs as the person");
+        }
+        for plain in ["notes.txt", "src/app/main.rs", "Documents/report.md", "src/app/README.md", "binder/notes.txt"] {
+            assert!(!runs_as_person(plain), "{plain} is plain data");
+        }
     }
 }

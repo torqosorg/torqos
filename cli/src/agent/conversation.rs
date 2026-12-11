@@ -99,7 +99,7 @@ impl Conversation {
                     _ => Ended::Failed,
                 }
             }
-            Event::Status { .. } | Event::Forgotten => {}
+            Event::Status { .. } | Event::Forgotten | Event::FileRequest { .. } => {}
         }
     }
 

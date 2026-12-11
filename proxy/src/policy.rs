@@ -21,6 +21,8 @@ pub struct Policy {
     pub web: bool,
     /// The model's own service: reached through the proxy's record, and directly only where the owner lists it by name.
     pub model: String,
+    /// Additional model hosts (e.g. an administrator's custom endpoint host) that must also go through the record.
+    pub extra_models: Vec<String>,
 }
 
 /// A site's name as it is compared: lower case, without a final dot. Nothing that is not a name or an address
@@ -58,7 +60,8 @@ impl Policy {
             return (true, Why::Listed);
         }
         // Before the web's rule: an engine that lost its setting fails here, in words, and does not go on unrecorded.
-        if site == self.model {
+        let known_provider = torq_wire::secrets::Provider::ALL.iter().any(|p| !p.host().is_empty() && p.host() == site);
+        if site == self.model || known_provider || self.extra_models.iter().any(|m| m == &site) {
             return (false, Why::TheModel);
         }
         if SIGN_IN.contains(&site.as_str()) {
@@ -228,7 +231,7 @@ mod tests {
     use super::*;
 
     fn policy(hosts: &[&str], web: bool) -> Policy {
-        Policy { hosts: hosts.iter().map(|s| s.to_string()).collect(), web, model: "api.anthropic.com".into() }
+        Policy { hosts: hosts.iter().map(|s| s.to_string()).collect(), web, model: "api.anthropic.com".into(), extra_models: vec![] }
     }
 
     #[test]

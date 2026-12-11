@@ -6,22 +6,23 @@
 # with no agent is told so; and the window is one a person — started again, the one open stays the only one.
 # Step 4's entry points: `ask` in the login shell, the launcher's plugin where pop-launcher looks, a crash offered
 # with nothing sent until the person asks, Super+Shift+A opening the window (Super+A still the App Library's). The
-# agent's engine is Claude Code, standing in (as in tests/agent-service.nix).
+# agent is TorqOS's own (ADR-064), asking a stand-in model (tests/stand-in-model.nix) through the model proxy.
 { pkgs, self }:
 
 let
   # The owner's password, `torq-desktop`, as the broker keeps it (modules/accounts.nix).
   hash = "$6$torqtestsalt$wXsKSX3z/kTvGvAzmdrks4iI95ZmWWtQgfYUMV/OEbQ7h7HZxSpMJYh0hvWPma/izeabeQYfkEhhQhWA52xbE1";
-  # The engine: Claude Code, standing in (tests/stand-in-engine.nix).
-  claude = import ./stand-in-engine.nix { inherit pkgs; };
+  model = import ./stand-in-model.nix { inherit pkgs; };
 in
 pkgs.testers.runNixOSTest {
   name = "torq-desktop-agent";
   # The desktop sets nixpkgs.overlays (COSMIC from its own nixpkgs), so the nodes build their own package set.
   node.pkgsReadOnly = false;
 
+  nodes.internet = model.internet;
+
   nodes.machine = { lib, ... }: {
-    imports = [ self.nixosModules.default ];
+    imports = [ self.nixosModules.default model.machine ];
     torq.user = "alice";
     torq.desktop.enable = true;
     torq.desktop.dimInsteadOfSuspend = true;
@@ -29,16 +30,15 @@ pkgs.testers.runNixOSTest {
     users.users.root.hashedPasswordFile = lib.mkForce null;
     virtualisation.memorySize = 4096;
     torq.broker.rebuildCommand = "true";
-    # alice's agent, with an engine: Claude Code chosen, allowed, installed for the agents, and standing in.
+    # alice's agent: TorqOS's own, asking Anthropic's model (the stand-in).
     torq.agent.people = [ "alice" ];
-    torq.unfree.packages = [ "claude-code" ];
-    torq.agent.tools = [ "claude-code" ];
-    torq.agent.engine = "claude-code";
-    torq.agent.claudeCode = claude;
+    torq.agent.provider = "anthropic";
+    torq.agent.model = "stand-in-model";
   };
 
   testScript = ''
-    import shlex
+    import json, shlex
+    start_all()
     machine.wait_for_unit("multi-user.target")
     machine.succeed("install -d -m 700 /var/lib/torq/secrets/passwords"
                     " && echo '${hash}' > /var/lib/torq/secrets/passwords/alice"
@@ -90,13 +90,19 @@ pkgs.testers.runNixOSTest {
     with subtest("from her session, the client the UIs share reaches her own agent"):
         out = in_session("torq-agent-ui --check")
         assert out.splitlines()[0] == "Idle · no conversation yet", out
-        # What answers is said: the engine, and that what it reads leaves the machine.
-        assert "Claude Code · what it reads goes to Anthropic" in out, out
+        # What answers is said: the model, and that what it reads leaves the machine.
+        assert "stand-in-model · what it reads goes to Anthropic" in out, out
         assert machine.succeed(f"ps -o user= -p $(systemctl show -P MainPID {unit})").strip() == "torq-agent-alice"
-        # Not signed in yet: the same client says so, with what to do; alice does it, at a terminal.
+        # No key yet: the same client says so, with what to do; the machine's key is set (as an administrator would).
         code, out = machine.execute("su - alice -c 'torq ask hello' 2>&1")
-        assert code != 0 and "Claude Code is not signed in for your agent" in out and "type `claude`, then type /login" in out, out
-        assert machine.succeed("su - alice -c 'claude --stand-in-login'").strip() == "signed in"
+        assert code != 0 and "request system secret set anthropic user alice" in out, out
+        machine.succeed("printf %s sk-ant-desktop-test-key > /root/key && torq-broker secret-set --name shared --value-file /root/key --approved-by alice && rm /root/key")
+        diff = "--- /dev/null\n+++ b/secrets/system.json\n@@ -0,0 +1 @@\n+" + json.dumps({"shared": {"kind": "token", "model": {"provider": "anthropic"}, "actors": ["torq-agent-alice"]}}) + "\n"
+        machine.succeed(f"printf '%s' {shlex.quote(diff)} > /root/rules.diff")
+        seq = json.loads(machine.succeed("torq-broker --json propose --diff /root/rules.diff --reason 'the machine key' --actor user"))["seq"]
+        machine.succeed(f"torq-broker apply {seq} --approved-by alice")
+        # (The proxy keeps the "none" it was answered for 5 seconds.)
+        machine.sleep(6)
         assert in_session("torq ask hello").strip() == "Hello alice."
         assert in_session("torq-agent-ui --check").splitlines()[0] == "Idle · a conversation of 1 question"
         # The Agent page's Forget is a torqcli line: through her own socket, and the count says so.

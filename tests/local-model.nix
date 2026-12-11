@@ -11,7 +11,7 @@
 #   not from its service (hidden there too); nor does another person; the model proxy's account does;
 # - `torq-llm` has no network: its namespace has nothing but its loopback, and it reaches nothing a process outside
 #   reaches; its unit allows unix sockets only, and its environment is empty;
-# - the real opencode, its local provider this model, asks it through the proxy and is answered (`torq ask`);
+# - TorqOS's own agent (ADR-064, `torq agent provider local`) asks it through the proxy and is answered (`torq ask`);
 # - no agent proposes its model: a change to `torq agent local model` from alice's agent is refused by the broker.
 # (No local model set, nothing of it exists: tests/model-proxy.nix and tests/agent-assertions.nix.)
 { pkgs, self }:
@@ -24,7 +24,7 @@ let
     sha256 = "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d";
     bytes = 1185376;
     licence = "MIT";
-    # opencode's first question is about 6,300 of its tokens; its file says 2048.
+    # The agent's first question (its instructions and its tools) is a few thousand tokens; its file says 2048.
     context = 16384;
     contextKey = "llama.context_length";
     output = 64;
@@ -47,8 +47,8 @@ pkgs.testers.runNixOSTest {
     users.users.bob = { isNormalUser = true; hashedPasswordFile = lib.mkForce null; hashedPassword = hash; };
     torq.broker.rebuildCommand = "true";
     nix.settings.min-free = 0;
-    torq.agent.tools = [ "opencode" ];
-    torq.agent.engine = "opencode";
+    # TorqOS's own agent asks the local model (ADR-064).
+    torq.agent.provider = "local";
     # The catalogue's own two, and the test's tiny one.
     torq.localModel.catalogue.stories260k = stories;
     torq.agent.local.model = "stories260k";
@@ -164,17 +164,17 @@ pkgs.testers.runNixOSTest {
         machine.fail(f"nsenter -t {pid} -n curl -s --max-time 5 -o /dev/null http://{address}:8099/")
         machine.fail(f"nsenter -t {pid} -n curl -s --max-time 5 -o /dev/null http://127.0.0.1:8099/")
 
-    with subtest("the real opencode asks the local model through the proxy, and is answered"):
+    with subtest("TorqOS's own agent asks the local model through the proxy, and is answered"):
+        assert json.loads(machine.succeed("cat /etc/torq/agent-service.json")) == {"provider": "local", "model": "stories260k", "endpoint": None, "journal": False, "historyDays": 30, "proxyPort": 7801}
         before = len(local_lines())
         out = as_user("alice", "timeout 900 torq ask 'say hello'")
-        assert "opencode got no answer" not in out and "could not" not in out, out
         theirs = [l for l in local_lines()[before:] if l["path"] == "/local/v1/chat/completions"]
         assert theirs and all(l["outcome"] == "complete" and l["status"] == 200 and l["model"] == "stories260k" for l in theirs), theirs
-        assert any(l.get("session", "").startswith("ses_") for l in theirs), "opencode's conversation named: %s" % theirs
+        assert all(l.get("session", "").startswith("torq-") for l in theirs), "TorqOS's conversation named: %s" % theirs
         assert any(any(i["kind"] == "text" and "say hello" in i["text"] for i in l["new"]) for l in theirs), theirs
         assert any(l["answer"] for l in theirs), theirs
-        assert not [l for l in lines() if l["kind"] == "request" and not l.get("local")], "nothing asked of Anthropic's service"
-        print("opencode's requests to the local model:", [(l["ms"], l["tokens"], l["sent"]) for l in theirs])
+        assert not [l for l in lines() if l["kind"] == "request" and not l.get("local")], "nothing asked of another model's service"
+        print("the agent's requests to the local model:", [(l["ms"], l["tokens"], l["sent"]) for l in theirs])
 
     with subtest("no agent proposes its model: the broker refuses a change to torq agent local model from alice's agent"):
         out = as_user("alice", "torq agent run -- torqcli -c " + shlex.quote('configure; set torq agent local model qwen3-4b-instruct-2507-q4km; commit comment "a bigger model"'), ok=False)

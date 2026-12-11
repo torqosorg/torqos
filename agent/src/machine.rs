@@ -19,6 +19,14 @@ impl Machine {
             .env_clear()
             .env("PATH", "/run/current-system/sw/bin")
             .env("HOME", &self.home)
+            // Every per-account settings and cache place in `home`, and Nix's user settings none at all: a program
+            // run here reads no settings a command of the agent's could have planted (the security reader, 2026-12-10:
+            // `plugin-files` in a user nix.conf would be loaded by torqcli's evaluation).
+            .env("XDG_CONFIG_HOME", self.home.join(".config"))
+            .env("XDG_CACHE_HOME", self.home.join(".cache"))
+            .env("XDG_DATA_HOME", self.home.join(".local/share"))
+            .env("XDG_STATE_HOME", self.home.join(".local/state"))
+            .env("NIX_USER_CONF_FILES", "/dev/null")
             .env("NO_COLOR", "1")
             .env("TERM", "dumb")
             .env("LANG", "C.UTF-8");
@@ -142,5 +150,18 @@ mod tests {
         let e = within(sh(&format!("{setsid} /bin/sh -c ': > {ready}; exec sleep 60' & while [ ! -e {ready} ]; do sleep 0.01; done; echo id")), std::time::Duration::from_secs(3)).unwrap_err();
         assert!(e.to_string().contains("still held open"), "{e}");
         assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+    }
+
+    /// TorqOS's tools are run with every per-account settings place in the home they are given, and no Nix user
+    /// settings at all: nothing from the caller's environment, nothing a command could have planted elsewhere.
+    #[test]
+    fn the_tools_read_no_settings_but_their_own_homes() {
+        let m = Machine { home: PathBuf::from("/var/lib/torq-agent-memory/alice/tools-home") };
+        let c = m.command(Path::new("/bin/true"), &[]);
+        let env: std::collections::HashMap<_, _> = c.get_envs().filter_map(|(k, v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string()))).collect();
+        assert_eq!(env["NIX_USER_CONF_FILES"], "/dev/null");
+        for k in ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
+            assert!(env[k].starts_with("/var/lib/torq-agent-memory/alice/tools-home"), "{k}={}", env[k]);
+        }
     }
 }

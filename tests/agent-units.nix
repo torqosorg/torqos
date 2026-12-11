@@ -310,15 +310,12 @@ let
       torq.user = "dev";
       boot.loader.grub.enable = false;
       fileSystems."/" = { device = "/dev/disk/by-label/root"; fsType = "ext4"; };
-    } engineOn stubs extra ];
+    } providerOn stubs extra ];
   }).config;
-  # An engine chosen (ADR-055), so the agent has its units: Claude Code allowed, installed for the agents (a
-  # stand-in) and named as the engine.
-  engineOn = {
-    torq.unfree.packages = [ "claude-code" ];
-    torq.agent.tools = [ "claude-code" ];
-    torq.agent.engine = "claude-code";
-    torq.agent.claudeCode = stub;
+  # A model's service chosen (ADR-064), so the agent has its units: TorqOS's own agent, asking Anthropic's model.
+  providerOn = {
+    torq.agent.provider = "anthropic";
+    torq.agent.model = "claude-sonnet-4-5";
   };
   carried = config: lib.filter (c: (c.name or "") == "torq-agent-units-its-own") config.system.checks;
   only = found: if lib.length found == 1 then lib.head found else throw "agent-units: the configuration carries ${toString (lib.length found)} such checks, not one";
@@ -358,9 +355,9 @@ let
     in
       if lib.hasInfix it named then "the system's build depends on it"
       else throw "agent-units: the system's build does not depend on the check (${it} is not among its checks)";
-  # Only where the agent has a service, as the assertions are: with no engine chosen there is no such unit.
+  # Only where the agent has a service, as the assertions are: with no provider chosen there is no such unit.
   notWithout =
-    if carried (configOf { torq.agent.engine = lib.mkForce null; }) == [ ] then "not carried where no agent has a service"
+    if carried (configOf { torq.agent.provider = lib.mkForce null; }) == [ ] then "not carried where no agent has a service"
     else throw "agent-units: the check is carried where no agent has a service";
   # What the check is told to expect is what the module writes: the two units of each person. Read at
   # evaluation; were one dropped from the list, the check would call it another's.
@@ -443,14 +440,14 @@ let
     (refusesConfig "every-services-said" (brings "every-services-said" { "service.d/10-pkg.conf" = settings.environment; }) "-brings-every-services-said (the file is /nix/store/")
   ];
 
-  # The flake's own hosts, each with an agent that has a service (an engine chosen) and the desktop on: what TorqOS itself puts
+  # The flake's own hosts, each with an agent that has a service (a provider chosen) and the desktop on: what TorqOS itself puts
   # in the unit directory (its own units, COSMIC's packages') is not refused. Their programs are the real ones'
   # stand-ins where TorqOS's own would have to be compiled; everything else is the host's.
   hostCases =
     let
       system = pkgs.stdenv.hostPlatform.system;
       withAgent = { lib, ... }: {
-        imports = [ stubs engineOn ];
+        imports = [ stubs providerOn ];
         # (The image and the installer have no owner yet: one, so that there is an agent to check.)
         torq.user = lib.mkDefault "owner";
       };

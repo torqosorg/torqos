@@ -29,6 +29,7 @@ path = "src/scope/main.rs"
 
 [dependencies]
 anyhow = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # A tool program's whole process group stopped at its bounds; a record never written through a link.
 rustix = { version = "1.1.6", features = ["fs", "net", "process"] }

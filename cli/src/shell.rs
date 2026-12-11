@@ -1637,11 +1637,6 @@ fn run_shell(args: &[String]) -> Result<i32> {
     if args.first().map(String::as_str) == Some("agent") && args.get(1).map(String::as_str) == Some("session") {
         return agent_session_command(&args[2..]);
     }
-    // `claude`, typed plainly (ADR-055; `torq agent plainCommand`): Claude Code as the person's agent, in the
-    // folder they are in, every word after it Claude Code's own.
-    if args.first().map(String::as_str) == Some("agent") && args.get(1).map(String::as_str) == Some("claude") {
-        return crate::agent::plain(&args[2..]);
-    }
     // A person's standing instructions for their agent (ADR-055): shown, edited, removed.
     if args.first().map(String::as_str) == Some("agent") && args.get(1).map(String::as_str) == Some("instructions") {
         return crate::agent::instructions(&args[2..]);

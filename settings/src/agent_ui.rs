@@ -110,6 +110,8 @@ struct Window {
     attached: Option<String>,
     /// The Decline in flight and torqcli's question for it, waiting for the person's answer.
     declining: torq::app::DeclineFlow<agentkit::Reply>,
+    /// The agent asks to read or edit a file of the person's (ADR-064): what it asks, waiting for their yes or no.
+    file_ask: Option<agentkit::FileAsk>,
 }
 
 #[derive(Debug, Clone)]
@@ -134,6 +136,9 @@ enum Message {
     Decline(u64),
     DeclineAsked(u64, String, agentkit::Reply),
     Answer(bool),
+    /// The agent asks for a file of the person's; and their answer.
+    FileAsked(agentkit::FileAsk),
+    FileAnswer(bool),
     Declined(u64, Result<String, String>),
 }
 
@@ -217,7 +222,7 @@ impl cosmic::Application for Window {
     }
 
     fn init(core: cosmic::Core, flags: Flags) -> (Self, Task<cosmic::Action<Message>>) {
-        let mut app = Window { core, client: Client::mine(), reach: Ok(None), engine: None, fates: vec![], remembered: None, looking: false, talk: Conversation::default(), question: String::new(), forgetting: false, note: None, attached: None, declining: Default::default() };
+        let mut app = Window { core, client: Client::mine(), reach: Ok(None), engine: None, fates: vec![], remembered: None, looking: false, talk: Conversation::default(), question: String::new(), forgetting: false, note: None, attached: None, declining: Default::default(), file_ask: None };
         let title = match app.core.main_window_id() {
             Some(id) => app.set_window_title("TorqOS Agent".into(), id),
             None => Task::none(),
@@ -251,6 +256,18 @@ impl cosmic::Application for Window {
 
     /// Forget asks first: the conversation is deleted for good.
     fn dialog(&self) -> Option<Element<'_, Message>> {
+        // The agent asks for a file in the person's home: exactly what, and why; nothing happens without their yes.
+        if let Some(f) = &self.file_ask {
+            let body = widget::container(widget::scrollable(widget::text::monotext(f.summary.clone()).width(Length::Fill))).max_height(360.0);
+            return Some(
+                widget::dialog()
+                    .title("Your agent asks for a file of yours")
+                    .control(body)
+                    .primary_action(widget::button::suggested("Allow").on_press(Message::FileAnswer(true)))
+                    .secondary_action(widget::button::standard("Deny").on_press(Message::FileAnswer(false)))
+                    .into(),
+            );
+        }
         // A Decline's question, as torqcli asks it: the proposal, then yes or no.
         if let Some(q) = self.declining.question() {
             let body = widget::container(widget::scrollable(widget::text::monotext(q.trim_end().to_string()).width(Length::Fill))).max_height(360.0);
@@ -308,7 +325,18 @@ impl cosmic::Application for Window {
                 self.note = None;
                 self.talk.asked(&q);
                 // What was attached goes with it, once: untrusted text, given to the agent marked as attached.
-                return agentkit::ask(client, q, self.attached.take(), Message::Heard, Message::Lost, Message::Noted);
+                return agentkit::ask(client, q, self.attached.take(), Message::Heard, Message::Lost, Message::Noted, Message::FileAsked);
+            }
+            Message::FileAsked(f) => {
+                // One at a time: an earlier one still open is a no.
+                if let Some(old) = self.file_ask.replace(f) {
+                    old.reply.send(false);
+                }
+            }
+            Message::FileAnswer(yes) => {
+                if let Some(f) = self.file_ask.take() {
+                    f.reply.send(yes);
+                }
             }
             Message::Heard(e) => {
                 let over = matches!(e, Event::Done { .. });

@@ -106,6 +106,8 @@ const AGENT_ID: &str = "x-claude-code-agent-id";
 const PARENT_AGENT_ID: &str = "x-claude-code-parent-agent-id";
 /// opencode's name for its conversation (ADR-058, ADR-061): taken as the conversation where Claude Code's is not given.
 const OPENCODE_SESSION: &str = "x-session-affinity";
+/// TorqOS's internal agent's conversation session header (ADR-064).
+const TORQ_SESSION: &str = "x-torq-session";
 
 /// An agent's account, and the person it serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +131,81 @@ pub struct Settings {
     pub web: bool,
     /// Whether a local model answers on this machine (ADR-061), at `local::SOCKET`.
     pub local: bool,
+    /// An administrator-configured OpenAI-compatible HTTPS endpoint for `/custom/v1/chat/completions` (ADR-064).
+    #[serde(default)]
+    pub custom_endpoint: Option<String>,
+    /// The one model this machine's agent asks (`torq agent model`, ADR-064): while the web is closed, a request for
+    /// another is refused (one that searches the web by itself, most of all).
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// Parse an administrator's custom OpenAI-compatible HTTPS endpoint (`https://host[:port][/base]`) into
+/// `(host, port, chat_completions_path)`. Never plain HTTP, never userinfo, never query/fragment, never `..`.
+pub fn parse_custom_endpoint(url: &str) -> Result<(String, u16, String), String> {
+    let rest = url.strip_prefix("https://").ok_or_else(|| format!("custom_endpoint {url:?} must begin with https://"))?;
+    if rest.contains('@') || rest.contains('?') || rest.contains('#') || rest.bytes().any(|b| b.is_ascii_control() || b == b' ') {
+        return Err(format!("custom_endpoint {url:?} holds characters not allowed in an endpoint URL"));
+    }
+    let (authority, path_raw) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    let (host_raw, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+            let port: u16 = p.parse().ok().filter(|&p| p > 0).ok_or_else(|| format!("custom_endpoint {url:?}: invalid port {p:?}"))?;
+            (h, port)
+        }
+        _ => (authority, policy::HTTPS),
+    };
+    let host = policy::site(host_raw).ok_or_else(|| format!("custom_endpoint {url:?}: {host_raw:?} is not a host name"))?;
+    // An IPv6 address is not taken: it would be sent unbracketed as the request's Host, and written without brackets it
+    // cannot be told from its port (the security reader, 2026-12-10). The service is named by its host.
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Err(format!("custom_endpoint {url:?}: an IPv6 address; name the service by its host name"));
+    }
+    // An address in numbers is judged as a site the agents ask for is: never this machine's loopback, a link's own, or a
+    // private network's (the security reader, 2026-12-10; a name is judged by what it is, not what it resolves to).
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if !policy::address_ok(ip, false, &policy::Local::default()) {
+            return Err(format!("custom_endpoint {url:?}: {ip} is this machine, a link's own address or a private network's: not a model's service the agents may be sent to"));
+        }
+    }
+    // An address in numbers spelled otherwise (`127.1`, `2130706433`, `0x7f000001`), which the resolver reads as one: no
+    // name ends in a number, so a host whose last part is one is refused (the security reader, 2026-12-10).
+    let last = host.rsplit('.').next().unwrap_or("");
+    let lower = last.to_ascii_lowercase();
+    let hex = lower.strip_prefix("0x").is_some_and(|h| h.chars().all(|c| c.is_ascii_hexdigit()));
+    if host.parse::<std::net::IpAddr>().is_err() && (hex || (!last.is_empty() && last.chars().all(|c| c.is_ascii_digit()))) {
+        return Err(format!("custom_endpoint {url:?}: {host_raw:?} is an address in numbers spelled otherwise, not a host name"));
+    }
+    let base = path_raw.trim_end_matches('/');
+    if base.split('/').any(|s| s == "..") {
+        return Err(format!("custom_endpoint {url:?}: path may not contain `..`"));
+    }
+    let target = if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else if base.is_empty() {
+        "/v1/chat/completions".to_string()
+    } else {
+        format!("{base}/chat/completions")
+    };
+    Ok((host, port, target))
+}
+
+/// Whether `path` belongs to one of the OpenAI-compatible provider routes (`/openai`, `/openrouter`, `/custom`),
+/// and whether it is the one allowed chat-completions path (`POST /<provider>/v1/chat/completions`).
+pub fn openai_route(path: &str) -> Option<(torq_wire::secrets::Provider, bool)> {
+    use torq_wire::secrets::Provider;
+    for (prefix, provider) in [("/openai", Provider::OpenAi), ("/openrouter", Provider::OpenRouter), ("/custom", Provider::Custom)] {
+        if path == format!("{prefix}/v1/chat/completions") {
+            return Some((provider, true));
+        }
+        if path == prefix || path.starts_with(&format!("{prefix}/")) {
+            return Some((provider, false));
+        }
+    }
+    None
 }
 
 /// The agents by uid, as `/etc/passwd` (its text) has them. Each must be what an agent's account is: named for
@@ -229,6 +306,11 @@ pub struct Proxy {
     pub keys: key::Keys,
     /// Where the local model listens, where there is one (ADR-061, `local::SOCKET`).
     pub local: Option<std::path::PathBuf>,
+    /// OpenAI-compatible upstreams by provider (`OpenAi`, `OpenRouter`, and `Custom` when configured):
+    /// `(Upstream, upstream_chat_completions_path)` (ADR-064).
+    pub openai_upstreams: HashMap<torq_wire::secrets::Provider, (Upstream, String)>,
+    /// The one model the agents ask, where the machine names one (`Settings::model`).
+    pub pinned_model: Option<String>,
 }
 
 /// Words of the proxy's own, as an answer.
@@ -244,6 +326,57 @@ fn words(status: StatusCode, text: String) -> Response<Passed> {
 /// that would have the service reach the network for the agent, 403 and `permission_error`.
 fn anthropic_error(status: StatusCode, kind: &str, why: &str) -> Response<Passed> {
     let body = serde_json::json!({ "type": "error", "error": { "type": kind, "message": why } }).to_string();
+    let mut r = Response::new(Full::new(Bytes::from(body)).map_err(|never| match never {}).boxed());
+    *r.status_mut() = status;
+    r.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    r
+}
+
+/// While the agents' web is closed, what a request to the model is refused for, if anything: words for the agent and
+/// for the person's record. Its service's own tools or MCP servers (`reaches`); what else the closed web refuses
+/// (`closed`: another model than the machine's, one that searches by itself, an unknown field, content given by its
+/// address, a body TorqOS cannot read); or a body TorqOS did not read (`unread`), whether or not it asks for the key:
+/// what the proxy cannot read, it cannot judge (the security reader, 2026-12-10).
+fn refusal(reaches: &outside::Reaches, closed: &[String], unread: Option<&str>) -> Option<(String, String)> {
+    if reaches.any() {
+        return Some((outside::refusal_for_the_agent(reaches), outside::refusal_for_the_person(reaches)));
+    }
+    if !closed.is_empty() {
+        let what = closed.join("; ");
+        return Some((
+            format!("TorqOS refused this request: it asks for {what}, and the agent's network is closed. Not passed on."),
+            format!("TorqOS refused this request of your agent's: it asks for {what}, and the agents' web is closed. To allow such requests, an administrator opens the web to the agents (set torq agent network web true), and they are then passed, and recorded."),
+        ));
+    }
+    unread.map(|why| {
+        let w = format!("TorqOS: this request could not be read, so it could not be judged ({why}), and the agent's network is closed. Not passed on.");
+        (w.clone(), w)
+    })
+}
+
+/// Whether a request carries a credential of its own (`x-api-key` or `Authorization`) rather than TorqOS's
+/// placeholder. Since ADR-064 the agents ask their model only with the key TorqOS keeps: a credential an agent's
+/// account holds (a sign-in left from a coding tool once run as it, the security reader, 2026-12-10) is not passed on.
+fn own_credential(headers: &hyper::HeaderMap) -> bool {
+    headers.contains_key("x-api-key") || headers.contains_key(hyper::header::AUTHORIZATION)
+}
+
+impl Proxy {
+    /// A request to the model with a credential of its own: refused, and recorded.
+    fn refuse_own_credential(&self, mut line: activity::Request, permit: OwnedSemaphorePermit, openai: bool) -> Response<Passed> {
+        let why = "TorqOS: your agent asks its model only with the API key TorqOS keeps for it (a TorqOS secret it never sees). This request carried a credential of its own, and is not passed on.";
+        line.outcome = Outcome::Refused;
+        line.error = Some(why.into());
+        let person = line.person.clone();
+        self.recorder.write(&person, Line::Request(line));
+        drop(permit);
+        if openai { openai_error(StatusCode::FORBIDDEN, "permission_error", why) } else { anthropic_error(StatusCode::FORBIDDEN, "permission_error", why) }
+    }
+}
+
+/// OpenAI-shaped JSON error response (`{"error":{"message":…,"type":…}}`).
+fn openai_error(status: StatusCode, kind: &str, why: &str) -> Response<Passed> {
+    let body = serde_json::json!({ "error": { "message": why, "type": kind } }).to_string();
     let mut r = Response::new(Full::new(Bytes::from(body)).map_err(|never| match never {}).boxed());
     *r.status_mut() = status;
     r.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -362,6 +495,8 @@ impl Proxy {
             words(StatusCode::FORBIDDEN, "TorqOS: your agent reaches sites as HTTPS only. A plain HTTP address is refused.\n".to_string())
         } else if local::is_local(req.uri().path()) {
             self.local(agent, permit, req).await
+        } else if let Some((provider, allowed_path)) = openai_route(req.uri().path()) {
+            self.relay_openai(agent, permit, provider, allowed_path, req).await
         } else {
             self.relay(agent, permit, req).await
         }
@@ -408,15 +543,20 @@ impl Proxy {
         }
     }
 
-    /// The request sent to the model's service, and its answer's beginning.
-    async fn send(&self, req: Request<Asking>) -> Result<Response<Incoming>, String> {
-        let tcp = tokio::time::timeout(CONNECT_WAIT, TcpStream::connect(self.upstream.at.as_str())).await.map_err(|_| "it did not answer in time".to_string())?.map_err(|e| e.to_string())?;
-        let name = ServerName::try_from(self.upstream.name.clone()).map_err(|e| e.to_string())?;
-        let tls = TlsConnector::from(self.upstream.tls.clone()).connect(name, tcp).await.map_err(|e| format!("its certificate or its encryption was not accepted: {e}"))?;
+    /// The request sent to an HTTPS upstream model service, and its answer's beginning.
+    async fn send_to(&self, upstream: &Upstream, req: Request<Asking>) -> Result<Response<Incoming>, String> {
+        let tcp = tokio::time::timeout(CONNECT_WAIT, TcpStream::connect(upstream.at.as_str())).await.map_err(|_| "it did not answer in time".to_string())?.map_err(|e| e.to_string())?;
+        let name = ServerName::try_from(upstream.name.clone()).map_err(|e| e.to_string())?;
+        let tls = TlsConnector::from(upstream.tls.clone()).connect(name, tcp).await.map_err(|e| format!("its certificate or its encryption was not accepted: {e}"))?;
         let (mut sender, connection) = hyper::client::conn::http1::Builder::new().preserve_header_case(true).handshake(TokioIo::new(tls)).await.map_err(|e| e.to_string())?;
         // The connection is driven until the answer has passed, then ends: one request, one connection.
         tokio::spawn(connection);
         sender.send_request(req).await.map_err(|e| e.to_string())
+    }
+
+    /// The request sent to the default Anthropic upstream, and its answer's beginning.
+    async fn send(&self, req: Request<Asking>) -> Result<Response<Incoming>, String> {
+        self.send_to(&self.upstream, req).await
     }
 
     /// A request to the model: passed on as it came, its answer passed back as it streams, one line recorded
@@ -434,6 +574,14 @@ impl Proxy {
         }
         // Whether it asks for TorqOS's key (ADR-059): only a request for the model's messages, carrying the placeholder.
         let keyed = key::asks_for_ours(&parts.headers) && key::for_the_model(&parts.method, &path);
+        // A credential of its own (a person's sign-in, `torq agent run -- claude`) while the web is closed: only to the
+        // model's messages and their count (`key::for_the_model`, exactly), which are read and judged below; anything else
+        // asked of the service with it (its files, a batch, whose requests are not judged, a path spelled otherwise) is not
+        // read, so not passed (the security readers, 2026-12-10). TorqOS's placeholder alone is no credential.
+        let placeholder_only = key::asks_for_ours(&parts.headers) && !parts.headers.contains_key(hyper::header::AUTHORIZATION);
+        if !self.policy.web && !key::for_the_model(&parts.method, &path) && own_credential(&parts.headers) && !placeholder_only {
+            return self.refuse_own_credential(line, permit, false);
+        }
         // What it asks the model's service to reach (ADR-059, amended 2026-11-18): while the agents' web is closed, a
         // request to the model's messages that asks the service to reach the network for the agent (its own tools, MCP
         // servers) is refused, whatever credential it carries; one that would get the key and cannot be read is too.
@@ -455,16 +603,10 @@ impl Proxy {
                     reaches = r;
                 }
             }
+            let closed = body.first.as_deref().filter(|_| unread.is_none()).map(|b| outside::closed_web_refusals(b, false, self.pinned_model.as_deref())).unwrap_or_default();
             // (To the agent, what was refused and why; to the person, in the record, also how they would allow it: ADR-057
             // tells the agent nothing of how to open its fence.)
-            let refused = match (&unread, reaches.any()) {
-                (_, true) => Some((outside::refusal_for_the_agent(&reaches), outside::refusal_for_the_person(&reaches))),
-                (Some(why), false) if keyed => {
-                    let w = format!("TorqOS: this request asks for your agent's API key, and TorqOS adds the key only to a request it can read, to see that it asks the model's service to reach nothing for your agent: {why}. Not passed on.");
-                    Some((w.clone(), w))
-                }
-                _ => None,
-            };
+            let refused = refusal(&reaches, &closed, unread.as_deref());
             if let Some((said, why)) = refused {
                 line.server_tools = reaches.server_tools;
                 line.mcp_servers = reaches.mcp_servers;
@@ -580,6 +722,141 @@ impl Proxy {
             }
         }
     }
+
+    /// An OpenAI-compatible request (`/openai/v1/chat/completions`, `/openrouter/v1/chat/completions`, or
+    /// `/custom/v1/chat/completions`, ADR-064): checked against server-side tools while web is closed, Bearer
+    /// API key substituted from the broker where the placeholder is sent, relayed over TLS, and recorded in the
+    /// OpenAI dialect.
+    async fn relay_openai(
+        self: Arc<Self>,
+        agent: Agent,
+        permit: OwnedSemaphorePermit,
+        provider: torq_wire::secrets::Provider,
+        allowed_path: bool,
+        req: Request<Incoming>,
+    ) -> Response<Passed> {
+        let (mut parts, body) = req.into_parts();
+        let mut line = begun(agent, &parts);
+        let upstream_info = self.openai_upstreams.get(&provider);
+        let refused = if upstream_info.is_none() {
+            Some(format!("TorqOS: no {} model endpoint is configured on this machine.\n", provider.name()))
+        } else if !allowed_path || parts.method != Method::POST {
+            Some(format!(
+                "TorqOS: {} models are asked one way only, POST /{}/v1/chat/completions; {} {} is refused.\n",
+                provider.name(),
+                provider.word(),
+                line.method,
+                line.path
+            ))
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            line.outcome = Outcome::Refused;
+            line.error = Some(why.trim_end().chars().take(activity::MAX_TEXT).collect());
+            let person = line.person.clone();
+            self.recorder.write(&person, Line::Request(line));
+            drop(permit);
+            return words(StatusCode::NOT_FOUND, why);
+        }
+        let packed = parts.headers.contains_key(CONTENT_ENCODING);
+        if packed {
+            line.unread.push("the request was not read: its body was compressed".to_string());
+        }
+        let keyed = key::asks_for_provider(&parts.headers, provider);
+        if !keyed && own_credential(&parts.headers) {
+            return self.refuse_own_credential(line, permit, true);
+        }
+        let mut body = Sent::streamed(body);
+        if !self.policy.web {
+            let mut reaches = outside::Reaches::default();
+            let mut unread = packed.then(|| "it was compressed".to_string());
+            if !packed {
+                let Some(incoming) = body.rest.take() else { return words(StatusCode::BAD_REQUEST, "TorqOS: no request body.\n".into()) };
+                body = match gather(incoming, activity::MAX_READ_REQUEST, &self.budget).await {
+                    Ok(b) => b,
+                    Err(_) => return words(StatusCode::BAD_REQUEST, "TorqOS: the request's body did not arrive whole.\n".into()),
+                };
+                if body.rest.is_some() {
+                    unread = Some(format!("it is longer than the {} MiB TorqOS reads of a request, or TorqOS was holding as much as it may at once", activity::MAX_READ_REQUEST / (1024 * 1024)));
+                } else if let Some(r) = body.first.as_deref().and_then(outside::reaches_openai) {
+                    reaches = r;
+                }
+            }
+            let closed = body.first.as_deref().filter(|_| unread.is_none()).map(|b| outside::closed_web_refusals(b, true, self.pinned_model.as_deref())).unwrap_or_default();
+            let refused = refusal(&reaches, &closed, unread.as_deref());
+            if let Some((said, why)) = refused {
+                line.server_tools = reaches.server_tools;
+                line.mcp_servers = reaches.mcp_servers;
+                line.outcome = Outcome::Refused;
+                line.error = Some(why.chars().take(activity::MAX_TEXT).collect());
+                let person = line.person.clone();
+                self.recorder.write(&person, Line::Request(line));
+                drop(permit);
+                return openai_error(StatusCode::FORBIDDEN, "permission_error", &said);
+            }
+        }
+        if keyed {
+            match self.keys.of(&line.agent, provider).await {
+                Ok((secret, value)) => {
+                    parts.headers.insert(hyper::header::HeaderName::from_static(provider.header()), value);
+                    line.key = Some(secret);
+                }
+                Err(why) => {
+                    line.outcome = Outcome::NoKey;
+                    line.error = Some(why.chars().take(activity::MAX_TEXT).collect());
+                    let person = line.person.clone();
+                    self.recorder.write(&person, Line::Request(line));
+                    drop(permit);
+                    return openai_error(StatusCode::UNAUTHORIZED, "authentication_error", &why);
+                }
+            }
+        }
+        let Some((upstream, target_path)) = self.openai_upstreams.get(&provider) else {
+            return words(StatusCode::NOT_FOUND, "TorqOS: model endpoint unavailable.\n".into());
+        };
+        let Ok(uri) = target_path.parse::<hyper::Uri>() else {
+            return words(StatusCode::BAD_REQUEST, "TorqOS: invalid upstream path.\n".into());
+        };
+        parts.uri = uri;
+        // Only what the service needs to read the request, and the key: nothing the agent adds of its own goes with the
+        // person's key (another organisation or project to bill, the security reader, 2026-12-10).
+        let mut kept = hyper::HeaderMap::new();
+        for h in ["content-type", "content-length", "accept", provider.header()] {
+            for v in parts.headers.get_all(h) {
+                kept.append(hyper::header::HeaderName::from_static(h), v.clone());
+            }
+        }
+        parts.headers = kept;
+        // Asked by its name, and its port where that is not HTTPS's own.
+        let host = if upstream.at.ends_with(&format!(":{}", policy::HTTPS)) { upstream.name.clone() } else { upstream.at.clone() };
+        if let Ok(host) = HeaderValue::from_str(&host) {
+            parts.headers.insert(HOST, host);
+        }
+        parts.version = Version::HTTP_11;
+        let asked = Arc::new(Mutex::new(if packed { read::Asked::new(false, &self.budget) } else { read::Asked::local(&self.budget) }));
+        let mut job = Job { proxy: self.clone(), line, asked: asked.clone(), started: Instant::now(), _permit: permit };
+        match self.send_to(upstream, Request::from_parts(parts, Asking { inner: body, asked })).await {
+            Ok(answer) => {
+                let (mut parts, body) = answer.into_parts();
+                job.line.status = Some(parts.status.as_u16());
+                let said = |h| parts.headers.get(h).and_then(|v: &HeaderValue| v.to_str().ok());
+                let reading = read::Answer::local(said(CONTENT_TYPE), said(CONTENT_ENCODING), &self.budget);
+                for h in HOP {
+                    parts.headers.remove(h);
+                }
+                if job.line.key.is_some() {
+                    parts.headers.remove("openai-organization");
+                }
+                Response::from_parts(parts, Answering { inner: body, reading: Some((job, reading)) }.boxed())
+            }
+            Err(e) => {
+                let name = upstream.name.clone();
+                job.finish(Outcome::NotReached, None);
+                words(StatusCode::BAD_GATEWAY, format!("TorqOS: the model's service ({name}) was not reached through the model proxy: {e}\n"))
+            }
+        }
+    }
 }
 
 /// The request sent to the local model's socket, and its answer's beginning: one connection for each request.
@@ -598,7 +875,7 @@ fn begun(agent: Agent, parts: &hyper::http::request::Parts) -> activity::Request
         time: time::rfc3339(time::now()),
         agent: agent.account,
         person: agent.person,
-        session: named(SESSION).or_else(|| named(OPENCODE_SESSION)),
+        session: named(TORQ_SESSION).or_else(|| named(SESSION)).or_else(|| named(OPENCODE_SESSION)),
         agent_id: named(AGENT_ID),
         parent_agent_id: named(PARENT_AGENT_ID),
         method: parts.method.as_str().chars().take(16).collect(),
@@ -632,7 +909,10 @@ impl Job {
         // Set against what its conversation sent before: the instructions the same as last time (their text then
         // left out), and for a turn of the conversation itself (not a count of its tokens, say), what came before
         // changed.
-        let turn = self.line.method == "POST" && (self.line.path == "/v1/messages" || self.line.path == local::CHAT);
+        let turn = self.line.method == "POST"
+            && (self.line.path == "/v1/messages"
+                || self.line.path == local::CHAT
+                || openai_route(&self.line.path).is_some_and(|(_, ok)| ok));
         self.proxy.conversations.lock().unwrap_or_else(|e| e.into_inner()).compare(&mut self.line, shape, turn);
         let person = self.line.person.clone();
         self.proxy.recorder.write(&person, Line::Request(self.line));
@@ -832,10 +1112,35 @@ fn start(settings: &Path) -> Result<(), String> {
     let settings: Settings = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", settings.display()))?;
     let port = settings.port;
     let passwd = std::fs::read_to_string("/etc/passwd").map_err(|e| format!("reading /etc/passwd: {e}"))?;
+    let tls_cfg = tls(Path::new(AUTHORITIES)).map_err(|e| e.to_string())?;
+    let mut openai_upstreams = HashMap::new();
+    openai_upstreams.insert(
+        torq_wire::secrets::Provider::OpenAi,
+        (
+            Upstream { name: torq_wire::secrets::Provider::OpenAi.host().to_string(), at: format!("{}:{}", torq_wire::secrets::Provider::OpenAi.host(), policy::HTTPS), tls: tls_cfg.clone() },
+            "/v1/chat/completions".to_string(),
+        ),
+    );
+    openai_upstreams.insert(
+        torq_wire::secrets::Provider::OpenRouter,
+        (
+            Upstream { name: torq_wire::secrets::Provider::OpenRouter.host().to_string(), at: format!("{}:{}", torq_wire::secrets::Provider::OpenRouter.host(), policy::HTTPS), tls: tls_cfg.clone() },
+            "/api/v1/chat/completions".to_string(),
+        ),
+    );
+    let mut extra_models = Vec::new();
+    if let Some(ref url) = settings.custom_endpoint {
+        let (host, cport, target) = parse_custom_endpoint(url)?;
+        extra_models.push(host.clone());
+        openai_upstreams.insert(
+            torq_wire::secrets::Provider::Custom,
+            (Upstream { name: host.clone(), at: format!("{host}:{cport}"), tls: tls_cfg.clone() }, target),
+        );
+    }
     let proxy = Arc::new(Proxy {
         agents: agents_by_uid(&passwd, &settings.agents)?,
-        policy: policy::Policy { hosts: settings.hosts, web: settings.web, model: MODEL.to_string() },
-        upstream: Upstream { name: MODEL.to_string(), at: format!("{MODEL}:{}", policy::HTTPS), tls: tls(Path::new(AUTHORITIES)).map_err(|e| e.to_string())? },
+        policy: policy::Policy { hosts: settings.hosts, web: settings.web, model: MODEL.to_string(), extra_models },
+        upstream: Upstream { name: MODEL.to_string(), at: format!("{MODEL}:{}", policy::HTTPS), tls: tls_cfg },
         recorder: record::Recorder::new(activity::DIR.into(), record::Bounds::default()),
         dial: outside(),
         busy: Mutex::default(),
@@ -845,6 +1150,8 @@ fn start(settings: &Path) -> Result<(), String> {
         conversations: Mutex::default(),
         keys: key::Keys::new(key::broker(), Duration::from_secs(torq_wire::secrets::MODEL_KEY_SECONDS), Duration::from_secs(key::NONE_SECONDS)),
         local: settings.local.then(|| local::SOCKET.into()),
+        openai_upstreams,
+        pinned_model: settings.model,
     });
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     let listener = inherited(listenfd::ListenFd::from_env().take_tcp_listener(0), port)?;

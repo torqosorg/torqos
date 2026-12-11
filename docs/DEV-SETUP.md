@@ -207,24 +207,23 @@ nix build .#nixosConfigurations.dev-vm-x86_64.config.system.build.vm
 
 Fast here, now that KVM is available.
 
-## The agent (ADR-055)
+## The agent (ADR-064)
 
-Off by default: a machine has an agent once an engine is chosen. On a machine, the owner allows Claude Code,
-installs it for the agents and makes it the engine, in the tree:
+Off by default: a machine has an agent once a model's service is chosen. TorqOS is the agent (a small Rust
+harness in `agent/src/service/`); it asks the model through the model proxy with the person's API key, kept as a
+TorqOS secret:
 
 ```
 configure
-set torq unfree packages claude-code
-set torq agent tools claude-code
-set torq agent engine claude-code
+set torq agent provider anthropic          # or openai, openrouter, custom (+ torq agent endpoint), local
+set torq agent model claude-sonnet-5-5
 commit
-claude            # once, to sign in: then type /login
+request system secret set anthropic user <you>
+request system secret allow anthropic model anthropic user <you>
 torq ask "why is my wifi flaky?"
 ```
 
-TorqOS ships no agent program and no model (the local model, `torq doctor` and the settings under `torq agent
-doctor` and `torq agent model` were removed in phase 2 of ADR-055; a local model returns with opencode, phase 4
-of `docs/HARNESS-AS-A-SYSTEM.md`). The journal is off unless `set torq agent journal true` (then every program
-run as an agent reads it). What the engine reads goes to its maker's service. The agent crate's unit tests need
-no engine and no model (a stand-in engine, a stand-in MCP client): `nix develop --command bash -c 'cd agent &&
-cargo test'`.
+Coding tools (Claude Code, opencode) are not the agent: on a dev machine they are the developer's own (dev mode
+installs Claude Code for the owner, as themselves), and for isolated AI work there are projects (ADR-062). The
+journal is off for the agents unless `set torq agent journal true`. The agent crate's unit tests need no model: a
+scripted stand-in HTTP server plays the proxy (`nix develop --command bash -c 'cd agent && cargo test'`).

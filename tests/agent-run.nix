@@ -196,9 +196,11 @@ pkgs.testers.runNixOSTest {
         assert "Operation not permitted" in out, out
         agent("sleep 30 & kill $!")
         machine.succeed("systemctl stop torq-test-abstract")
-        # torq-mcp's link is started the same way (the launcher's two runs: one sandbox, one way in).
+        # The launcher starts the person's program through the scope, and nothing else: since ADR-064 it no longer links
+        # TorqOS into a coding tool's settings first (torq-mcp --link), so there is one way in.
         launcher = machine.succeed("readlink -f /run/current-system/sw/bin/torq-agent-run").strip()
-        assert machine.succeed(f"grep -c -- '-- \"$scope\" --' {launcher}").strip() == "2"
+        assert machine.succeed(f"grep -c -- '-- \"$scope\" --' {launcher}").strip() == "1"
+        machine.fail(f"grep -q -- '--link' {launcher}")
 
     with subtest("avahi answers the agent nothing: refused on the system bus, its socket not there"):
         machine.wait_for_unit("avahi-daemon.service")

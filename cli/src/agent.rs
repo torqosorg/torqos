@@ -24,12 +24,13 @@ pub mod activity;
 pub mod client;
 pub mod conversation;
 pub mod crash;
+pub mod files;
 pub mod handoff;
 pub mod instructions;
 pub mod launcher;
 pub mod setup;
 /// What the agent says, as its service streams it (torq-wire's, for the programs built on this library).
-pub use torq_wire::agent::Event;
+pub use torq_wire::agent::{Event, Request};
 
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -56,14 +57,7 @@ const LAUNCHER: &str = "/run/current-system/sw/bin/torq-agent-run";
 const SETFACL: &str = "/run/current-system/sw/bin/setfacl";
 const GETFACL: &str = "/run/current-system/sw/bin/getfacl";
 
-/// Where, inside the agent's sandbox at a terminal, the person's standing instructions are (`claude` typed
-/// plainly): a file the launcher writes there as root, the agent's alone, gone when the program ends
-/// (modules/agent-run.sh). Never the text on the command line, which every account can read, and which sudo writes
-/// to the journal.
-pub const INSTRUCTIONS_IN_SANDBOX: &str = "/run/torq-agent-instructions/standing.md";
-
-/// What `torq agent run` was asked: the directory to share, and the program (none: a shell). And, for `claude`
-/// typed plainly, the person's standing instructions to hand it (`INSTRUCTIONS_IN_SANDBOX`).
+/// What `torq agent run` was asked: the directory to share, and the program (none: a shell).
 #[derive(Debug, PartialEq)]
 pub(crate) struct Run {
     pub share: Option<PathBuf>,
@@ -73,7 +67,7 @@ pub(crate) struct Run {
 
 /// `run [--share <dir>] [--] [<command> …]`, after `agent`.
 pub(crate) fn parse(args: &[String]) -> Result<Run> {
-    let usage = "usage: torq agent run [--share <folder>] [--] [<command> …] — a program as your agent. Also: torq agent claude [<words for Claude Code> …] — Claude Code as your agent, in the folder you are in; torq agent instructions [edit | clear] — what your agent is always told";
+    let usage = "usage: torq agent run [--share <folder>] [--] [<command> …] — a program as your agent. Also: torq agent instructions [edit | clear] — what your agent is always told";
     let mut it = args.iter();
     if it.next().map(String::as_str) != Some("run") {
         bail!("{usage}");
@@ -108,20 +102,6 @@ pub(crate) enum NotShared {
     Hidden,
     /// It belongs to another account.
     NotYours,
-}
-
-impl NotShared {
-    /// Why, as `claude` typed plainly says it of the folder the person is in.
-    fn here(self) -> &'static str {
-        match self {
-            NotShared::Gone => "this folder is not there any more",
-            NotShared::NotADirectory => "this is not a folder",
-            NotShared::Home => "this is your home folder itself",
-            NotShared::Outside => "this folder is outside your home",
-            NotShared::Hidden => "this is a hidden folder of your home, where keys and settings live",
-            NotShared::NotYours => "this folder belongs to another account",
-        }
-    }
 }
 
 /// The directory to share, checked: it exists, it is a directory, it is the person's own, and it is
@@ -316,43 +296,6 @@ pub(crate) fn run(args: &[String]) -> Result<i32> {
     launch(&caller()?, r)
 }
 
-/// What `claude`, typed plainly, says where the folder the person is in is not shared.
-pub(crate) fn nothing_shared(why: NotShared) -> String {
-    format!("Nothing is shared with your agent here ({}): it works in its own folder. To let it work on a project, go into that project's folder first (cd ~/<folder>)", why.here())
-}
-
-/// `torq agent claude [<anything Claude Code takes> …]`, which is what `claude` typed plainly runs
-/// (`torq agent plainCommand`): Claude Code as the person's agent, every word after it passed on unchanged.
-/// The folder the person is in is shared with it, as `torq agent run --share <that folder> -- claude` does;
-/// in a folder that is never shared (the home itself, outside it, a hidden folder of it) nothing is shared,
-/// said in one line, and Claude Code runs in the agent's own folder — so `claude --version` works anywhere.
-pub(crate) fn plain(args: &[String]) -> Result<i32> {
-    let who = caller()?;
-    let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set: no home to share from")?);
-    let here = std::env::current_dir().map_err(|_| NotShared::Gone).and_then(|d| shareable(&d, &home, rustix::process::getuid().as_raw()));
-    let share = here.map_err(|why| eprintln!("{}", nothing_shared(why))).ok();
-    let standing = instructions::mine();
-    if let Some(why) = standing.unusable() {
-        eprintln!("{why}");
-    }
-    let instructions = standing.text().map(torq_wire::agent::standing);
-    launch(&who, Run { share, command: plain_command(instructions.is_some(), args), instructions })
-}
-
-/// What `claude`, typed plainly, runs as the agent: Claude Code, given the person's standing instructions where
-/// they have some (`--append-system-prompt-file`, the file the launcher writes in the sandbox:
-/// `INSTRUCTIONS_IN_SANDBOX`), before the person's own words, which follow unchanged. An `--append-system-prompt`
-/// of the person's own, later on the line, is added after them (Claude Code 2.1.316 sends both, the file's
-/// first: tried 2026-11-17). (`torq agent run -- claude` gives no instructions: it runs what it is told.)
-pub(crate) fn plain_command(instructions: bool, args: &[String]) -> Vec<String> {
-    let mut command = vec!["claude".to_string()];
-    if instructions {
-        command.extend(["--append-system-prompt-file".to_string(), INSTRUCTIONS_IN_SANDBOX.to_string()]);
-    }
-    command.extend(args.iter().cloned());
-    command
-}
-
 /// `text` in a file of this process's memory alone (no name anywhere, `memfd_create`), read from its start, kept
 /// open across exec: what hands the person's instructions to the launcher, which copies them into the sandbox.
 fn in_memory(text: &str) -> Result<std::fs::File> {
@@ -527,6 +470,10 @@ enum KeyDoes {
     Leave,
 }
 
+/// How long the person has to answer a file request: a little less than the agent's service waits (5 minutes), so a
+/// late yes never acts on a request it has given up on.
+pub const FILE_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(270);
+
 /// How long after a Ctrl-C the agent has to end its task before `torq ask` leaves without it.
 const GIVE_UP: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -559,8 +506,11 @@ impl Interrupt {
 /// the terminal as it was, too, when this ends, and when a signal would end it (`Signals`).
 struct Keys {
     was: rustix::termios::Termios,
+    raw: rustix::termios::Termios,
     /// Whether the person stopped the task (Ctrl-C): `torq ask` then ends 130, as when they leave.
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stdin_lock: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 /// The signals that would end `torq ask` with the terminal still in its key mode:
@@ -629,17 +579,32 @@ impl Keys {
             });
         }
         let restore = was.clone();
+        let raw = keys.clone();
         let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let paused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stdin_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
         let said_stop = stopped.clone();
+        let paused_watch = paused.clone();
+        let lock_watch = stdin_lock.clone();
         std::thread::spawn(move || {
             use rustix::event::{poll, PollFd, PollFlags, Timespec};
             let (mut i, mut open) = (Interrupt::default(), true);
             loop {
+                if paused_watch.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    continue;
+                }
+                let _guard = lock_watch.lock().unwrap_or_else(|e| e.into_inner());
+                if paused_watch.load(std::sync::atomic::Ordering::SeqCst) {
+                    continue;
+                }
                 let stdin = std::io::stdin();
                 let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
-                let ready = open && poll(&mut fds, Some(&Timespec { tv_sec: 0, tv_nsec: 200_000_000 })).is_ok_and(|n| n > 0);
+                let ready = open && poll(&mut fds, Some(&Timespec { tv_sec: 0, tv_nsec: 100_000_000 })).is_ok_and(|n| n > 0);
                 if !open {
+                    drop(_guard);
                     std::thread::sleep(std::time::Duration::from_millis(200));
+                    continue;
                 }
                 let mut does = KeyDoes::Nothing;
                 if ready {
@@ -649,11 +614,10 @@ impl Keys {
                         _ => open = false,
                     }
                 }
+                drop(_guard);
                 if does == KeyDoes::Stop {
                     eprintln!("agent: stopping (Ctrl-C again to leave now)");
                     said_stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                    // On a thread of its own: the service answers a stop once the task is over, and a second
-                    // Ctrl-C must be read meanwhile. A stop not taken is said.
                     let agent = agent.clone();
                     std::thread::spawn(move || {
                         if let Err(e) = agent.stop() {
@@ -668,7 +632,35 @@ impl Keys {
                 }
             }
         });
-        Some(Keys { was, stopped })
+        Some(Keys { was, raw, stopped, paused, stdin_lock })
+    }
+
+    /// Pause raw Ctrl-C watching, prompt the person in cooked mode (`Allow? [y/N] `), and restore raw mode. Keys typed
+    /// before the question are thrown away (they were not an answer to it); no answer within `FILE_ANSWER_WAIT`, a
+    /// little less than the agent waits, is a no, so a late yes never acts on a request the agent has given up on.
+    fn prompt_yes_no(&self, summary: &str) -> bool {
+        use rustix::event::{poll, PollFd, PollFlags, Timespec};
+        use std::io::Write;
+        self.paused.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _guard = self.stdin_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let stdin = std::io::stdin();
+        let _ = rustix::termios::tcflush(&stdin, rustix::termios::QueueSelector::IFlush);
+        let _ = rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &self.was);
+        eprintln!("\n{summary}");
+        eprint!("Allow? [y/N] ");
+        let _ = std::io::stderr().flush();
+        let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
+        let wait = Timespec { tv_sec: FILE_ANSWER_WAIT.as_secs() as i64, tv_nsec: 0 };
+        let mut line = String::new();
+        let ok = poll(&mut fds, Some(&wait)).is_ok_and(|n| n > 0)
+            && stdin.read_line(&mut line).is_ok()
+            && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+        if line.is_empty() {
+            eprintln!("\nagent: no answer in time: not allowed");
+        }
+        let _ = rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &self.raw);
+        self.paused.store(false, std::sync::atomic::Ordering::SeqCst);
+        ok
     }
 }
 
@@ -704,16 +696,30 @@ fn looked_up(seq: u64) -> conversation::Fate {
 /// A proposal's number is the service's word, and so that of anything the engine ran (it can write the line
 /// the service reads the number from): `fate` looks it up in the ledger, as the agent's window does, and only
 /// a proposal of the person's own agent that waits is shown as one to apply.
-fn show(e: torq_wire::agent::Event, error_ends: bool, failed: &mut bool, fate: &dyn Fn(u64) -> conversation::Fate, out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> std::io::Result<Option<i32>> {
+fn show(e: torq_wire::agent::Event, error_ends: bool, failed: &mut bool, open: &mut bool, fate: &dyn Fn(u64) -> conversation::Fate, out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> std::io::Result<Option<i32>> {
     use crate::history::clean;
     use conversation::Fate;
     use torq_wire::agent::Event;
-    match e {
-        Event::Say { text } => {
-            for line in text.lines() {
-                writeln!(out, "{}", clean(line))?;
+    // The answer comes in pieces (streamed): each written as it comes, a line ended only where the text ends one, or
+    // before anything else is shown. `open`: what is on standard output does not end its line yet.
+    if let Event::Say { text } = &e {
+        for (i, part) in text.split('\n').enumerate() {
+            if i > 0 {
+                writeln!(out)?;
             }
+            write!(out, "{}", clean(part))?;
         }
+        if !text.is_empty() {
+            *open = !text.ends_with('\n');
+        }
+        out.flush()?;
+        return Ok(None);
+    }
+    if std::mem::take(open) {
+        writeln!(out)?;
+    }
+    match e {
+        Event::Say { .. } => {}
         Event::Called { tool } => writeln!(err, "agent: {}", clean(&tool))?,
         Event::Proposed { seq } => match fate(seq) {
             Fate::Waiting => writeln!(out, "Proposed #{seq}: it waits for you. To read it: `show system proposals`. To apply it: `request system apply {seq}`")?,
@@ -735,7 +741,7 @@ fn show(e: torq_wire::agent::Event, error_ends: bool, failed: &mut bool, fate: &
             writeln!(out, "{FORGOTTEN}")?;
             return Ok(Some(0));
         }
-        Event::Status { .. } => {}
+        Event::Status { .. } | Event::FileRequest { .. } => {}
     }
     Ok(None)
 }
@@ -752,8 +758,8 @@ pub(crate) fn ask(args: &[String]) -> Result<i32> {
     let text = match asked {
         Asked::Forget => {
             return match agent.forget() {
-                Ok(()) => show(Event::Forgotten, true, &mut false, &looked_up, &mut std::io::stdout(), &mut std::io::stderr()).map(|c| c.unwrap_or(0)).map_err(Into::into),
-                Err(client::Unreachable::Refused(text)) => show(Event::Error { text }, true, &mut false, &looked_up, &mut std::io::stdout(), &mut std::io::stderr()).map(|c| c.unwrap_or(1)).map_err(Into::into),
+                Ok(()) => show(Event::Forgotten, true, &mut false, &mut false, &looked_up, &mut std::io::stdout(), &mut std::io::stderr()).map(|c| c.unwrap_or(0)).map_err(Into::into),
+                Err(client::Unreachable::Refused(text)) => show(Event::Error { text }, true, &mut false, &mut false, &looked_up, &mut std::io::stdout(), &mut std::io::stderr()).map(|c| c.unwrap_or(1)).map_err(Into::into),
                 Err(e) => Err(e.into()),
             };
         }
@@ -781,15 +787,29 @@ pub(crate) fn ask(args: &[String]) -> Result<i32> {
     // Stopped by the person (Ctrl-C): 130, as when they leave, whatever the task's own end.
     let stopped = || keys.as_ref().is_some_and(|k| k.stopped.load(std::sync::atomic::Ordering::Relaxed));
     let mut failed = false;
-    for e in answer {
+    let mut open = false;
+    while let Some(e) = answer.next() {
         // An error, then the end: said already, so only the code (as the service closed without its `done`).
         let e = match e {
             Err(_) if failed => return Ok(if stopped() { 130 } else { 1 }),
             e => e?,
         };
-        if let Some(code) = show(e, false, &mut failed, &looked_up, &mut std::io::stdout(), &mut std::io::stderr())? {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        if open && matches!(e, torq_wire::agent::Event::FileRequest { .. }) {
+            println!();
+            open = false;
+        }
+        // A file of the person's (ADR-064): checked, shown, asked at the terminal; with none, the answer is no.
+        if let Some(resp) = files::respond(&home, &e, |shown| keys.as_ref().is_some_and(|k| k.prompt_yes_no(shown))) {
+            answer.reply_file(&resp)?;
+            continue;
+        }
+        if let Some(code) = show(e, false, &mut failed, &mut open, &looked_up, &mut std::io::stdout(), &mut std::io::stderr())? {
             return Ok(if stopped() { 130 } else { code });
         }
+    }
+    if open {
+        println!();
     }
     bail!("your agent's service ended before it answered (journalctl -u {}, an administrator's)", agent.unit())
 }
@@ -895,37 +915,6 @@ mod tests {
         }
     }
 
-    /// `claude`, typed plainly, where the folder is not shared: one line, why, and what to do. It never says
-    /// "--share": the person typed `claude`.
-    #[test]
-    fn what_the_plain_command_says_where_nothing_is_shared() {
-        assert_eq!(
-            nothing_shared(NotShared::Home),
-            "Nothing is shared with your agent here (this is your home folder itself): it works in its own folder. To let it work on a project, go into that project's folder first (cd ~/<folder>)"
-        );
-        for why in [NotShared::Gone, NotShared::NotADirectory, NotShared::Home, NotShared::Outside, NotShared::Hidden, NotShared::NotYours] {
-            let said = nothing_shared(why);
-            assert!(said.starts_with("Nothing is shared with your agent here (") && said.contains("go into that project's folder first") && !said.contains("--share") && !said.contains('\n'), "{said}");
-        }
-        assert!(nothing_shared(NotShared::Hidden).contains("a hidden folder of your home, where keys and settings live"));
-        assert!(nothing_shared(NotShared::Outside).contains("outside your home"));
-    }
-
-    /// `claude`, typed plainly: Claude Code, given the person's standing instructions before their own words,
-    /// which follow as they typed them.
-    #[test]
-    fn the_plain_command_gives_the_instructions_before_the_persons_words() {
-        let words = a("--model opus -p hi");
-        assert_eq!(plain_command(false, &words), a("claude --model opus -p hi"), "none written: Claude Code and the person's words");
-        let with = plain_command(true, &words);
-        assert_eq!(with[..3], ["claude".to_string(), "--append-system-prompt-file".into(), "/run/torq-agent-instructions/standing.md".into()], "the file in the sandbox, never the text");
-        assert_eq!(with[3..], words[..], "then every word as typed");
-        // The person's own, later on the line, stays after TorqOS's.
-        let own = plain_command(true, &a("--append-system-prompt mine"));
-        assert_eq!(own.last().map(String::as_str), Some("mine"));
-        assert_eq!(plain_command(true, &[]).len(), 3);
-    }
-
     /// What hands the instructions to the launcher: a file in memory, read from its start, open across exec.
     #[test]
     fn the_instructions_are_handed_over_in_memory_from_their_start() {
@@ -1005,9 +994,9 @@ mod tests {
     fn how_the_answer_is_shown() {
         use conversation::Fate;
         use torq_wire::agent::Event;
-        let (mut out, mut err, mut failed) = (Vec::new(), Vec::new(), false);
+        let (mut out, mut err, mut failed, mut open) = (Vec::new(), Vec::new(), false, false);
         let waiting = |_| Fate::Waiting;
-        let mut s = |e| show(e, false, &mut failed, &waiting, &mut out, &mut err).unwrap();
+        let mut s = |e| show(e, false, &mut failed, &mut open, &waiting, &mut out, &mut err).unwrap();
         assert_eq!(s(Event::Called { tool: "read_journal".into() }), None);
         assert_eq!(s(Event::Say { text: "line one\nrewrite\rd \u{1b}[2J\u{202e}".into() }), None);
         assert_eq!(s(Event::Proposed { seq: 12 }), None);
@@ -1016,11 +1005,17 @@ mod tests {
         assert!(out.starts_with("line one\n") && out.contains("Proposed #12: it waits for you") && out.contains("request system apply 12"), "{out}");
         assert!(!out.contains('\u{1b}') && !out.contains('\r') && !out.contains('\u{202e}'), "{out:?}");
         assert_eq!(err, "agent: read_journal\n");
+        // Streamed: the pieces of one line are one line; the line is ended before what comes next.
+        let (mut o, mut open) = (Vec::new(), false);
+        for e in [Event::Say { text: "Streamed ".into() }, Event::Say { text: "hello.".into() }, Event::Say { text: " Two\nlines".into() }, Event::Done { exit: 0 }] {
+            show(e, false, &mut false, &mut open, &waiting, &mut o, &mut Vec::new()).unwrap();
+        }
+        assert_eq!(String::from_utf8(o).unwrap(), "Streamed hello. Two\nlines\n");
         // An error, then done: failed, whatever the code.
         let (mut failed, mut sink) = (false, Vec::new());
-        assert_eq!(show(Event::Error { text: "a task is running already".into() }, false, &mut failed, &waiting, &mut Vec::new(), &mut sink).unwrap(), None);
-        assert_eq!(show(Event::Done { exit: 0 }, false, &mut failed, &waiting, &mut Vec::new(), &mut Vec::new()).unwrap(), Some(1));
-        assert_eq!(show(Event::Done { exit: 137 }, false, &mut false, &waiting, &mut Vec::new(), &mut Vec::new()).unwrap(), Some(1), "stopped");
+        assert_eq!(show(Event::Error { text: "a task is running already".into() }, false, &mut failed, &mut false, &waiting, &mut Vec::new(), &mut sink).unwrap(), None);
+        assert_eq!(show(Event::Done { exit: 0 }, false, &mut failed, &mut false, &waiting, &mut Vec::new(), &mut Vec::new()).unwrap(), Some(1));
+        assert_eq!(show(Event::Done { exit: 137 }, false, &mut false, &mut false, &waiting, &mut Vec::new(), &mut Vec::new()).unwrap(), Some(1), "stopped");
     }
 
     /// A proposal's number is the service's word, which anything the engine ran can forge: only a number
@@ -1031,7 +1026,7 @@ mod tests {
         use torq_wire::agent::Event;
         let shown = |fate: Fate| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            assert_eq!(show(Event::Proposed { seq: 41 }, false, &mut false, &|seq| if seq == 41 { fate } else { Fate::Waiting }, &mut out, &mut err).unwrap(), None);
+            assert_eq!(show(Event::Proposed { seq: 41 }, false, &mut false, &mut false, &|seq| if seq == 41 { fate } else { Fate::Waiting }, &mut out, &mut err).unwrap(), None);
             (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
         };
         // The control: one that waits, of the person's own agent.
@@ -1066,10 +1061,10 @@ mod tests {
         use torq_wire::agent::Event;
         let fate = |_| conversation::Fate::Unread;
         let refused = || Event::Error { text: "a task is running: stop it first, or wait".into() };
-        assert_eq!(show(refused(), true, &mut false, &fate, &mut Vec::new(), &mut Vec::new()).unwrap(), Some(1));
-        assert_eq!(show(refused(), false, &mut false, &fate, &mut Vec::new(), &mut Vec::new()).unwrap(), None, "an ask goes on to its done");
+        assert_eq!(show(refused(), true, &mut false, &mut false, &fate, &mut Vec::new(), &mut Vec::new()).unwrap(), Some(1));
+        assert_eq!(show(refused(), false, &mut false, &mut false, &fate, &mut Vec::new(), &mut Vec::new()).unwrap(), None, "an ask goes on to its done");
         let mut out = Vec::new();
-        assert_eq!(show(Event::Forgotten, true, &mut false, &fate, &mut out, &mut Vec::new()).unwrap(), Some(0));
+        assert_eq!(show(Event::Forgotten, true, &mut false, &mut false, &fate, &mut out, &mut Vec::new()).unwrap(), Some(0));
         assert_eq!(String::from_utf8(out).unwrap(), "The conversation is deleted. Your next question starts a new one.\n");
     }
 

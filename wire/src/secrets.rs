@@ -40,21 +40,30 @@ pub const MODEL_KEY_SECONDS: u64 = 30;
 /// is given the person's key by the model proxy (ADR-059); any other is passed on as it came.
 pub const MODEL_KEY_PLACEHOLDER: &str = include_str!("../model-key-placeholder").trim_ascii_end();
 
-/// A model's service whose API key TorqOS keeps as a secret and the model proxy adds (ADR-059). One now; each is
-/// a host, a header and a name of its own, fixed here, never a rule's or a caller's to say.
+/// A model's service whose API key TorqOS keeps as a secret and the model proxy adds (ADR-059, ADR-064). Each
+/// named provider has a fixed host and header; `Custom` uses the administrator's `torq agent endpoint` with a
+/// Bearer token. Never a rule's or a caller's to choose the host or header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Provider {
     Anthropic,
+    #[serde(rename = "openai")]
+    OpenAi,
+    #[serde(rename = "openrouter")]
+    OpenRouter,
+    Custom,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 1] = [Provider::Anthropic];
+    pub const ALL: [Provider; 4] = [Provider::Anthropic, Provider::OpenAi, Provider::OpenRouter, Provider::Custom];
 
     /// As a rule and a person say it.
     pub fn word(self) -> &'static str {
         match self {
             Provider::Anthropic => "anthropic",
+            Provider::OpenAi => "openai",
+            Provider::OpenRouter => "openrouter",
+            Provider::Custom => "custom",
         }
     }
 
@@ -66,13 +75,19 @@ impl Provider {
     pub fn name(self) -> &'static str {
         match self {
             Provider::Anthropic => "Anthropic",
+            Provider::OpenAi => "OpenAI",
+            Provider::OpenRouter => "OpenRouter",
+            Provider::Custom => "Custom",
         }
     }
 
-    /// The one host its key is sent to: the model proxy's model service (`torq_model_proxy::MODEL`).
+    /// The fixed host its key is sent to (empty for `Custom`, whose host comes from `torq agent endpoint`).
     pub const fn host(self) -> &'static str {
         match self {
             Provider::Anthropic => "api.anthropic.com",
+            Provider::OpenAi => "api.openai.com",
+            Provider::OpenRouter => "openrouter.ai",
+            Provider::Custom => "",
         }
     }
 
@@ -80,6 +95,21 @@ impl Provider {
     pub const fn header(self) -> &'static str {
         match self {
             Provider::Anthropic => "x-api-key",
+            Provider::OpenAi | Provider::OpenRouter | Provider::Custom => "authorization",
+        }
+    }
+
+    /// Whether the key is sent as `Bearer <key>` in its header (OpenAI-compatible providers).
+    pub const fn bearer(self) -> bool {
+        !matches!(self, Provider::Anthropic)
+    }
+
+    /// The header value sent for `key` (or for `MODEL_KEY_PLACEHOLDER` when asking the proxy to substitute it).
+    pub fn header_value(self, key: &str) -> String {
+        if self.bearer() {
+            format!("Bearer {key}")
+        } else {
+            key.to_string()
         }
     }
 }
@@ -104,10 +134,10 @@ pub enum ModelKey {
 /// The words for "this agent has no key for this provider's models": what to type, and where else.
 pub fn no_model_key(person: &str, provider: Provider) -> String {
     let w = provider.word();
+    let where_to = if provider.host().is_empty() { "your configured custom model endpoint" } else { provider.host() };
     format!(
-        "TorqOS has no {} API key for {person}'s agent. {person} gives one at a terminal: `request system secret set {w} user {person}`, then `request system secret allow {w} model {w} user {person}` (or on the Secrets page of TorqOS Settings). Your agent never sees it: TorqOS adds it to your agent's requests to {}.",
+        "TorqOS has no {} API key for {person}'s agent. {person} gives one at a terminal: `request system secret set {w} user {person}`, then `request system secret allow {w} model {w} user {person}` (or on the Secrets page of TorqOS Settings). Your agent never sees it: TorqOS adds it to your agent's requests to {where_to}.",
         provider.name(),
-        provider.host()
     )
 }
 
@@ -687,18 +717,24 @@ mod tests {
         assert_eq!(base64_encode(b"hello"), "aGVsbG8=");
         assert_eq!(base64_decode("a"), None);
     }
-    /// A model's key (ADR-059): a token, for its provider's models alone, never asked about, one in a file; a
+    /// A model's key (ADR-059, ADR-064): a token, for its provider's models alone, never asked about, one in a file; a
     /// person's own for their own agent, a system one for the agents it names. Its host and header are fixed.
     #[test]
     fn a_models_key_is_for_its_model_alone() {
         let r = parse_person(br#"{"anthropic":{"kind":"token","model":{"provider":"anthropic"},"actors":["torq-agent"]}}"#).unwrap();
         assert_eq!(r["anthropic"].model, Some(Model { provider: Provider::Anthropic }));
         assert_eq!(parse_person(render(&r).as_bytes()).unwrap(), r, "what is written reads back the same");
+        for (word, p) in [("openai", Provider::OpenAi), ("openrouter", Provider::OpenRouter), ("custom", Provider::Custom)] {
+            let r = parse_person(format!(r#"{{"k":{{"kind":"token","model":{{"provider":"{word}"}},"actors":["torq-agent"]}}}}"#).as_bytes()).unwrap();
+            assert_eq!(r["k"].model, Some(Model { provider: p }));
+            assert_eq!(parse_person(render(&r).as_bytes()).unwrap(), r);
+            assert_eq!(Provider::from_word(word), Some(p));
+        }
         assert!(parse(br#"{"k":{"kind":"token","model":{"provider":"anthropic"},"actors":["torq-agent-sam"]}}"#).is_ok(), "a system one, for an agent it names");
         for bad in [
             r#"{"k":{"kind":"ssh-key","model":{"provider":"anthropic"}}}"#,
             r#"{"k":{"kind":"token","model":{"provider":"anthropic"},"https":{"hosts":["api.anthropic.com"]}}}"#,
-            r#"{"k":{"kind":"token","model":{"provider":"openai"}}}"#,
+            r#"{"k":{"kind":"token","model":{"provider":"unknown"}}}"#,
             r#"{"k":{"kind":"token","model":{"provider":"anthropic","host":"evil.example"}}}"#,
             r#"{"k":{"kind":"token","model":{"provider":"anthropic"},"approve":"without-asking"}}"#,
             r#"{"a":{"kind":"token","model":{"provider":"anthropic"}},"b":{"kind":"token","model":{"provider":"anthropic"}}}"#,
@@ -707,7 +743,12 @@ mod tests {
         }
         let e = parse(br#"{"a":{"kind":"token","model":{"provider":"anthropic"}},"b":{"kind":"token","model":{"provider":"anthropic"}}}"#).unwrap_err();
         assert!(e.contains("secrets a and b are both"), "{e}");
-        assert_eq!((Provider::Anthropic.host(), Provider::Anthropic.header()), ("api.anthropic.com", "x-api-key"));
+        assert_eq!((Provider::Anthropic.host(), Provider::Anthropic.header(), Provider::Anthropic.bearer()), ("api.anthropic.com", "x-api-key", false));
+        assert_eq!((Provider::OpenAi.host(), Provider::OpenAi.header(), Provider::OpenAi.bearer()), ("api.openai.com", "authorization", true));
+        assert_eq!((Provider::OpenRouter.host(), Provider::OpenRouter.header(), Provider::OpenRouter.bearer()), ("openrouter.ai", "authorization", true));
+        assert_eq!((Provider::Custom.host(), Provider::Custom.header(), Provider::Custom.bearer()), ("", "authorization", true));
+        assert_eq!(Provider::Anthropic.header_value("k"), "k");
+        assert_eq!(Provider::OpenAi.header_value("k"), "Bearer k");
         assert_eq!(Provider::from_word("anthropic"), Some(Provider::Anthropic));
         assert_eq!(Provider::from_word("Anthropic"), None);
         // The placeholder: one line, plainly not a key, the same text the module reads.
@@ -718,6 +759,8 @@ mod tests {
         assert_eq!(serde_json::from_str::<ModelKey>(r#"{"none":{"why":"w"}}"#).unwrap(), ModelKey::None { why: "w".into() });
         let said = no_model_key("sam", Provider::Anthropic);
         assert!(said.contains("request system secret set anthropic user sam") && said.contains("allow anthropic model anthropic user sam") && said.contains("Secrets page"), "{said}");
+        let custom = no_model_key("sam", Provider::Custom);
+        assert!(custom.contains("custom model endpoint") && custom.contains("allow custom model custom user sam"), "{custom}");
     }
 
     #[test]

@@ -56,7 +56,7 @@ let
     srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
     srv.serve_forever()
   '';
-  # What the engine was given in place of a key (wire/model-key-placeholder, as modules/agent.nix reads it).
+  # What an agent sends in place of a key (wire/model-key-placeholder: TorqOS's agent, agent/src/service/api.rs, sends it).
   placeholder = pkgs.lib.removeSuffix "\n" (builtins.readFile ../wire/model-key-placeholder);
 in
 pkgs.testers.runNixOSTest {

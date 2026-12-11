@@ -1,9 +1,14 @@
 # The agent
 
-TorqOS does not come with an AI of its own. You choose a coding tool that already exists (today: Claude
-Code, or opencode), and it becomes **your agent**: the one program that answers wherever TorqOS offers AI. TorqOS is the
-system around it. It gives the agent an account of its own, keeps it out of your home, and lets it change
+TorqOS has an agent of its own: a small, plain program that asks an AI model you choose (Anthropic's, OpenAI's,
+OpenRouter's, one at an address you give, or a model that runs on this machine) and answers wherever TorqOS offers
+AI. It can look at the machine (its configuration, alarms, record of changes, hardware and, if allowed, the
+system's log), run commands in a sandbox of its own, ask you to show it or let it edit a file of yours, and change
 the machine in one way only: by *proposing* a change, which you read and approve.
+
+Coding tools such as Claude Code or opencode are not the agent. Install and use them in your own account as on any
+NixOS machine; for AI coding or building an application, the safe way is a [project](#projects-coding-tools-isolated):
+an isolated micro-VM that sees only that project's folder.
 
 Each person has an agent of their own: an account, `torq-agent-<you>` (alice's is `torq-agent-alice`),
 its home `/var/lib/torq-agent-<you>`, which no other agent can read. It proposes packages only for you,
@@ -12,76 +17,51 @@ by default). Who has an agent is `torq agent people` (the owner, by default); `t
 plainly if you have none.
 
 !!! warning "Experimental, and not in a release yet"
-    The agent as described here is on TorqOS's development branch. Claude Code has been driven through
-    the agent's service once, by hand; the tests use a stand-in for it. The agent's window, its panel item
-    and the Agent page have not been looked at on a real desktop. TorqOS ships no AI program and no model:
-    you install Claude Code and sign in to it yourself.
+    The agent as described here is on TorqOS's development branch. Its tests use a stand-in for the model's
+    service; it has not yet been tried against a real one on a real machine. The agent's window, its panel item
+    and the Agent page have not been looked at on a real desktop.
 
 ## Set it up
 
-An administrator does this once for the machine, as recorded changes like any other. Claude Code is not
-open-source software, and TorqOS installs nothing of that kind until you allow it:
+An administrator chooses, once for the machine, which model's service the agents ask, as recorded changes like
+any other:
 
 ```text
-alice@torq# set torq unfree packages claude-code
-alice@torq# set torq agent tools claude-code
-alice@torq# set torq agent engine claude-code
+alice@torq# set torq agent provider anthropic
+alice@torq# set torq agent model claude-sonnet-5-5
 alice@torq# commit
 ```
 
-(or the Agent page of TorqOS Settings: steps 1 to 3, then *Your Changes*). The first line allows it, the
-second installs it for the agents, the third makes it **the engine**: the program that answers when you
-ask. Then sign in once, in a terminal:
+(or the Agent page of TorqOS Settings, then *Your Changes*). `provider` is one of `anthropic`, `openai`,
+`openrouter`, `custom` (an OpenAI-compatible service at the address in `torq agent endpoint`, HTTPS only) or
+`local` (below). `model` is that service's own name for the model (`gpt-4o`, `anthropic/claude-sonnet-5.5` on
+OpenRouter).
 
-```text
-alice@torq> claude
-```
-
-and type `/login` (your Claude subscription, or an API key). The sign-in is kept in your agent's account,
-never in yours. Starting a program as your agent is an administrator's command today: if you are not one,
-ask one.
-
-What your agent reads when it works (logs, files in the folder you shared, the configuration) goes to the
-service of whoever makes the engine: for Claude Code, Anthropic. The Agent page and the agent's window say
-so.
-
-The system journal is off limits to the agents unless the owner sets `torq agent journal true`. Turning
-that on gives every agent account, and so every program run as it, read access to every service's log, so
-it is off by default.
-
-### opencode instead
-
-opencode is open-source, so there is nothing to allow first (x86_64 machines only):
-
-```text
-alice@torq# set torq agent tools opencode
-alice@torq# set torq agent engine opencode
-alice@torq# commit
-```
-
-TorqOS gives it its settings itself, in your agent's account only (a copy of opencode you run as yourself is
-not touched): it asks Anthropic's models through TorqOS's model proxy, which records each request, and it
-has TorqOS's tools. **It needs your Anthropic API key, which you keep as a TorqOS secret**: TorqOS adds it to
-your agent's requests to Anthropic, and your agent never sees it. Give it once, at a terminal (or on the
-Secrets page of TorqOS Settings, "Use it as the Anthropic API key"):
+Then each person gives their API key once, **as a TorqOS secret**: TorqOS adds it to their agent's requests, and
+the agent never sees it. At a terminal (or on the Secrets page of TorqOS Settings):
 
 ```text
 alice@torq> request system secret set anthropic user alice
 alice@torq> request system secret allow anthropic model anthropic user alice
 ```
 
-The first asks for the key twice, where it cannot be seen; the second says it is the key of your agent's model.
-`show system secrets` then lists it as "Anthropic API key … for alice's agent's model". An administrator can keep
-one for the machine instead (`request system secret set shared`, `allow shared model anthropic`, then `allow shared
-agent <person>` for each person whose agent may use it); your own comes first. Without one, your agent says
-"opencode got no answer from its model. Most often that is because TorqOS has no Anthropic API key for your agent
-yet …", and `show system agent activity` shows each request it was not passed on. A key you delete stops being used
-within 30 seconds. There is no plain `opencode` command; at a terminal it is `torq agent run --share <a folder of
-yours> -- opencode`.
+(the provider's word in both places: `openai`, `openrouter` or `custom`). The first asks for the key twice, where it
+cannot be seen; the second says it is the key of your agent's model. `show system secrets` then lists it. An
+administrator can keep one for the machine instead (`request system secret set shared`, `allow shared model
+anthropic`, then `allow shared agent <person>` for each person whose agent may use it); your own comes first.
+Without one, your agent says what to type, and `show system agent activity` shows each request it was not passed
+on. A key you delete stops being used within 30 seconds.
+
+What your agent reads when it works (the configuration, logs, command output, files you let it read) goes to the
+service you chose. The Agent page and the agent's window say which.
+
+The system journal is off limits to the agents unless the owner sets `torq agent journal true`. Turning
+that on gives every agent account, and so every program run as it, read access to every service's log, so
+it is off by default.
 
 ### A model on this machine
 
-opencode can ask a model that runs on the machine itself instead: no account, no key, and nothing of what your
+The agent can ask a model that runs on the machine itself instead: no account, no key, and nothing of what your
 agent asks leaves the machine. TorqOS knows two (only these names are taken):
 
 | Name | Model | Download | Memory while it runs |
@@ -90,9 +70,8 @@ agent asks leaves the machine. TorqOS knows two (only these names are taken):
 | `qwen2.5-coder-1.5b-instruct-q4km` | Qwen2.5 Coder 1.5B Instruct (Apache-2.0) | 1.1 GB | 2 to 3 GB, at most 4 GB |
 
 ```text
-alice@torq# set torq agent tools opencode
-alice@torq# set torq agent engine opencode
 alice@torq# set torq agent local model qwen3-4b-instruct-2507-q4km
+alice@torq# set torq agent provider local
 alice@torq# commit
 ```
 
@@ -102,22 +81,15 @@ system from then on (`delete torq agent local model` takes it away at the next c
 while it runs: it has no network at all.
 
 It runs as an account of its own, `torq-llm`, and listens on this machine only, in a place only the model proxy
-can reach. Your agent asks it through the proxy, which records each request as it records Anthropic's: `show
-system agent activity` and the Activity page show your agent's conversations with it, the model named as "the
-local model, on this machine". Your agent cannot reach it any other way.
+can reach. Your agent asks it through the proxy, which records each request: `show system agent activity` and the
+Activity page show your agent's conversations with it, the model named as "the local model, on this machine". Your
+agent cannot reach it any other way. `torq agent local threads <n>`, `context <tokens>` (16384 by default) and
+`memory <size>` (its limit, `8G`) are the rest.
 
-opencode starts each conversation with the local model where one is set, and can still be asked to use
-Anthropic's within one (with your key, as above). To start with Anthropic's instead: `set torq agent opencodeModel
-anthropic`. `torq agent local threads <n>` (how many of the processor's threads it uses), `context <tokens>`
-(how much of a conversation it holds, 16384 by default) and `memory <size>` (its limit, `8G`) are the rest.
-
-On the processor alone a model is slow. On TorqOS's check host, a processor without AVX2, the 4B model reads about
-13 tokens a second and writes about 6: opencode's first question, which carries its instructions and the
-description of every tool (about 7,000 tokens), takes some eight minutes before the first word. TorqOS's build of
-llama.cpp uses the fastest instructions the processor has (AVX2, AVX-512), so a recent laptop is faster; how much
-has not been measured yet. The smaller model is faster and less able. One question is answered at a time, for every
-person's agent on the machine. Your agent cannot choose or change its model: like everything under `torq`, that is
-a person's, at a terminal.
+On the processor alone a model is slow: on TorqOS's check host the 4B model reads about 13 tokens a second and
+writes about 6. A recent laptop with AVX2 or AVX-512 is faster; how much has not been measured yet. One question is
+answered at a time, for every person's agent on the machine. Your agent cannot choose or change its model: like
+everything under `torq`, that is a person's, at a terminal.
 
 ## Ask your agent
 
@@ -135,17 +107,31 @@ one has asked anything in it for 30 days (below): a
 stop, closing the window, or a restart of the machine continues it. Only you can reach your agent: its
 socket is yours, and it answers no one else, root included.
 
+## What your agent can do
+
+- **Look at the machine** with TorqOS's own tools: the configuration, alarms, the record of changes, the hardware,
+  NixOS's documentation of a setting, and the system's log where the owner allows it.
+- **Run commands** in its own sandbox: as its own account, with the system read-only, your home and every other
+  person's out of sight, its own `/tmp`, no `sudo`, and its network closed but for TorqOS's model proxy. A command
+  is stopped after 30 seconds or a megabyte of output, and **Ctrl-C** (or Stop) ends it at once.
+- **Your files, only with your yes.** Your agent cannot see your home at all. When it wants to read or change a
+  file there, it asks: `torq ask` shows the file, why it asks and, for a change, every line it would remove and
+  add, then `Allow? [y/N]`; the agent's window and its panel item show the same with **Allow** and **Deny**. Only on
+  your yes does *your own* program read or change that one file, and hand the result back. Folders where keys,
+  sign-ins and TorqOS's own settings live (`~/.ssh`, `~/.gnupg`, `~/.config/torq` and the like) are refused without
+  asking you. With no terminal to ask at (`torq ask` in a script), the answer is no.
+- **Change the system only by proposing**: a file in `/etc` or TorqOS's configuration is never edited directly; the
+  agent proposes the change, and it waits for you (below).
+
 ## What your agent keeps, and how much
 
-Your agent's engine writes down every conversation in your agent's home (`/var/lib/torq-agent-<you>`), with its
-sign-in, its settings and whatever it downloads or makes there. Two settings keep that from growing without end;
-both are an administrator's, and no agent can propose them:
+Your agent keeps your conversation in its own records, and whatever it makes in its home
+(`/var/lib/torq-agent-<you>`). Two settings keep that from growing without end; both are an administrator's, and
+no agent can propose them:
 
 - **`torq agent history days`** (30 by default, 1 to 365): a conversation no one has touched for that long is
-  deleted. Claude Code deletes its own (TorqOS sets its `cleanupPeriodDays`, in the settings your agent's account
-  cannot change; it looks at most once a day, a few seconds after it starts). opencode has no such setting, so
-  your agent's service deletes opencode's old conversations when it starts, with opencode's own commands. The
-  conversation you are in is not deleted while you use it: each question touches it.
+  deleted, and the next question starts a new one. The conversation you are in is not deleted while you use it:
+  each question touches it.
 - **`torq agent home limit`** (`10G` by default; a number and M, G or T, at least `100M`; or `off`): the most your agent's
   home may hold. Past it, what your agent writes there fails; deleting still works. It is a limit of the disk's
   own (btrfs, which TorqOS installs): your agent's home is a subvolume of its own, made when the machine starts,
@@ -155,48 +141,42 @@ both are an administrator's, and no agent can propose them:
 ```text
 alice@torq> show system agent
 Your agent:   torq-agent-alice (an account of its own: it proposes, you apply)
-What answers: Claude Code · what it reads goes to Anthropic
+What answers: claude-sonnet-5-5 · what it reads goes to Anthropic
 Its home:     /var/lib/torq-agent-alice
   Space:      1.2 GB used of its limit of 10 GB (`torq agent home limit`)
   History:    A conversation no one has touched for 30 days is deleted (`torq agent history days`)
-What it did: show system agent activity
+What it did:  show system agent activity
 ```
 
-The Agent page shows the same under **What it keeps**. When the home is full your agent asks its engine nothing
+The Agent page shows the same under **What it keeps**. When the home is full your agent asks its model nothing
 and says so: "Your agent's home is full: it holds all its limit allows, 10 GB …", with what to do: **Forget** the
 conversation, wait for old ones to go, have an administrator raise the limit (`set torq agent home limit 20G`,
-`commit`), or look at what it keeps (`torq agent run -- du -sh .[!.]* *`). A home made before this version of
-TorqOS is made one at the machine's next start; until then, and wherever the limit is set and cannot be put in
-place, your agent does not run and says why (and what an administrator can do). `torq agent home limit off` means
-no limit, and no quota at all.
+`commit`), or look at what it keeps (`torq agent run -- du -sh .[!.]* *`). Wherever the limit is set and cannot be
+put in place, your agent does not run and says why (and what an administrator can do). `torq agent home limit off`
+means no limit, and no quota at all.
 What the model proxy records of what your agent asked (below) is kept apart, with a size of its own.
 
-## `claude`, in a terminal
+## Projects: coding tools, isolated
 
-Typing `claude` in a terminal starts Claude Code **as your agent**, with the folder you are in shared with
-it. It sees that folder and its own account's home, and nothing else of yours. Whatever you type after
-`claude` is passed on to it.
+Claude Code, opencode and other coding tools are yours to install and run in your own account; TorqOS does not take
+them over. When you want one to work on a project without reaching the rest of your files, your keys or the
+machine, give it a **project**: a folder of yours, run in a micro-VM of its own that sees only that folder:
 
-In your home folder itself, outside your home, or in a hidden folder of your home (`~/.ssh`, `~/.config`:
-keys and settings live there) nothing is shared: it says so in one line and works in the agent's own
-folder. The spelled-out form is `torq agent run --share <a folder of yours> -- claude`; `torq agent run`
-starts any other program as your agent the same way. Turn the short form off with `set torq agent
-plainCommand false`. A Claude Code you installed in your own account is found first, and runs as you,
-outside the agent's sandbox.
+```text
+alice@torq# set users alice agent project myapp folder /home/alice/src/myapp
+alice@torq# commit
+alice@torq> torq ai claude-code myapp
+```
 
-Each time it starts, TorqOS links its own tools into Claude Code: a set named `torqos` (read the machine's
-alarms, its record of changes, configuration, logs and hardware; propose a change) and a short guide to
-how this machine is configured. Your other Claude Code settings are left as they were. Claude Code's own
-"skip permissions" mode is safe to use here: there is nothing it can apply.
+(Projects are being built; this page says more as they land.)
 
 ## Instructions for your agent
 
 A text of your own that your agent is always given: how you like answers, what to explain, what never to
 do. `torq agent instructions` shows it, `torq agent instructions edit` opens it in your editor, `torq
 agent instructions clear` removes it; the Agent page has **Edit…**. It lives in your home
-(`~/.config/torq/agent-instructions.md`, at most 16 KiB), where your agent cannot write, so nothing it
-reads can change what you told it. Claude Code is handed them as a file only your agent can read, never on
-its command line (which every account of the machine can see).
+(`~/.config/torq/agent-instructions.md`, at most 16 KiB), where your agent cannot write or read it, so nothing it
+reads can change what you told it. Your own program sends it with each question.
 
 ## On the desktop: the panel, its window, and the Agent page
 
@@ -213,9 +193,9 @@ deleted), and **Review** for each proposal. There is one window for you: opening
 one that is open.
 
 **The Agent page** of TorqOS Settings shows what your agent is: your agent account and whether its
-service is on this machine, what answers and how to sign it in, your instructions for it with **Edit…**,
+service is on this machine, which model answers and how its key is kept, your instructions for it with **Edit…**,
 how long the conversation is with **Forget…**, and buttons to its window and to Proposals. Choosing the
-engine is a change to the system like any other: the page's buttons put the line in your draft, and you
+model is a change to the system like any other: the page's buttons put the line in your draft, and you
 commit it from *Your Changes*, recorded, undoable, with your approval. (`set torq agent people …` adds a
 person, except the first time: until the list is written its default is you, the owner, and the first `set`
 replaces that, so name yourself too.)
@@ -255,8 +235,8 @@ the sockets programs on one machine use among themselves, nor by a signal). Your
 at all. This needs Linux 6.12 or later, which TorqOS has; on an older kernel nothing runs as your agent, and it
 says so.
 
-- **Its model.** When your agent asks its model (Claude, for Claude Code), the request goes through the
-  proxy, which passes it on unchanged, your sign-in included, and keeps none of your sign-in. It writes
+- **Its model.** Every request your agent makes of its model goes through the proxy, which adds your API key
+  (your agent never has it) and passes it on. It writes
   down what happened: when, which model, how many tokens, what was new in the conversation (your question,
   or what each tool returned) and what the model answered (its words, and each tool it called).
 - **Sites.** A program run as your agent reaches a site only as HTTPS, through the proxy, and only if the
@@ -274,8 +254,8 @@ says so.
 
 - **The whole web** is one setting, off by default: `set torq agent network web true`. Your agent can then
   read any website, and send anything it can read to any website; the record shows only which sites it
-  reached. Off, a request that would have Anthropic's service reach the internet for your agent is refused:
-  Claude Code's own web search and page fetching, the service's other tools, and MCP servers a request names.
+  reached. Off, a request that would have the model's service reach the internet for your agent is refused: the
+  service's own tools (web search, page fetching and the like) and MCP servers a request names.
 
 **The record** is kept for you in `/var/lib/torq-model-proxy/<you>/`, a file for each day, one line for
 each request. You can read it; no one else can but an administrator acting as root, and no agent can read
@@ -312,19 +292,6 @@ as it sent them: a program could give a conversation any id and begin it with an
 
 When a site is refused, your agent is told only that it was refused and that you decide. How to allow a site is
 for you: each refused site is listed in `show system agent activity` with the command that allows it.
-
-Two things to know about Claude Code:
-
-- Its **claude.ai connectors** (Gmail, Google Calendar, Google Docs and the like) run at Anthropic, not on
-  this machine: they act in your accounts there, and your agent only sees what they return. With your
-  agent's network as it is, they do not work for your agent. Opening them means the owner lists two sites:
-  `api.anthropic.com` and `mcp-proxy.anthropic.com` (`set torq agent network hosts …`). Listing
-  `api.anthropic.com` also lets a program run as your agent reach its model directly, past the record: what
-  it asks that way is not in `show system agent activity`. The Agent page says the same.
-- **Signing in** from inside the agent's account has not been tried since this was built. If `/login`
-  does not finish, an administrator can allow `api.anthropic.com` while you sign in (`set torq agent network
-  hosts api.anthropic.com`, `commit`) and take it off again after (`delete torq agent network hosts
-  api.anthropic.com`).
 
 Your agent cannot change any of these settings: no agent can propose them.
 
@@ -399,8 +366,14 @@ The panel's dialog has not been tried on a real machine yet.
 
 ## If you used an earlier version
 
-TorqOS once had a small agent of its own (`torq doctor`, `torq agent propose`, the settings under `torq
-agent doctor` and `torq agent model`, and "trusting" the agent for a while with `request system agent
+Until ADR-064 (December 2026) the agent was a coding tool TorqOS ran for you (`torq agent engine claude-code` or
+`opencode`, `torq agent tools`, and a `claude` command of TorqOS's own). Those settings are gone: a configuration that
+still sets one is refused, with the line that deletes it (`delete torq agent engine`, `delete torq agent tools`,
+`delete torq agent plainCommand`, `delete torq agent opencodeModel`). Choose a provider and model instead (above);
+Claude Code and opencode are yours to install in your own account, or to run in a project.
+
+Before that, TorqOS had a first small agent (`torq doctor`, `torq agent propose`, the settings under `torq
+agent doctor` and the old `torq agent model` group, and "trusting" the agent for a while with `request system agent
 trust`). All of that is gone. `torq doctor` and `torq agent propose` now say so in one line: ask your
 agent instead, with `torq ask`.
 
@@ -415,7 +388,8 @@ alice@torq# delete torq agent doctor
 alice@torq# commit
 ```
 
-(`delete torq agent model` the same way, if the refusal names it; delete only what it names.) The same
+(An old `torq agent model` group of settings is deleted the same way: `delete torq agent model`, then set the new
+one. Delete only what the refusal names.) The same
 lines work once the machine already runs the new TorqOS, for example when its configuration came from a
 repository that still had the setting.
 

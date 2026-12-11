@@ -196,13 +196,13 @@ One consistent deletion, so nothing dead is left behind.
 ### Phase 4.5: TorqOS as the internal API-only harness + Projects MVP (ADR-064, ADR-062; owner decision 2026-12-10)
 Simplifies the internal OS agent before building the desktop AI dock, and cleanly separates the internal assistant
 from normal NixOS user space (`claude`, `opencode`, Paseo) and opt-in Project micro-VMs.
-- [ ] **Internal API-only agent (ADR-064):** `torq-agent-service` runs TorqOS's own Rust API-only loop (Anthropic,
+- [x] **Internal API-only agent (ADR-064):** (built 2026-12-10 on `work/adr-064-internal-agent`: wire, proxy, agent, cli, settings, modules, docs; crates' unit tests pass; VM tests being rewritten; no full check yet.) `torq-agent-service` runs TorqOS's own Rust API-only loop (Anthropic,
       OpenAI-compatible, local `torq-llm`) through `torq-model-proxy` using API keys in TorqOS Secrets (`torq agent
       provider`, `torq agent model`, optional `torq agent endpoint`). Removes Claude Code and opencode subprocess
       bridges, per-agent opencode TCP port fencing (`7810-7999`), and plain `claude` PATH hijacking (`torq agent
       plainCommand`). Keeps `torq-mcp`, `torq-model-proxy`, `torq-llm`, `torq-check`, btrfs home quotas, standing
       instructions, and `torq ask` / desktop UIs.
-- [ ] **Internal agent tools:** OS tools (`agent/src/tools.rs`) + bounded sandbox shell (`run_command`) + file
+- [x] **Internal agent tools:** (built with it; `torq ask` prompts y/N, the window and applet show a dialog.) OS tools (`agent/src/tools.rs`) + bounded sandbox shell (`run_command`) + file
       view/edit (`read_file`, `edit_file`: direct in agent home/tmp; person-asked `FileRequest`/`FileResponse` over
       `/run/torq-agent/<person>.sock` for `/home/<person>` files, keeping `ProtectHome=true` intact).
 - [ ] **Projects MVP (ADR-062 amended, ADR-063 dropped):** rebase `work/agent-projects`, strip plain `claude` /
