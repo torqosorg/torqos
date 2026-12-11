@@ -429,7 +429,10 @@ fn sweep(procs: &Path) {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    eprintln!("torq-agent-service: what a command left running could not all be ended");
+    // Not all ended: the service ends, and systemd's stop takes the unit's whole control group with it. The next
+    // connection starts it afresh (the security reader, 2026-12-10: no turn goes on beside what a command left).
+    eprintln!("torq-agent-service: what a command left running could not all be ended; ending the service, and its unit with it");
+    std::process::exit(1);
 }
 
 fn left_in(procs: &Path, me: u32) -> Vec<rustix::process::Pid> {

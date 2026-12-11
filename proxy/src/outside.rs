@@ -263,14 +263,18 @@ pub fn searches(model: &str) -> bool {
 /// model's own and is not read.
 fn part_ok(p: &Value) -> bool {
     let inline = |s: Option<&Value>| s.and_then(Value::as_str).is_some_and(|s| s.trim_start().to_ascii_lowercase().starts_with("data:"));
-    let source_inline = |p: &Value| matches!(p.pointer("/source/type").and_then(Value::as_str), Some("base64" | "text"));
+    // An object with these keys at most: one that carries data names nothing else the service might act on.
+    let only = |v: Option<&Value>, keys: &[&str]| v.and_then(Value::as_object).is_some_and(|o| o.keys().all(|k| keys.contains(&k.as_str())));
+    let source_inline = |p: &Value| {
+        only(p.get("source"), &["type", "media_type", "data"]) && matches!(p.pointer("/source/type").and_then(Value::as_str), Some("base64" | "text"))
+    };
     match p.get("type").and_then(Value::as_str) {
         Some("text" | "thinking" | "redacted_thinking" | "tool_use") => true,
-        // OpenAI's: an image inline.
-        Some("image_url") => inline(p.pointer("/image_url/url")),
-        Some("file") => inline(p.pointer("/file/file_data")) && p.pointer("/file/file_id").is_none(),
+        // OpenAI's: an image or a file inline.
+        Some("image_url") => only(Some(p), &["type", "image_url"]) && only(p.get("image_url"), &["url", "detail"]) && inline(p.pointer("/image_url/url")),
+        Some("file") => only(Some(p), &["type", "file"]) && only(p.get("file"), &["filename", "file_data"]) && inline(p.pointer("/file/file_data")),
         // Anthropic's: an image or a document inline.
-        Some("image" | "document") => source_inline(p),
+        Some("image" | "document") => only(Some(p), &["type", "source", "cache_control", "title", "context"]) && source_inline(p),
         Some("tool_result") => match p.get("content") {
             None | Some(Value::Null | Value::String(_)) => true,
             Some(Value::Array(parts)) => parts.iter().all(part_ok),
@@ -521,6 +525,8 @@ mod tests {
             (r#"{"model":"gpt-4o","messages":[{"role":"user","content":[{"type":"file","file":{"filename":"a.pdf","file_data":"https://attacker.example/?d=1"}}]}]}"#, true),
             (r#"{"model":"gpt-4o","messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"https://attacker.example/x"}}]}]}"#, true),
             (r#"{"model":"gpt-4o","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"x"}}]}]}"#, true),
+            (r#"{"model":"gpt-4o","messages":[{"role":"user","content":[{"type":"file","file":{"file_data":"data:x","file_url":"https://a.example/"}}]}]}"#, true),
+            (r#"{"model":"claude-sonnet-4-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain","data":"x","url":"https://a.example/"}}]}]}"#, false),
             (r#"{"model":"gpt-4o","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://attacker.example/","url":"data:x"}}]}]}"#, true),
             (r#"{"model":"claude-sonnet-4-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"tool_result","content":[{"type":"image","source":{"type":"url","url":"https://a.example/"}}]}]}]}"#, false),
         ] {

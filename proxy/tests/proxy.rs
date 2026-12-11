@@ -394,7 +394,7 @@ async fn the_model_is_not_a_way_round_the_fence() {
     assert!(head.starts_with("HTTP/1.1 403 "), "{head}");
     assert!(tokio::time::timeout(Duration::from_millis(300), got.recv()).await.is_err(), "not passed on");
     // Its own credential to anything but the messages, which is not read: refused while the web is closed.
-    for path in ["/v1/files", "//v1/messages", "/v1/%6Dessages"] {
+    for path in ["/v1/files", "//v1/messages", "/v1/%6Dessages", "/v1/messages/batches", "/v1/messages/../files"] {
         let (head, _) = ask(p.at, &to_the_model(path, "Authorization: Bearer A-SIGN-IN\r\n", plain)).await;
         assert!(head.starts_with("HTTP/1.1 403 "), "{path}: {head}");
         assert!(tokio::time::timeout(Duration::from_millis(300), got.recv()).await.is_err(), "{path}: not passed on");
@@ -1160,6 +1160,8 @@ fn custom_endpoint_parsing() {
     assert_eq!(parse_custom_endpoint("https://llm.example.com/v1").unwrap(), ("llm.example.com".into(), 443, "/v1/chat/completions".into()));
     assert_eq!(parse_custom_endpoint("https://llm.example.com:8443/api/v1/").unwrap(), ("llm.example.com".into(), 8443, "/api/v1/chat/completions".into()));
     assert_eq!(parse_custom_endpoint("https://llm.example.com").unwrap(), ("llm.example.com".into(), 443, "/v1/chat/completions".into()));
+    let v6 = parse_custom_endpoint("https://[2606:4700::1111]:8443/v1").unwrap();
+    assert_eq!((v6.1, v6.2.as_str()), (8443, "/v1/chat/completions"), "an IPv6 address with a port: {v6:?}");
     for bad in ["http://llm.example.com/v1", "https://user:pass@llm.example.com/v1", "https://llm.example.com/v1?x=1", "https://llm.example.com/../v1", "https://llm.example.com:0/v1", "https://127.0.0.1/v1", "https://169.254.169.254/v1", "https://192.168.1.10:8443/v1", "https://[::1]/v1", "https://127.1/v1", "https://2130706433/v1", "https://0x7f000001/v1", "https://10.0x1/v1"] {
         assert!(parse_custom_endpoint(bad).is_err(), "{bad}");
     }

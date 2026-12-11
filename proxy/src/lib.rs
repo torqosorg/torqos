@@ -152,7 +152,7 @@ pub fn parse_custom_endpoint(url: &str) -> Result<(String, u16, String), String>
         None => (rest, ""),
     };
     let (host_raw, port) = match authority.rsplit_once(':') {
-        Some((h, p)) if !h.contains(']') && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+        Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
             let port: u16 = p.parse().ok().filter(|&p| p > 0).ok_or_else(|| format!("custom_endpoint {url:?}: invalid port {p:?}"))?;
             (h, port)
         }
@@ -570,9 +570,11 @@ impl Proxy {
         // Whether it asks for TorqOS's key (ADR-059): only a request for the model's messages, carrying the placeholder.
         let keyed = key::asks_for_ours(&parts.headers) && key::for_the_model(&parts.method, &path);
         // A credential of its own (a person's sign-in, `torq agent run -- claude`) while the web is closed: only to the
-        // model's messages, which are read and judged below; anything else asked of the service with it (its files, a
-        // path spelled otherwise) is not read, so not passed (the security reader, 2026-12-10).
-        if !self.policy.web && !messages && !keyed && own_credential(&parts.headers) {
+        // model's messages and their count (`key::for_the_model`, exactly), which are read and judged below; anything else
+        // asked of the service with it (its files, a batch, whose requests are not judged, a path spelled otherwise) is not
+        // read, so not passed (the security readers, 2026-12-10). TorqOS's placeholder alone is no credential.
+        let placeholder_only = key::asks_for_ours(&parts.headers) && !parts.headers.contains_key(hyper::header::AUTHORIZATION);
+        if !self.policy.web && !key::for_the_model(&parts.method, &path) && own_credential(&parts.headers) && !placeholder_only {
             return self.refuse_own_credential(line, permit, false);
         }
         // What it asks the model's service to reach (ADR-059, amended 2026-11-18): while the agents' web is closed, a

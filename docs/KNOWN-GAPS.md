@@ -2330,9 +2330,9 @@ Its §5 lists claims without a test.
      code, no longer used by any command; to be removed in a cleanup.
    - **Not seen on the laptop or a desktop**: the window's and applet's file dialogs are type-checked only.
    - **After the security reader's round (2026-12-10, ad42dd4), still open:**
-     - A file request's check and its write are two steps by name (`create_dir_all`, the temporary file, the rename):
-       another account able to write a folder in the person's home could swap in a link between them. The agent
-       cannot make links in the home. `openat2` with `RESOLVE_BENEATH` would close it (finding #13).
+     - (Closed in the third round: a file request is carried out by handle beneath the home along the path the check
+       judged, `openat2` with no link followed, so a folder swapped for a link between the question and the yes, which
+       an agent with a shared folder, `torq agent run --share`, could do, makes it fail.)
      - The custom endpoint is judged by its address only where it is written in numbers; a name that resolves to
        this machine or the LAN is not refused (an administrator's setting).
      - On the Anthropic route a request carrying a credential of its own (not TorqOS's placeholder: a person's sign-in
@@ -2355,4 +2355,14 @@ Its §5 lists claims without a test.
        own folder back to 0700 at each load and save; the agent's account owns nothing else of note.
      - TorqOS's own tools (torqcli, its Nix) run with a home in the service's state, out of every command's reach, and
        read no Nix user settings; anything else read from the agent's home by a program the service runs is not
-       guarded this way.
+       guarded this way. Their caches count against what the service keeps (`torq agent home limit`'s small one);
+       full, the conversation is not saved.
+   - **After the third reader's round (2026-12-10), still open:**
+     - While the web is closed, a credential of the agent's own reaches only `POST /v1/messages` and its token count;
+       Anthropic's batches with one are refused. With TorqOS's placeholder, a batch passes as it came and the service
+       refuses the placeholder.
+     - The sweep after a command kills by process number, read from the unit's control group just before: a number
+       reused in between could be another process of the same account. Not ended after 200 passes, the service ends
+       itself and systemd's stop takes the control group.
+     - A custom endpoint named `localhost` or a name that resolves to this machine is not refused (a name is judged
+       by what it is).

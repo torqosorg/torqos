@@ -19,8 +19,8 @@ use torq_wire::agent::{runs_as_person, sensitive_home_path, FileOp, MAX_FILE_BYT
 /// A request checked: the file as named, where it really is, and what is there now.
 #[derive(Debug)]
 pub struct Checked {
-    /// Where to act: the canonical folder and the file's name in it.
-    target: PathBuf,
+    /// The home, every link resolved: where each step of the doing starts (`folder_of`).
+    home: PathBuf,
     /// The path relative to the home, as shown to the person (`~/<rel>`).
     pub rel: String,
     /// Where it really is, relative to the home (every link resolved): said where it is not `rel`.
@@ -113,7 +113,7 @@ pub fn check(home: &Path, op: FileOp, req_path: &str, old_text: Option<&str>, ne
         if meta.is_none() {
             bail!("~/{named} is not there");
         }
-        return Ok(Checked { target, real: real_rel.clone(), rel: named, current: None, mode: None });
+        return Ok(Checked { home: home_canon.clone(), real: real_rel.clone(), rel: named, current: None, mode: None });
     }
     let old = old_text.unwrap_or("");
     let new = new_text.unwrap_or("");
@@ -124,7 +124,7 @@ pub fn check(home: &Path, op: FileOp, req_path: &str, old_text: Option<&str>, ne
         if !old.is_empty() {
             bail!("~/{named} is not there, so there is nothing to replace in it");
         }
-        return Ok(Checked { target, real: real_rel.clone(), rel: named, current: None, mode: None });
+        return Ok(Checked { home: home_canon.clone(), real: real_rel.clone(), rel: named, current: None, mode: None });
     };
     let mode = m.permissions().mode();
     if mode & 0o111 != 0 {
@@ -133,26 +133,30 @@ pub fn check(home: &Path, op: FileOp, req_path: &str, old_text: Option<&str>, ne
     if old.is_empty() {
         bail!("~/{named} is already there: your agent may change a piece of it it names exactly, never replace it whole");
     }
-    let current = read_for_edit(&target, &named)?;
+    let current = read_for_edit(open_plain(&target, &named)?, &named)?;
     match current.matches(old).count() {
         0 => bail!("the text your agent wants to replace is not in ~/{named}"),
         1 => {}
         n => bail!("the text your agent wants to replace is in ~/{named} {n} times: it must name one place"),
     }
-    Ok(Checked { target, real: real_rel.clone(), rel: named, current: Some(current), mode: Some(mode & 0o7777) })
+    Ok(Checked { home: home_canon.clone(), real: real_rel.clone(), rel: named, current: Some(current), mode: Some(mode & 0o7777) })
+}
+
+/// A file, opened with no link followed and nothing waited for: by name at the check, by handle at the doing.
+fn open_plain(path: &Path, shown: &str) -> Result<std::fs::File> {
+    use rustix::fs::OFlags;
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(path)
+        .with_context(|| format!("opening ~/{shown}"))
 }
 
 /// A file to be edited, read whole and as it is: refused if it is larger than an edit may be or is not UTF-8 text, so
 /// that what is written back is the file with one place changed, and nothing else of it altered or cut (the security
 /// reader, 2026-12-10).
-fn read_for_edit(path: &Path, shown: &str) -> Result<String> {
-    use rustix::fs::OFlags;
-    use std::os::unix::fs::OpenOptionsExt;
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
-        .open(path)
-        .with_context(|| format!("opening ~/{shown}"))?;
+fn read_for_edit(f: std::fs::File, shown: &str) -> Result<String> {
     anyhow::ensure!(f.metadata()?.is_file(), "~/{shown} is not a plain file");
     let mut buf = Vec::new();
     f.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut buf)?;
@@ -160,14 +164,7 @@ fn read_for_edit(path: &Path, shown: &str) -> Result<String> {
     String::from_utf8(buf).map_err(|_| anyhow::anyhow!("~/{shown} is not plain text (UTF-8): your agent may not edit it"))
 }
 
-fn read_plain(path: &Path, shown: &str) -> Result<String> {
-    use rustix::fs::OFlags;
-    use std::os::unix::fs::OpenOptionsExt;
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
-        .open(path)
-        .with_context(|| format!("opening ~/{shown}"))?;
+fn read_plain(f: std::fs::File, shown: &str) -> Result<String> {
     anyhow::ensure!(f.metadata()?.is_file(), "~/{shown} is not a plain file");
     let mut buf = Vec::new();
     f.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut buf)?;
@@ -212,20 +209,56 @@ pub fn prompt_text(c: &Checked, op: FileOp, reason: &str, old_text: Option<&str>
     }
 }
 
-/// Carry out a checked request, as the person: read the file, or write the edit beside it under a name of its own
-/// and put it in place, keeping the file's permissions.
-pub fn execute(c: &Checked, op: FileOp, old_text: Option<&str>, new_text: Option<&str>) -> Result<String> {
-    use rustix::fs::OFlags;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    if op == FileOp::Read {
-        return read_plain(&c.target, &c.rel);
+/// How a step beneath the home is taken when the request is carried out: never by a link, never out of the home.
+fn beneath() -> rustix::fs::ResolveFlags {
+    use rustix::fs::ResolveFlags;
+    ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS
+}
+
+/// The folder of `real` (relative to `home`, as the check judged it), reached from the home one folder at a time by
+/// handle, no link followed: a folder swapped for a link between the question and the answer leads nowhere, and the
+/// request fails (the security reader, 2026-12-10). A folder not there is made, beneath the one before, where `make`.
+fn folder_of(home: &Path, real: &str, make: bool) -> Result<(rustix::fd::OwnedFd, String)> {
+    use rustix::fs::{mkdirat, openat2, Mode, OFlags};
+    let mut parts: Vec<&str> = real.split('/').filter(|p| !p.is_empty()).collect();
+    let name = parts.pop().context("no name")?.to_string();
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut dir = rustix::fs::open(home, flags, Mode::empty()).with_context(|| format!("opening your home {}", home.display()))?;
+    for part in parts {
+        dir = match openat2(&dir, part, flags, Mode::empty(), beneath()) {
+            Ok(d) => d,
+            Err(rustix::io::Errno::NOENT) if make => {
+                mkdirat(&dir, part, Mode::from_raw_mode(0o777))?;
+                openat2(&dir, part, flags, Mode::empty(), beneath())?
+            }
+            Err(e) => return Err(e).with_context(|| format!("~/{real}: a folder on the way is not where it was, or is a link now")),
+        };
     }
+    Ok((dir, name))
+}
+
+/// Carry out a checked request, as the person: read the file, or write the edit beside it under a name of its own
+/// and put it in place, keeping the file's permissions. Every step is taken by handle beneath the home, along the
+/// path the check judged (`folder_of`).
+pub fn execute(c: &Checked, op: FileOp, old_text: Option<&str>, new_text: Option<&str>) -> Result<String> {
+    use rustix::fs::{openat2, Mode, OFlags};
+    use std::os::unix::fs::PermissionsExt;
+    let open_file = |dir: &rustix::fd::OwnedFd, name: &str| -> Result<std::fs::File> {
+        let fd = openat2(dir, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty(), beneath())
+            .with_context(|| format!("opening ~/{}", c.rel))?;
+        Ok(std::fs::File::from(fd))
+    };
+    if op == FileOp::Read {
+        let (dir, name) = folder_of(&c.home, &c.real, false)?;
+        return read_plain(open_file(&dir, &name)?, &c.rel);
+    }
+    let (dir, name) = folder_of(&c.home, &c.real, c.current.is_none())?;
     let new = new_text.unwrap_or("");
     let updated = match &c.current {
         None => new.to_string(),
         Some(_) => {
             // Read again, now: what is written is the change to what is there, and the text must still be there once.
-            let now = read_for_edit(&c.target, &c.rel)?;
+            let now = read_for_edit(open_file(&dir, &name)?, &c.rel)?;
             let old = old_text.unwrap_or("");
             if now.matches(old).count() != 1 {
                 bail!("~/{} changed while you were asked: nothing was written", c.rel);
@@ -233,17 +266,11 @@ pub fn execute(c: &Checked, op: FileOp, old_text: Option<&str>, new_text: Option
             now.replacen(old, new, 1)
         }
     };
-    let dir = c.target.parent().context("no folder")?;
-    std::fs::create_dir_all(dir).with_context(|| format!("making the folder of ~/{}", c.rel))?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let tmp = dir.join(format!(".torq-edit-{}-{stamp}", std::process::id()));
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
-        .open(&tmp)
+    let tmp = format!(".torq-edit-{}-{stamp}", std::process::id());
+    let fd = openat2(&dir, tmp.as_str(), OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::from_raw_mode(0o600), beneath())
         .with_context(|| format!("writing beside ~/{}", c.rel))?;
+    let mut f = std::fs::File::from(fd);
     let written = (|| -> Result<()> {
         f.write_all(updated.as_bytes())?;
         if let Some(mode) = c.mode {
@@ -252,11 +279,11 @@ pub fn execute(c: &Checked, op: FileOp, old_text: Option<&str>, new_text: Option
         f.sync_all()?;
         // A new file is never put over one made meanwhile; a changed one replaces the file it was read from.
         let flags = if c.current.is_none() { rustix::fs::RenameFlags::NOREPLACE } else { rustix::fs::RenameFlags::empty() };
-        rustix::fs::renameat_with(rustix::fs::CWD, &tmp, rustix::fs::CWD, &c.target, flags)?;
+        rustix::fs::renameat_with(&dir, tmp.as_str(), &dir, name.as_str(), flags)?;
         Ok(())
     })();
     if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = rustix::fs::unlinkat(&dir, tmp.as_str(), rustix::fs::AtFlags::empty());
     }
     written.with_context(|| format!("writing ~/{}", c.rel))?;
     Ok(match c.current {
@@ -376,6 +403,28 @@ mod tests {
         assert!(execute(&c, FileOp::Edit, Some(""), Some("mine")).is_err());
         assert_eq!(std::fs::read_to_string(home.join("new.txt")).unwrap(), "made meanwhile");
         assert_eq!(std::fs::read_dir(&home).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".torq-edit")).count(), 0, "its temporary file gone");
+    }
+
+    /// A folder on the way swapped for a link after the person was asked (an agent with a shared folder can): the yes
+    /// leads nowhere, never into a folder the check would have refused.
+    #[test]
+    fn a_folder_swapped_for_a_link_after_the_question_leads_nowhere() {
+        let (_d, home) = home();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(home.join("proj/sub")).unwrap();
+        std::fs::write(home.join("proj/sub/keys.txt"), "one\n").unwrap();
+        std::fs::write(home.join(".ssh/keys.txt"), "one\n").unwrap();
+        let made = check(&home, FileOp::Edit, "~/proj/sub/authorized_keys", Some(""), Some("ssh-ed25519 AAAA")).unwrap();
+        let changed = check(&home, FileOp::Edit, "~/proj/sub/keys.txt", Some("one"), Some("two")).unwrap();
+        let read = check(&home, FileOp::Read, "~/proj/sub/keys.txt", None, None).unwrap();
+        std::fs::remove_dir_all(home.join("proj/sub")).unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh"), home.join("proj/sub")).unwrap();
+        assert!(execute(&made, FileOp::Edit, Some(""), Some("ssh-ed25519 AAAA")).is_err());
+        assert!(execute(&changed, FileOp::Edit, Some("one"), Some("two")).is_err());
+        assert!(execute(&read, FileOp::Read, None, None).is_err());
+        assert!(!home.join(".ssh/authorized_keys").exists());
+        assert_eq!(std::fs::read_to_string(home.join(".ssh/keys.txt")).unwrap(), "one\n");
+        assert_eq!(std::fs::read_dir(home.join(".ssh")).unwrap().count(), 1, "nothing left there");
     }
 
     /// The file changed after the person was asked: nothing is written.

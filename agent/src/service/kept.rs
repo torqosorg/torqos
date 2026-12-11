@@ -144,7 +144,9 @@ impl Kept {
     /// The folder put back to the service's alone (0700): a command can change a folder's mode though not write in it
     /// (Landlock does not judge that), and a mode opened to others would let another account write what is kept.
     fn own_folder(&self) {
-        let _ = std::fs::set_permissions(&self.dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        for dir in [self.dir.clone(), self.dir.join("tools-home")] {
+            let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        }
     }
 
     /// Persist `c` atomically (`O_NOFOLLOW`, `0600`).
