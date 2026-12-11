@@ -23,6 +23,8 @@ pub struct Checked {
     target: PathBuf,
     /// The path relative to the home, as shown to the person (`~/<rel>`).
     pub rel: String,
+    /// Where it really is, relative to the home (every link resolved): said where it is not `rel`.
+    real: String,
     /// What the file holds now (for an edit of an existing file), none for a new one.
     current: Option<String>,
     /// Its permission bits, kept on an edit.
@@ -111,7 +113,7 @@ pub fn check(home: &Path, op: FileOp, req_path: &str, old_text: Option<&str>, ne
         if meta.is_none() {
             bail!("~/{named} is not there");
         }
-        return Ok(Checked { target, rel: named, current: None, mode: None });
+        return Ok(Checked { target, real: real_rel.clone(), rel: named, current: None, mode: None });
     }
     let old = old_text.unwrap_or("");
     let new = new_text.unwrap_or("");
@@ -122,7 +124,7 @@ pub fn check(home: &Path, op: FileOp, req_path: &str, old_text: Option<&str>, ne
         if !old.is_empty() {
             bail!("~/{named} is not there, so there is nothing to replace in it");
         }
-        return Ok(Checked { target, rel: named, current: None, mode: None });
+        return Ok(Checked { target, real: real_rel.clone(), rel: named, current: None, mode: None });
     };
     let mode = m.permissions().mode();
     if mode & 0o111 != 0 {
@@ -131,13 +133,31 @@ pub fn check(home: &Path, op: FileOp, req_path: &str, old_text: Option<&str>, ne
     if old.is_empty() {
         bail!("~/{named} is already there: your agent may change a piece of it it names exactly, never replace it whole");
     }
-    let current = read_plain(&target, &named)?;
+    let current = read_for_edit(&target, &named)?;
     match current.matches(old).count() {
         0 => bail!("the text your agent wants to replace is not in ~/{named}"),
         1 => {}
         n => bail!("the text your agent wants to replace is in ~/{named} {n} times: it must name one place"),
     }
-    Ok(Checked { target, rel: named, current: Some(current), mode: Some(mode & 0o7777) })
+    Ok(Checked { target, real: real_rel.clone(), rel: named, current: Some(current), mode: Some(mode & 0o7777) })
+}
+
+/// A file to be edited, read whole and as it is: refused if it is larger than an edit may be or is not UTF-8 text, so
+/// that what is written back is the file with one place changed, and nothing else of it altered or cut (the security
+/// reader, 2026-12-10).
+fn read_for_edit(path: &Path, shown: &str) -> Result<String> {
+    use rustix::fs::OFlags;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(path)
+        .with_context(|| format!("opening ~/{shown}"))?;
+    anyhow::ensure!(f.metadata()?.is_file(), "~/{shown} is not a plain file");
+    let mut buf = Vec::new();
+    f.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut buf)?;
+    anyhow::ensure!(buf.len() <= MAX_FILE_BYTES, "~/{shown} is larger than {} KiB: your agent may not edit it", MAX_FILE_BYTES / 1024);
+    String::from_utf8(buf).map_err(|_| anyhow::anyhow!("~/{shown} is not plain text (UTF-8): your agent may not edit it"))
 }
 
 fn read_plain(path: &Path, shown: &str) -> Result<String> {
@@ -165,7 +185,7 @@ fn read_plain(path: &Path, shown: &str) -> Result<String> {
 /// that could draw on a terminal.
 pub fn prompt_text(c: &Checked, op: FileOp, reason: &str, old_text: Option<&str>, new_text: Option<&str>) -> String {
     let clean = crate::history::clean;
-    let p = clean(&c.rel);
+    let p = if c.real == c.rel { clean(&c.rel) } else { format!("{} (which is ~/{})", clean(&c.rel), clean(&c.real)) };
     let r = clean(reason);
     match op {
         FileOp::Read => format!("Your agent asks to READ ~/{p}\n  Why (the agent's words): {r}\nIts content goes to your agent, and to the model's service it asks."),
@@ -205,7 +225,7 @@ pub fn execute(c: &Checked, op: FileOp, old_text: Option<&str>, new_text: Option
         None => new.to_string(),
         Some(_) => {
             // Read again, now: what is written is the change to what is there, and the text must still be there once.
-            let now = read_plain(&c.target, &c.rel)?;
+            let now = read_for_edit(&c.target, &c.rel)?;
             let old = old_text.unwrap_or("");
             if now.matches(old).count() != 1 {
                 bail!("~/{} changed while you were asked: nothing was written", c.rel);
@@ -215,9 +235,8 @@ pub fn execute(c: &Checked, op: FileOp, old_text: Option<&str>, new_text: Option
     };
     let dir = c.target.parent().context("no folder")?;
     std::fs::create_dir_all(dir).with_context(|| format!("making the folder of ~/{}", c.rel))?;
-    let name = c.target.file_name().context("no name")?.to_string_lossy().into_owned();
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let tmp = dir.join(format!(".{name}.{}-{stamp}.torq-edit", std::process::id()));
+    let tmp = dir.join(format!(".torq-edit-{}-{stamp}", std::process::id()));
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -231,7 +250,9 @@ pub fn execute(c: &Checked, op: FileOp, old_text: Option<&str>, new_text: Option
             f.set_permissions(std::fs::Permissions::from_mode(mode))?;
         }
         f.sync_all()?;
-        std::fs::rename(&tmp, &c.target)?;
+        // A new file is never put over one made meanwhile; a changed one replaces the file it was read from.
+        let flags = if c.current.is_none() { rustix::fs::RenameFlags::NOREPLACE } else { rustix::fs::RenameFlags::empty() };
+        rustix::fs::renameat_with(rustix::fs::CWD, &tmp, rustix::fs::CWD, &c.target, flags)?;
         Ok(())
     })();
     if written.is_err() {
@@ -342,6 +363,19 @@ mod tests {
         // Reading a hidden file that is not sensitive is the person's to allow.
         assert!(check(&home, FileOp::Read, "~/.bashrc", None, None).is_ok());
         assert!(check(&home, FileOp::Read, &format!("~/{}", "a/".repeat(3000)), None, None).is_err(), "too long a path");
+    }
+
+    /// Not text, or a file made where a new one was to be, after the person was asked: nothing is written over it.
+    #[test]
+    fn nothing_but_one_place_of_a_text_file_is_ever_changed() {
+        let (_d, home) = home();
+        std::fs::write(home.join("bin.dat"), b"one \xff\xfe two").unwrap();
+        assert!(check(&home, FileOp::Edit, "~/bin.dat", Some("one"), Some("1")).is_err(), "not UTF-8: refused, not rewritten lossily");
+        let c = check(&home, FileOp::Edit, "~/new.txt", Some(""), Some("mine")).unwrap();
+        std::fs::write(home.join("new.txt"), "made meanwhile").unwrap();
+        assert!(execute(&c, FileOp::Edit, Some(""), Some("mine")).is_err());
+        assert_eq!(std::fs::read_to_string(home.join("new.txt")).unwrap(), "made meanwhile");
+        assert_eq!(std::fs::read_dir(&home).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".torq-edit")).count(), 0, "its temporary file gone");
     }
 
     /// The file changed after the person was asked: nothing is written.

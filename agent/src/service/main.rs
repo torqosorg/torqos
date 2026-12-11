@@ -121,6 +121,8 @@ struct Agent {
     schema: PathBuf,
     proxy_env: Vec<(String, String)>,
     kept: kept::Kept,
+    /// The home TorqOS's own tools run with (torqcli, its Nix): in the service's state, out of every command's reach.
+    tools_home: PathBuf,
     now: Mutex<Now>,
     procs: Option<PathBuf>,
     /// torq-agent-scope, beside this program: every command the agent runs is started through it.
@@ -276,7 +278,9 @@ impl Agent {
 
         let agent = self.clone();
         std::thread::spawn(move || {
-            let host = Machine { home: agent.home.clone() };
+            // TorqOS's own tools run with a home of their own, which no command of the agent's can write (it is in what
+            // the service keeps): nothing planted in the agent's home changes what torqcli or Nix read.
+            let host = Machine { home: agent.tools_home.clone() };
             let emit_out = out.clone();
             let ask_agent = agent.clone();
             let ask_cancel = cancel.clone();
@@ -411,11 +415,21 @@ impl Agent {
     }
 }
 
+/// Every process of the unit but the service killed, again and again until none is left: a process that keeps
+/// forking outlives one pass (the security reader, 2026-12-10). Bounded: at most 200 passes, about 2 seconds.
 fn sweep(procs: &Path) {
     let me = std::process::id();
-    for pid in left_in(procs, me) {
-        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+    for _ in 0..200 {
+        let left = left_in(procs, me);
+        if left.is_empty() {
+            return;
+        }
+        for pid in left {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
+    eprintln!("torq-agent-service: what a command left running could not all be ended");
 }
 
 fn left_in(procs: &Path, me: u32) -> Vec<rustix::process::Pid> {
@@ -473,6 +487,9 @@ fn build_agent(args: &[String]) -> Result<Agent> {
     };
     let state = std::env::var_os("STATE_DIRECTORY").context("no STATE_DIRECTORY (the unit's StateDirectory)")?;
     let kept = kept::Kept::new(Path::new(&state));
+    let tools_home = Path::new(&state).join("tools-home");
+    std::fs::create_dir_all(&tools_home).context("making the home of TorqOS's own tools")?;
+    std::fs::set_permissions(&tools_home, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     let generation = kept.generation();
     let conversation = kept.load(generation, cfg.history_days);
     let proxy_env = ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"]
@@ -494,6 +511,7 @@ fn build_agent(args: &[String]) -> Result<Agent> {
         schema: PathBuf::from(SCHEMA_PATH),
         proxy_env,
         kept,
+        tools_home,
         now: Mutex::new(Now { conversation, generation, asking: None }),
         procs: unit_procs(&format!("/torq-agent@{person}.service")),
         scope: std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("torq-agent-scope"))).filter(|p| p.is_file()),
@@ -577,6 +595,7 @@ mod tests {
             schema,
             proxy_env: vec![],
             kept,
+            tools_home: state.join("tools-home"),
             now: Mutex::new(Now { conversation, generation, asking: None }),
             procs: None,
             scope: None,

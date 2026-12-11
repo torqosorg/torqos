@@ -166,6 +166,14 @@ pub fn parse_custom_endpoint(url: &str) -> Result<(String, u16, String), String>
             return Err(format!("custom_endpoint {url:?}: {ip} is this machine, a link's own address or a private network's: not a model's service the agents may be sent to"));
         }
     }
+    // An address in numbers spelled otherwise (`127.1`, `2130706433`, `0x7f000001`), which the resolver reads as one: no
+    // name ends in a number, so a host whose last part is one is refused (the security reader, 2026-12-10).
+    let last = host.rsplit('.').next().unwrap_or("");
+    let lower = last.to_ascii_lowercase();
+    let hex = lower.strip_prefix("0x").is_some_and(|h| h.chars().all(|c| c.is_ascii_hexdigit()));
+    if host.parse::<std::net::IpAddr>().is_err() && (hex || (!last.is_empty() && last.chars().all(|c| c.is_ascii_digit()))) {
+        return Err(format!("custom_endpoint {url:?}: {host_raw:?} is an address in numbers spelled otherwise, not a host name"));
+    }
     let base = path_raw.trim_end_matches('/');
     if base.split('/').any(|s| s == "..") {
         return Err(format!("custom_endpoint {url:?}: path may not contain `..`"));
@@ -341,7 +349,7 @@ fn refusal(reaches: &outside::Reaches, closed: &[String], unread: Option<&str>) 
     })
 }
 
-/// Whether a request to an OpenAI-compatible route carries a credential of its own (`x-api-key` or `Authorization`) rather than TorqOS's
+/// Whether a request carries a credential of its own (`x-api-key` or `Authorization`) rather than TorqOS's
 /// placeholder. Since ADR-064 the agents ask their model only with the key TorqOS keeps: a credential an agent's
 /// account holds (a sign-in left from a coding tool once run as it, the security reader, 2026-12-10) is not passed on.
 fn own_credential(headers: &hyper::HeaderMap) -> bool {
@@ -350,14 +358,14 @@ fn own_credential(headers: &hyper::HeaderMap) -> bool {
 
 impl Proxy {
     /// A request to the model with a credential of its own: refused, and recorded.
-    fn refuse_own_credential(&self, mut line: activity::Request, permit: OwnedSemaphorePermit) -> Response<Passed> {
+    fn refuse_own_credential(&self, mut line: activity::Request, permit: OwnedSemaphorePermit, openai: bool) -> Response<Passed> {
         let why = "TorqOS: your agent asks its model only with the API key TorqOS keeps for it (a TorqOS secret it never sees). This request carried a credential of its own, and is not passed on.";
         line.outcome = Outcome::Refused;
         line.error = Some(why.into());
         let person = line.person.clone();
         self.recorder.write(&person, Line::Request(line));
         drop(permit);
-        openai_error(StatusCode::FORBIDDEN, "permission_error", why)
+        if openai { openai_error(StatusCode::FORBIDDEN, "permission_error", why) } else { anthropic_error(StatusCode::FORBIDDEN, "permission_error", why) }
     }
 }
 
@@ -561,6 +569,12 @@ impl Proxy {
         }
         // Whether it asks for TorqOS's key (ADR-059): only a request for the model's messages, carrying the placeholder.
         let keyed = key::asks_for_ours(&parts.headers) && key::for_the_model(&parts.method, &path);
+        // A credential of its own (a person's sign-in, `torq agent run -- claude`) while the web is closed: only to the
+        // model's messages, which are read and judged below; anything else asked of the service with it (its files, a
+        // path spelled otherwise) is not read, so not passed (the security reader, 2026-12-10).
+        if !self.policy.web && !messages && !keyed && own_credential(&parts.headers) {
+            return self.refuse_own_credential(line, permit, false);
+        }
         // What it asks the model's service to reach (ADR-059, amended 2026-11-18): while the agents' web is closed, a
         // request to the model's messages that asks the service to reach the network for the agent (its own tools, MCP
         // servers) is refused, whatever credential it carries; one that would get the key and cannot be read is too.
@@ -744,7 +758,7 @@ impl Proxy {
         }
         let keyed = key::asks_for_provider(&parts.headers, provider);
         if !keyed && own_credential(&parts.headers) {
-            return self.refuse_own_credential(line, permit);
+            return self.refuse_own_credential(line, permit, true);
         }
         let mut body = Sent::streamed(body);
         if !self.policy.web {

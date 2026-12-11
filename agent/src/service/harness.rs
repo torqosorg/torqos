@@ -557,62 +557,68 @@ fn edit_file_tool(cfg: &TurnConfig<'_>, args: &Value) -> Result<String> {
         return Ok(ans.content.unwrap_or_else(|| format!("Edited ~/{rel}.")));
     }
 
-    // Outside the person's home: allow editing ONLY inside the agent's own home or /tmp.
+    // Outside the person's home: only inside the agent's own home or /tmp, and done there through a handle on that
+    // folder that no link can lead out of (`openat2`, beneath it, no link followed): a process a command left
+    // running cannot swap a folder for a link to what the service keeps between a check and the write (the security
+    // reader, 2026-12-10).
     let target = if Path::new(path).is_absolute() { PathBuf::from(path) } else { cfg.agent_home.join(path) };
-    let parent = target.parent().context("path has no parent directory")?;
-    let canon_parent = parent.canonicalize().with_context(|| format!("resolving {}", parent.display()))?;
-    let in_agent_home = cfg.agent_home.canonicalize().ok().is_some_and(|h| canon_parent.starts_with(&h));
-    let in_tmp = Path::new("/tmp").canonicalize().ok().is_some_and(|t| canon_parent.starts_with(&t));
-    if !in_agent_home && !in_tmp {
-        bail!("refused: the agent may only edit files directly in its own home or /tmp, or ask {} to edit a file in ~/", cfg.person);
+    for root in [cfg.agent_home.to_path_buf(), PathBuf::from("/tmp")] {
+        let Ok(root) = root.canonicalize() else { continue };
+        if let Ok(rel) = target.strip_prefix(&root) {
+            return apply_local_edit(&root, rel, old_text, new_text);
+        }
     }
-    let name = target.file_name().context("path has no file name")?;
-    let resolved = canon_parent.join(name);
-    apply_local_edit(&resolved, old_text, new_text)
+    bail!("refused: the agent may only edit files directly in its own home or /tmp, or ask {} to edit a file in ~/", cfg.person)
 }
 
-fn apply_local_edit(path: &Path, old_text: &str, new_text: &str) -> Result<String> {
-    use rustix::fs::OFlags;
+/// Replace `old_text` by `new_text` in the file `rel` beneath `root` (or make it, `old_text` empty and no file there),
+/// every step through handles opened beneath `root` with no link followed, the new text written beside it and put in
+/// place by a rename that never leaves the folder.
+fn apply_local_edit(root: &Path, rel: &Path, old_text: &str, new_text: &str) -> Result<String> {
+    use rustix::fs::{openat2, renameat, Mode, OFlags, ResolveFlags};
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let updated = if old_text.is_empty() && !path.exists() {
-        new_text.to_string()
-    } else {
-        let f = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
-            .open(path)
-            .with_context(|| format!("opening {}", path.display()))?;
-        anyhow::ensure!(f.metadata()?.is_file(), "{} is not a regular file", path.display());
-        let mut current = String::new();
-        f.take(MAX_FILE_BYTES as u64 + 1).read_to_string(&mut current)?;
-        anyhow::ensure!(current.len() <= MAX_FILE_BYTES, "file exceeds {} KiB", MAX_FILE_BYTES / 1024);
-        if old_text.is_empty() {
-            new_text.to_string()
-        } else {
-            let matches: Vec<_> = current.match_indices(old_text).collect();
-            if matches.is_empty() {
-                bail!("old_text was not found in {}", path.display());
-            }
-            if matches.len() > 1 {
-                bail!("old_text matched {} places in {}; provide more surrounding context", matches.len(), path.display());
-            }
-            current.replacen(old_text, new_text, 1)
+    let beneath = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+    let shown = root.join(rel);
+    let name = rel.file_name().context("path has no file name")?;
+    let parent = rel.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    if rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        bail!("{}: not a plain path beneath {}", shown.display(), root.display());
+    }
+    let rootfd = rustix::fs::open(root, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+    let dir = openat2(&rootfd, parent, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty(), beneath)
+        .with_context(|| format!("{}: its folder is not one beneath {} (a link?)", shown.display(), root.display()))?;
+    let current = match openat2(&dir, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty(), beneath) {
+        Ok(fd) => {
+            let f = std::fs::File::from(fd);
+            anyhow::ensure!(f.metadata()?.is_file(), "{} is not a regular file", shown.display());
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::Read::take(f, MAX_FILE_BYTES as u64 + 1), &mut text)?;
+            anyhow::ensure!(text.len() <= MAX_FILE_BYTES, "file exceeds {} KiB", MAX_FILE_BYTES / 1024);
+            Some(text)
         }
+        Err(rustix::io::Errno::NOENT) => None,
+        Err(e) => return Err(e).with_context(|| format!("opening {}", shown.display())),
     };
-    let tmp = path.with_extension("torq-edit-tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
-        .open(&tmp)?;
-    out.write_all(updated.as_bytes())?;
-    out.sync_all()?;
-    std::fs::rename(&tmp, path)?;
-    Ok(format!("Updated {}.", path.display()))
+    let updated = match (current, old_text.is_empty()) {
+        (None, true) => new_text.to_string(),
+        (None, false) => bail!("{} is not there, so there is nothing to replace in it", shown.display()),
+        (Some(_), true) => bail!("{} is already there: name the exact text to replace in it", shown.display()),
+        (Some(cur), false) => match cur.matches(old_text).count() {
+            0 => bail!("old_text was not found in {}", shown.display()),
+            1 => cur.replacen(old_text, new_text, 1),
+            n => bail!("old_text matched {n} places in {}; provide more surrounding context", shown.display()),
+        },
+    };
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let tmp = format!(".torq-edit-{}-{stamp}", std::process::id());
+    let fd = openat2(&dir, tmp.as_str(), OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::from_raw_mode(0o600), beneath)?;
+    let mut out = std::fs::File::from(fd);
+    let written = out.write_all(updated.as_bytes()).and_then(|()| out.sync_all()).map_err(anyhow::Error::from).and_then(|()| renameat(&dir, tmp.as_str(), &dir, name).map_err(anyhow::Error::from));
+    if written.is_err() {
+        let _ = rustix::fs::unlinkat(&dir, tmp.as_str(), rustix::fs::AtFlags::empty());
+    }
+    written.with_context(|| format!("writing {}", shown.display()))?;
+    Ok(format!("Updated {}.", shown.display()))
 }
 
 #[cfg(test)]
@@ -776,6 +782,27 @@ mod tests {
         assert!(swept.load(Ordering::SeqCst), "what it left is swept after it");
         // Its working folder: the agent's home or /tmp, nothing else.
         assert!(run_command_tool(&cfg, &json!({ "command": "true", "working_dir": kept.display().to_string() })).is_err());
+    }
+
+    /// The agent's own edits, in its home: made beneath it with no link followed, so a folder swapped for a link to what
+    /// the service keeps leads nowhere (the security reader, 2026-12-10); a file there is changed, never replaced whole.
+    #[test]
+    fn the_agents_own_edits_follow_no_link_out_of_its_home() {
+        let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let outside = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        std::fs::write(outside.path().join("history.json"), "kept").unwrap();
+        std::os::unix::fs::symlink(outside.path(), home.path().join("x")).unwrap();
+        assert!(apply_local_edit(home.path(), Path::new("x/history.json"), "kept", "forged").is_err());
+        assert!(apply_local_edit(home.path(), Path::new("x/new.json"), "", "planted").is_err());
+        assert_eq!(std::fs::read_to_string(outside.path().join("history.json")).unwrap(), "kept");
+        assert!(!outside.path().join("new.json").exists());
+        std::os::unix::fs::symlink(outside.path().join("history.json"), home.path().join("y")).unwrap();
+        assert!(apply_local_edit(home.path(), Path::new("y"), "kept", "forged").is_err(), "the file itself a link");
+        apply_local_edit(home.path(), Path::new("notes.txt"), "", "one\n").unwrap();
+        assert!(apply_local_edit(home.path(), Path::new("notes.txt"), "", "replaced").is_err(), "never replaced whole");
+        apply_local_edit(home.path(), Path::new("notes.txt"), "one", "two").unwrap();
+        assert_eq!(std::fs::read_to_string(home.path().join("notes.txt")).unwrap(), "two\n");
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 3, "x, y, notes.txt: nothing left beside it");
     }
     #[test]
     fn sensitive_home_paths_are_refused_without_asking_the_person() {

@@ -393,6 +393,12 @@ async fn the_model_is_not_a_way_round_the_fence() {
     let (head, _) = ask(p.at, &to_the_model("/v1/messages", "Authorization: Bearer A-SIGN-IN\r\nContent-Encoding: gzip\r\n", plain)).await;
     assert!(head.starts_with("HTTP/1.1 403 "), "{head}");
     assert!(tokio::time::timeout(Duration::from_millis(300), got.recv()).await.is_err(), "not passed on");
+    // Its own credential to anything but the messages, which is not read: refused while the web is closed.
+    for path in ["/v1/files", "//v1/messages", "/v1/%6Dessages"] {
+        let (head, _) = ask(p.at, &to_the_model(path, "Authorization: Bearer A-SIGN-IN\r\n", plain)).await;
+        assert!(head.starts_with("HTTP/1.1 403 "), "{path}: {head}");
+        assert!(tokio::time::timeout(Duration::from_millis(300), got.recv()).await.is_err(), "{path}: not passed on");
+    }
     // A request that asks for nothing of the kind passes, its key put in.
     let (head, _) = ask(p.at, &to_the_model("/v1/messages", &placeholder, plain)).await;
     assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
@@ -589,7 +595,8 @@ async fn a_caller_on_another_loopback_address_is_refused_even_on_an_agents_port(
 async fn anything_else_asked_of_the_service_is_passed_and_recorded_but_not_read() {
     let answer = br#"{"content":[{"type":"text","text":"not a message"}],"usage":{"input_tokens":5}}"#.to_vec();
     let (model, mut got) = model("model.pem", "model.key", vec![Script::Whole("content-type: application/json\r\n", answer.clone()), Script::Whole("content-type: application/json\r\ncontent-encoding: br\r\n", b"\x0b\x02\x80{}\x03".to_vec())]).await;
-    let p = proxy(model, true, closed(), dial_to(None)).await;
+    // The web open: with it closed, a credential of its own goes to the messages only (the_model_is_not_a_way_round_the_fence).
+    let p = proxy(model, true, Policy { hosts: vec![], web: true, model: "model.test".into(), extra_models: vec![] }, dial_to(None)).await;
     let (head, body) = ask(p.at, b"POST /v1/files HTTP/1.1\r\nHost: x\r\nx-api-key: SECRET-KEY\r\nConnection: close\r\nContent-Length: 11\r\n\r\nhello world").await;
     assert!(head.starts_with("HTTP/1.1 200 "));
     assert_eq!(body, answer);
@@ -1153,7 +1160,7 @@ fn custom_endpoint_parsing() {
     assert_eq!(parse_custom_endpoint("https://llm.example.com/v1").unwrap(), ("llm.example.com".into(), 443, "/v1/chat/completions".into()));
     assert_eq!(parse_custom_endpoint("https://llm.example.com:8443/api/v1/").unwrap(), ("llm.example.com".into(), 8443, "/api/v1/chat/completions".into()));
     assert_eq!(parse_custom_endpoint("https://llm.example.com").unwrap(), ("llm.example.com".into(), 443, "/v1/chat/completions".into()));
-    for bad in ["http://llm.example.com/v1", "https://user:pass@llm.example.com/v1", "https://llm.example.com/v1?x=1", "https://llm.example.com/../v1", "https://llm.example.com:0/v1", "https://127.0.0.1/v1", "https://169.254.169.254/v1", "https://192.168.1.10:8443/v1", "https://[::1]/v1"] {
+    for bad in ["http://llm.example.com/v1", "https://user:pass@llm.example.com/v1", "https://llm.example.com/v1?x=1", "https://llm.example.com/../v1", "https://llm.example.com:0/v1", "https://127.0.0.1/v1", "https://169.254.169.254/v1", "https://192.168.1.10:8443/v1", "https://[::1]/v1", "https://127.1/v1", "https://2130706433/v1", "https://0x7f000001/v1", "https://10.0x1/v1"] {
         assert!(parse_custom_endpoint(bad).is_err(), "{bad}");
     }
 }

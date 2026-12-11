@@ -112,6 +112,7 @@ impl Kept {
 
     /// Load the persisted conversation, or return a fresh one if absent, invalid, or older than `max_age_days`.
     pub fn load(&self, generation: u64, max_age_days: u32) -> Conversation {
+        self.own_folder();
         let read = || -> Result<Option<Conversation>> {
             let Some(text) = read_own(&self.history_file(), MAX_HISTORY_FILE)? else { return Ok(None) };
             let c: Conversation = serde_json::from_str(&text)?;
@@ -140,8 +141,15 @@ impl Kept {
         }
     }
 
+    /// The folder put back to the service's alone (0700): a command can change a folder's mode though not write in it
+    /// (Landlock does not judge that), and a mode opened to others would let another account write what is kept.
+    fn own_folder(&self) {
+        let _ = std::fs::set_permissions(&self.dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    }
+
     /// Persist `c` atomically (`O_NOFOLLOW`, `0600`).
     pub fn save(&self, c: &Conversation) -> Result<()> {
+        self.own_folder();
         let mut copy = c.clone();
         copy.updated_unix = now_unix();
         copy.trim();

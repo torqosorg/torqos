@@ -216,6 +216,8 @@ let
       # memory or fill its process table. Its /tmp, /var/tmp and /dev/shm (1G each, in memory) count against this.
       MemoryMax = "4G";
       TasksMax = 256;
+      # A command the kernel ends for its memory is that command's end, not the service's (systemd's default stops the unit).
+      OOMPolicy = "continue";
       # Unix sockets (the broker), the network (the engine's own service), and netlink (a program reads the
       # machine's interfaces through it: torq-mcp's `ip` and `iw`, the engine's runtime).
       RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];

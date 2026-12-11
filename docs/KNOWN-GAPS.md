@@ -2311,9 +2311,11 @@ Its §5 lists claims without a test.
      once, arguments it gets wrong) is untried.
    - **`run_command` runs in the agent's sandbox, not a VM.** It is the unit's own sandbox (read-only system, no
      homes, no privilege, the fence); what the agent can do there is what any program run as the agent could. Bounded
-     to 30 s and 1 MiB of output per command; a command's children in a session of their own are swept at Stop by
-     the unit's control group, not at the command's timeout.
-   - **File requests need a person at a program.** With no window or terminal answering, a request waits 5 minutes
+     to 30 s and 1 MiB of output per command, through `torq-agent-scope` (writes only in the agent's home and temporary
+     folders, no signal to the service); what it leaves running is ended after it, pass after pass. The unit is bounded
+     (4 GiB, 256 tasks; the kernel ending a command for memory ends the command, not the service); one command is not
+     bounded below that.
+   - **File requests need a person at a program.** With no window or terminal answering, a request waits 270 seconds
      and is denied; `torq ask` without a terminal denies at once. The sensitive-folder list
      (`torq_wire::agent::sensitive_home_path`) is a fixed list, checked on both sides; a secret kept elsewhere in the
      home is readable with the person's yes.
@@ -2333,9 +2335,24 @@ Its §5 lists claims without a test.
        cannot make links in the home. `openat2` with `RESOLVE_BENEATH` would close it (finding #13).
      - The custom endpoint is judged by its address only where it is written in numbers; a name that resolves to
        this machine or the LAN is not refused (an administrator's setting).
-     - On the Anthropic route a request carrying a credential of its own (not TorqOS's placeholder) still passes when
-       readable; the old coding tools' sign-ins are deleted from the agents' homes at each run of
-       torq-agent-homes, which a switch to this TorqOS runs. On the OpenAI-compatible routes such a request is refused.
-     - Reading a hidden, non-sensitive file (`~/.bashrc`) is the person's to allow; editing one never is.
-     - The closed web's field and model checks are TorqOS's reading of OpenAI's and OpenRouter's public behaviour, not
-       tried against the services.
+     - On the Anthropic route a request carrying a credential of its own (not TorqOS's placeholder: a person's sign-in
+       under `torq agent run -- claude`) still passes to the model's messages, read and judged; anything else asked
+       with it is refused while the web is closed (second round). The headers are not narrowed on that route as they
+       are on the OpenAI-compatible ones, where such a request is refused. The old coding tools' sign-ins are deleted
+       from the agents' homes at each run of torq-agent-homes (a switch runs it); `torq agent run -- claude` can sign
+       in there again.
+     - Reading a hidden, non-sensitive file (`~/.bashrc`) is the person's to allow; editing one never is. Code that is
+       not hidden is editable with a yes (`Makefile`, `build.rs`, `package.json`'s scripts, a `flake.nix`'s shellHook, a
+       script the person sources): the person is shown every line, but "never code as the person" is only what runs
+       by itself (hidden files, `~/bin`, executables).
+     - The closed web's checks are TorqOS's reading of OpenAI's, OpenRouter's and Anthropic's public behaviour, not
+       tried against the services: content parts are an allow-list (text, tool use and results, images and files given
+       inline as `data:` or base64); a kind added later is refused until TorqOS knows it.
+   - **After the second reader's round (2026-12-10), still open:**
+     - A file the person's program changes is put in place by a rename: its owner and group are the person's (not a
+       setgid folder's group), and ACLs, extended attributes and hard links to it are not kept.
+     - Landlock does not judge a change of mode or time: a command can `chmod` what it can see. The service puts its
+       own folder back to 0700 at each load and save; the agent's account owns nothing else of note.
+     - TorqOS's own tools (torqcli, its Nix) run with a home in the service's state, out of every command's reach, and
+       read no Nix user settings; anything else read from the agent's home by a program the service runs is not
+       guarded this way.
