@@ -21,15 +21,13 @@ let
         modules = [ self.nixosModules.default base extra ];
       }).config;
     in map (a: a.message) (lib.filter (a: !a.assertion) config.assertions);
-  # An engine chosen (ADR-055): Claude Code allowed, installed for the agents (a stand-in: the real one is
-  # unfree and large) and named as the engine — with whatever else `extra` says.
+  # A model's service chosen (ADR-064): TorqOS's own agent asks Anthropic's model — with whatever else `extra` says.
   withEngine = extra: {
     imports = [ extra ];
-    torq.unfree.packages = [ "claude-code" ];
-    torq.agent.tools = [ "claude-code" ];
-    torq.agent.engine = "claude-code";
-    torq.agent.claudeCode = pkgs.hello;
+    torq.agent.provider = "anthropic";
+    torq.agent.model = "claude-sonnet-4-5";
   };
+  serviceJson = c: builtins.fromJSON c.environment.etc."torq/agent-service.json".text;
   ours = ms: lib.filter (m: lib.hasInfix "torq.agent" m || lib.hasInfix "torq-agent" m || lib.hasInfix "torq-llm" m || lib.hasInfix "torq-check" m || lib.hasInfix "torq-model-proxy" m || lib.hasInfix "torq_agents" m || lib.hasInfix "ptrace_scope" m) ms;
   # `name` fails evaluation with a message holding `text`.
   refuses = name: extra: text:
@@ -56,9 +54,23 @@ let
     (refuses "doctor mode still set, said" { torq.agent.doctor = { enable = true; endpoint = "https://api.example.org/v1"; model = "m"; }; } "and TorqOS no longer has it. In torqcli: `configure`, `delete torq agent doctor`, `commit`")
     (refuses "the journal under doctor mode, said" { torq.agent.doctor.journal = true; } "That setting is now `torq agent journal`")
     (refuses "the journal: when it can be set" { torq.agent.doctor.journal = true; } "own, after the update. Until then the agents do not read the journal.")
-    (refuses "a key file still set" { torq.agent.doctor.apiKeyFile = "/var/lib/torq/secrets/model.key"; } "TorqOS's own agent loop is gone")
-    (refuses "the local model still set" { torq.agent.model = { url = "https://example.org/m.gguf"; hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="; }; } "`delete torq agent model`")
-    (refuses "the local model's flags still set" { torq.agent.model.extraFlags = [ "--ctx-size" "16384" ]; } "`torq agent model` is still set, in ")
+    (refuses "a key file still set" { torq.agent.doctor.apiKeyFile = "/var/lib/torq/secrets/model.key"; } "`torq doctor` and `torq agent propose` are gone")
+    # Removed with ADR-064 (coding tools are not the machine's agent any more): each refused in words, with what to
+    # delete and what took its place, never as an option NixOS does not know.
+    (refuses "the engine still set" { torq.agent.engine = "claude-code"; } "`torq agent engine` is still set, in ")
+    (refuses "the engine still set, said" { torq.agent.engine = "opencode"; } "`delete torq agent engine`")
+    (refuses "the engine: what took its place" { torq.agent.engine = "claude-code"; } "Coding tools are not the machine's agent any more (ADR-064): TorqOS's own agent asks the model you choose")
+    (refuses "the tools still set" { torq.agent.tools = [ "claude-code" ]; } "`torq agent tools` is still set, in ")
+    (refuses "the tools: what to do instead" { torq.agent.tools = [ "opencode" ]; } "Coding tools are no longer installed for the agent accounts (ADR-064)")
+    (refuses "the plain command still set" { torq.agent.plainCommand = false; } "`torq agent plainCommand` is still set, in ")
+    (refuses "the plain command: why" { torq.agent.plainCommand = true; } "TorqOS no longer puts a `claude` of its own on people's PATH (ADR-064)")
+    (refuses "opencode's model still set" { torq.agent.opencodeModel = "local"; } "`torq agent opencodeModel` is still set, in ")
+    # And nothing of them is left to set besides: the internal options that carried them are gone.
+    (let c = configOf { }; in
+      if !(c.torq.agent ? claudeCode) && !(c.torq.agent ? opencode) && !(c.torq.agent ? opencodeEnvironment)
+        && !(c.torq.modelProxy ? opencodePorts) && !(c.torq.modelProxy ? opencodePortRange) && !(c.torq.modelProxy ? ownPort)
+      then "the coding tools' internal options are gone"
+      else throw "agent-assertions: an internal option of the coding tools is still there")
     (let
       said = ms: lib.filter (lib.hasInfix "is still set") ms;
       off = said (failing { torq.agent.doctor = { enable = true; journal = false; }; });
@@ -67,7 +79,7 @@ let
       inTheTree = said (failing { imports = [ (import ../modules/nixos-settings.nix ./removed-settings) ]; });
     in
       if lib.any (lib.hasInfix "journal") (off ++ doctorOnly) then throw "agent-assertions: the journal is spoken of where it was not on: ${builtins.toJSON off}"
-      else if lib.length doctorOnly != 1 || lib.any (lib.hasInfix "torq agent model") doctorOnly then throw "agent-assertions: a setting that is not set is named to delete: ${builtins.toJSON doctorOnly}"
+      else if lib.length doctorOnly != 1 || lib.any (lib.hasInfix "delete torq agent model") doctorOnly then throw "agent-assertions: a setting that is not set is named to delete: ${builtins.toJSON doctorOnly}"
       else if !(lib.any (lib.hasInfix "is still set, in `nixos/torq.json', and") inTheTree) then throw "agent-assertions: the file a removed setting is in is not named: ${builtins.toJSON inTheTree}"
       else if lib.any (m: lib.stringLength (lib.head (lib.splitString "\n" m)) > 200) inTheTree then throw "agent-assertions: what to type is not within what torqcli shows of a refusal"
       else "a removed setting: what is set, where, and what to type")
@@ -83,94 +95,81 @@ let
     (refuses "SETENV on the launcher's rule" ({ config, ... }: {
       security.sudo.extraRules = [{ groups = [ "wheel" ]; commands = [{ command = "${config.torq.agent.launcher}/bin/torq-agent-run"; options = [ "NOPASSWD" "SETENV" ]; }]; }];
     }) "a rule for torq-agent-run with SETENV")
-    # torq agent tools (ADR-051 5): Claude Code is unfree, so refused until `torq unfree` allows it — and then nothing
-    # unfree is put in the agent's packages; allowed, it is there, in the agent's own profile, not the system's.
-    (refuses "claude-code not allowed" { torq.agent.tools = [ "claude-code" ]; } "claude-code is unfree")
-    (let c = configOf { torq.agent.tools = [ "claude-code" ]; }; in
-      if c.users.users.torq-agent-dev.packages == [ ] then "claude-code not allowed: not installed" else throw "agent-assertions: claude-code put in the agent's packages unallowed")
+    # No coding tool is installed for the agents any more (ADR-064): nothing in an agent's own profile, no `claude`
+    # on people's PATH, nothing of Claude Code's settings for the agents, whatever provider is chosen.
     (let
-      extra = { torq.agent.tools = [ "claude-code" ]; torq.unfree.packages = [ "claude-code" ]; };
-      c = configOf extra;
-      names = map lib.getName c.users.users.torq-agent-dev.packages;
-      ms = ours (failing extra);
+      cs = [ (configOf { }) (configOf (withEngine { })) (configOf { torq.unfree.packages = [ "claude-code" ]; }) ];
+      clean = c: c.users.users.torq-agent-dev.packages == [ ]
+        && !(lib.any (p: lib.elem (lib.getName p) [ "claude" "claude-code" "opencode" ]) c.environment.systemPackages)
+        && !(lib.any (n: lib.hasPrefix "torq/claude-code" n || lib.hasPrefix "claude-code" n || lib.hasPrefix "opencode" n || n == "torq/agent-tools.json") (lib.attrNames c.environment.etc));
     in
-      if ms == [ ] && names == [ "claude-code" ] && !(lib.any (p: lib.getName p == "claude-code") c.environment.systemPackages)
-      then "claude-code allowed: the agent's alone"
-      else throw "agent-assertions: claude-code allowed: ${builtins.toJSON { inherit ms names; }}")
-    # The engine (ADR-055 1): one of the coding tools installed for the agents, or refused, saying what to set.
-    (refuses "an engine not installed" { torq.agent.engine = "claude-code"; } "torq.agent.engine: claude-code is not installed for the agents. Install it first: `set torq agent tools claude-code`")
-    (let ms = ours (failing (withEngine { })); in if ms == [ ] then "an engine installed" else throw "agent-assertions: an engine that is installed is refused: ${builtins.toJSON ms}")
-    # The agent's service is where an engine is chosen, and nowhere else: not on a plain machine. And no
-    # second account for the agent anywhere (the old loop's `torq-resident-<person>`, removed).
+      if lib.all clean cs then "no coding tool for the agents" else throw "agent-assertions: a coding tool, its settings or the plain claude is still put on the machine")
+    # The provider (ADR-064): a model named for each but the local one; the local one only where a local model is set;
+    # an endpoint exactly where the provider is `custom`.
+    (let ms = ours (failing (withEngine { })); in if ms == [ ] then "a provider and its model" else throw "agent-assertions: a provider with its model is refused: ${builtins.toJSON ms}")
+    (refuses "a provider without a model" { torq.agent.provider = "anthropic"; } "torq.agent.provider: anthropic needs the model the agent asks: `set torq agent model <its name>`")
+    (refuses "openai without a model" { torq.agent.provider = "openai"; } "torq.agent.provider: openai needs the model the agent asks")
+    (refuses "the local model where none is set" { torq.agent.provider = "local"; } "torq.agent.provider: `local` is the model on this machine, and none is set")
+    (refuses "custom without its endpoint" { torq.agent.provider = "custom"; torq.agent.model = "m"; } "torq.agent.endpoint: it says where `torq agent provider custom` is asked, and only that")
+    (refuses "an endpoint without custom" (withEngine { torq.agent.endpoint = "https://llm.example.com/v1"; }) "torq.agent.endpoint: it says where `torq agent provider custom` is asked, and only that")
+    (refuses "an endpoint and no provider" { torq.agent.endpoint = "https://llm.example.com/v1"; } "torq.agent.endpoint: it says where `torq agent provider custom` is asked")
+    (if !(builtins.tryEval (configOf { torq.agent.endpoint = "http://llm.example.com/v1"; }).torq.agent.endpoint).success
+      && !(builtins.tryEval (configOf { torq.agent.endpoint = "https://user:pw@llm.example.com/v1"; }).torq.agent.endpoint).success
+      && !(builtins.tryEval (configOf { torq.agent.model = "a model; rm -rf /"; }).torq.agent.model).success
+      && !(builtins.tryEval (configOf { torq.agent.provider = "claude-code"; }).torq.agent.provider).success
+    then "an endpoint is HTTPS with no sign-in in it; a model is a name; a provider one of five"
+    else throw "agent-assertions: torq.agent.endpoint, model or provider takes what it should not")
+    # The agent's service is where a provider is chosen, and nowhere else: not on a plain machine. And no
+    # second account for the agent anywhere (the old loop's `torq-resident-<person>`, removed). What the service
+    # reads (/etc/torq/agent-service.json) says the provider and model, and nothing else is told it.
     (let plain = configOf { }; engine = configOf (withEngine { }); has = c: c.systemd.services ? "torq-agent@dev" || c.systemd.sockets ? "torq-agent@dev"; in
       if !(has plain) && has engine
         && !(plain.users.users ? torq-resident-dev) && !(engine.users.users ? torq-resident-dev)
         && (let settings = builtins.fromJSON (builtins.unsafeDiscardStringContext engine.environment.etc."torq/broker.json".text); in !(settings ? residents) && !(settings ? model) && settings.agent.agents == { torq-agent-dev = "dev"; })
-        && (builtins.fromJSON engine.environment.etc."torq/agent-tools.json".text) == { tools = [ "claude-code" ]; engine = "claude-code"; plainCommand = true; historyDays = 30; }
-        && (builtins.fromJSON plain.environment.etc."torq/agent-tools.json".text) == { tools = [ ]; engine = null; plainCommand = false; historyDays = 30; }
-      then "the service is where an engine is"
-      else throw "agent-assertions: the agent's service is not exactly where an engine is chosen")
-    # opencode as the engine (ADR-058): nothing to allow; its unit names its control group in the fence before it
-    # starts and takes it out after, is told its own port and TorqOS's settings for it, and nothing is put in
-    # /etc/opencode, which every account's opencode reads.
+        && serviceJson engine == { provider = "anthropic"; model = "claude-sonnet-4-5"; endpoint = null; journal = false; historyDays = 30; proxyPort = 7801; }
+        && serviceJson plain == { provider = null; model = null; endpoint = null; journal = false; historyDays = 30; proxyPort = 7801; }
+      then "the service is where a provider is"
+      else throw "agent-assertions: the agent's service is not exactly where a provider is chosen: ${builtins.toJSON (serviceJson engine)}")
     (let
-      c = configOf { torq.agent.tools = [ "opencode" ]; torq.agent.engine = "opencode"; };
-      sc = c.systemd.services."torq-agent@dev".serviceConfig;
-      env = c.systemd.services."torq-agent@dev".environment;
+      custom = configOf { torq.agent = { provider = "custom"; model = "my-model"; endpoint = "https://llm.example.com:8443/v1"; journal = true; history.days = 9; }; };
+      local = configOf { torq.agent = { provider = "local"; local.model = "qwen3-4b-instruct-2507-q4km"; }; };
+      openrouter = configOf { torq.agent = { provider = "openrouter"; model = "anthropic/claude-sonnet-4.5"; }; };
     in
-      if ours (map (a: a.message) (lib.filter (a: !a.assertion) c.assertions)) == [ ]
-        && lib.hasSuffix "/bin/torq-agent-service dev opencode" sc.ExecStart
-        && lib.length sc.ExecStartPre == 2 && lib.hasSuffix "/bin/torq-agent-own-port add torq-agent-dev" (lib.elemAt sc.ExecStartPre 1)
-        && lib.hasPrefix "+/nix/store/" (lib.elemAt sc.ExecStartPre 1)
-        && lib.length sc.ExecStopPost == 1 && lib.hasPrefix "-+/nix/store/" (lib.head sc.ExecStopPost) && lib.hasSuffix "/bin/torq-agent-own-port remove torq-agent-dev" (lib.head sc.ExecStopPost)
-        && env.TORQ_OPENCODE_PORT == "7810" && c.torq.modelProxy.opencodePorts == { torq-agent-dev = 7810; }
-        && sc.SocketBindAllow == [ "tcp:7810" ] && sc.SocketBindDeny == [ "tcp:7810-7999" ]
-        && c.systemd.slices.user.sliceConfig.SocketBindDeny == [ "tcp:7810-7999" ] && c.systemd.slices.torq-agents.sliceConfig.SocketBindDeny == [ "tcp:7810-7999" ]
-        && (builtins.fromJSON env.OPENCODE_CONFIG_CONTENT).provider.anthropic.options.baseURL == "http://127.0.0.1:7801/v1"
-        && env.OPENCODE_PURE == "1" && !(env ? OPENCODE_DISABLE_EMBEDDED_WEB_UI)
-        && !(lib.any (n: lib.hasPrefix "opencode" n) (lib.attrNames c.environment.etc))
-        && (configOf (withEngine { })).torq.modelProxy.opencodePorts == { }
-      then "opencode as the engine"
-      else throw "agent-assertions: opencode as the engine: its unit, its port or its settings are not as ADR-058 says")
+      if serviceJson custom == { provider = "custom"; model = "my-model"; endpoint = "https://llm.example.com:8443/v1"; journal = true; historyDays = 9; proxyPort = 7801; }
+        && ours (failing { torq.agent = { provider = "custom"; model = "my-model"; endpoint = "https://llm.example.com:8443/v1"; }; }) == [ ]
+        && serviceJson local == { provider = "local"; model = "qwen3-4b-instruct-2507-q4km"; endpoint = null; journal = false; historyDays = 30; proxyPort = 7801; }
+        && ours (failing { torq.agent = { provider = "local"; local.model = "qwen3-4b-instruct-2507-q4km"; }; }) == [ ]
+        && (serviceJson openrouter).model == "anthropic/claude-sonnet-4.5" && (serviceJson openrouter).provider == "openrouter"
+      then "agent-service.json for each provider"
+      else throw "agent-assertions: /etc/torq/agent-service.json is not as ADR-064 says: ${builtins.toJSON (map serviceJson [ custom local openrouter ])}")
     # The old switch for the service is gone, and says what took its place.
-    (refuses "the old service switch" { torq.agent.service.enable = false; } "torq.agent.engine")
-    # The unit is the bridge, as the person's one agent account, in the launcher's sandbox and more: who it
+    (refuses "the old service switch" { torq.agent.service.enable = false; } "torq.agent.provider")
+    # The unit is TorqOS's agent, as the person's one agent account, in the launcher's sandbox and more: who it
     # runs as, what it runs, what it may write, what it cannot see. (The whole text is held by the rule below
     # and tests/agent-units.nix; this says the lines the fence is.)
     (let unit = (configOf (withEngine { })).systemd.services."torq-agent@dev"; sc = unit.serviceConfig; in
-      if sc.User == "torq-agent-dev" && sc.Group == "torq-agent-dev" && lib.hasSuffix "/bin/torq-agent-service dev claude-code" sc.ExecStart
+      if sc.User == "torq-agent-dev" && sc.Group == "torq-agent-dev" && lib.hasSuffix "/bin/torq-agent-service dev" sc.ExecStart
         # Through torq-agent-scope: the socket families' filter and Landlock's scopes first (the security reader, 2026-11-17).
-        && builtins.match "/nix/store/[^ ]+/bin/torq-agent-scope --families /nix/store/[^ ]+-torq-agent-socket-families.bpf -- /nix/store/[^ ]+/bin/torq-agent-service dev claude-code" sc.ExecStart != null
+        # The person's name is its one argument: what it asks is the configuration's (/etc/torq/agent-service.json).
+        && builtins.match "/nix/store/[^ ]+/bin/torq-agent-scope --families /nix/store/[^ ]+-torq-agent-socket-families.bpf -- /nix/store/[^ ]+/bin/torq-agent-service dev" sc.ExecStart != null
         && sc.ProtectHome == true && !(sc ? PrivateTmp) && sc.NoNewPrivileges && sc.CapabilityBoundingSet == "" && sc.AmbientCapabilities == ""
         && sc.ProtectSystem == "strict" && sc.ReadWritePaths == [ "/var/lib/torq-agent-dev" ] && sc.InaccessiblePaths == [ "-/run/credentials" "-/run/nscd" "-/run/systemd/resolve" "-/run/avahi-daemon" "-/run/torq-llm" ]
         # The model proxy and the fence (ADR-057): never started without the fence that closes the account's
-        # network, told where its model is, Claude Code's own settings for it bound where Claude Code reads
-        # them, and the services that look a name up for anyone hidden.
+        # network, told where the proxy is, and the services that look a name up for anyone hidden. Nothing of a
+        # coding tool's settings bound in (ADR-064).
         && builtins.elem "torq-agent-network.service" unit.requires && builtins.elem "torq-agent-network.service" unit.after
         && builtins.elem "torq-model-proxy.socket" unit.bindsTo && builtins.elem "torq-model-proxy.socket" unit.after
-        && unit.environment.ANTHROPIC_BASE_URL == "http://127.0.0.1:7801" && unit.environment.HTTPS_PROXY == "http://127.0.0.1:7801"
-        && sc.BindReadOnlyPaths == [ "/etc/torq/claude-code:/etc/claude-code" ]
+        && unit.environment.HTTPS_PROXY == "http://127.0.0.1:7801" && !(unit.environment ? TORQ_OPENCODE_PORT) && !(unit.environment ? OPENCODE_CONFIG_CONTENT)
+        && !(sc ? BindReadOnlyPaths) && !(sc ? SocketBindAllow) && !(sc ? SocketBindDeny)
+        # Bounded: what it runs cannot take the machine's memory or fill its process table (ADR-064).
+        && sc.MemoryMax == "4G" && sc.TasksMax == 256
         && sc.StateDirectory == "torq-agent-memory/dev" && sc.RestrictNamespaces && sc.ProtectControlGroups
-        && !(sc ? LoadCredential) && lib.length sc.ExecStartPre == 1 && lib.hasPrefix "+/nix/store/" (lib.head sc.ExecStartPre) && lib.hasSuffix "/bin/torq-agent-fence-check torq-agent-dev" (lib.head sc.ExecStartPre) && sc.ExecStopPost == [ ] && !(sc ? Delegate) && !(sc ? RemoveIPC)
-        # Decided, not forgotten (2026-11-15): no MemoryDenyWriteExecute. Claude Code 2.1.316 itself runs with it,
-        # Node 24 crashes with it; the engine runs a developer's programs (node and the like), as `torq agent run`
-        # does, so it stays off. And a /dev/shm of the unit's own.
+        && !(sc ? LoadCredential) && lib.length sc.ExecStartPre == 1 && lib.hasPrefix "+/nix/store/" (lib.head sc.ExecStartPre) && lib.hasSuffix "/bin/torq-agent-fence-check torq-agent-dev" (lib.head sc.ExecStartPre) && (sc.ExecStopPost or [ ]) == [ ] && !(sc ? Delegate) && !(sc ? RemoveIPC)
+        # Decided, not forgotten (2026-11-15): no MemoryDenyWriteExecute (modules/agent.nix says why). And a /dev/shm,
+        # /tmp and /var/tmp of the unit's own.
         && !(sc ? MemoryDenyWriteExecute) && sc.TemporaryFileSystem == [ "/dev/shm:mode=1777,nosuid,nodev,size=1G" "/tmp:mode=1777,nosuid,nodev,size=1G" "/var/tmp:mode=1777,nosuid,nodev,size=1G" ]
-      then "the unit is the bridge, fenced"
+      then "the unit is TorqOS's agent, fenced"
       else throw "agent-assertions: the agent's unit is not as it should be: ${builtins.toJSON sc}")
-    # `claude` typed plainly (torq.agent.plainCommand): a command of TorqOS's on every person's PATH, there
-    # where Claude Code is installed for the agents and the setting is on (the default), and nowhere else. It
-    # is not Claude Code: that stays in the agents' own profiles.
-    (let
-      chosen = { torq.agent.tools = [ "claude-code" ]; torq.unfree.packages = [ "claude-code" ]; torq.agent.claudeCode = pkgs.hello; };
-      plain = c: lib.filter (p: lib.getName p == "claude") c.environment.systemPackages;
-      on = plain (configOf chosen);
-    in
-      if lib.length on == 1 && lib.hasInfix "/bin/torq agent claude \"$@\"" (lib.head on).text
-        && plain (configOf { imports = [ chosen ]; torq.agent.plainCommand = false; }) == [ ]
-        && plain (configOf { }) == [ ] && plain (configOf { torq.agent.tools = [ "claude-code" ]; }) == [ ]
-      then "claude typed plainly: where it is installed and the setting is on"
-      else throw "agent-assertions: the plain claude command is not exactly where Claude Code is installed and the setting is on")
     # What the service's sandbox rests on besides: said, where the agent has a service.
     # Each the per-instance assertion's own message, which the template's check (below) does not share.
     (refuses "a delegated agent unit" (withEngine { systemd.services."torq-agent@dev".serviceConfig.Delegate = true; }) "systemd.services.\"torq-agent@dev\": no Delegate or DelegateSubgroup")
@@ -178,7 +177,7 @@ let
     (refuses "a delegated template" (withEngine { systemd.services."torq-agent@".serviceConfig.Delegate = true; }) "in any torq-agent@ unit")
     # The agent's units say only what TorqOS's module writes (modules/agent.nix, intendedText): another part of
     # the configuration that changes one is refused here, at evaluation, by the unit and the setting. (The units
-    # as built are held to the same text: tests/agent-units.nix. The control is "an engine installed", above.)
+    # as built are held to the same text: tests/agent-units.nix. The control is "a provider and its model", above.)
     (let said = "the agent's unit says only what TorqOS's own module writes"; in lib.concatStringsSep ", " [
       (refuses "the agent's user changed" (withEngine { systemd.services."torq-agent@dev".serviceConfig.User = lib.mkForce "root"; }) "systemd.units.\"torq-agent@dev.service\": ${said}")
       (refuses "the agent's user changed, said" (withEngine { systemd.services."torq-agent@dev".serviceConfig.User = lib.mkForce "root"; }) "User: it says `User=root`, which TorqOS's module does not write; User: it lacks `User=torq-agent-dev`, which TorqOS's module writes")
@@ -246,10 +245,10 @@ let
           && c.systemd.sockets.torq-model-proxy.socketConfig.ListenStream == "127.0.0.1:7801"
           && builtins.elem "torq-model-proxy.socket" c.systemd.services.torq-agent-network.bindsTo
           && builtins.elem "torq-model-proxy.socket" c.systemd.services.torq-model-proxy.requires
-          # Closed by default, and the agents' settings for Claude Code are not the machine's.
+          # Closed by default; what every program run as an agent is told of the proxy; nothing for a coding tool.
           && c.torq.agent.network.hosts == [ ] && !c.torq.agent.network.web
-          && !(c.environment.etc ? "claude-code/managed-settings.json")
-          && (builtins.fromJSON c.environment.etc."torq/claude-code/managed-settings.json".text).env.ANTHROPIC_BASE_URL == "http://127.0.0.1:7801"
+          && c.environment.etc."torq/agent-environment".text == "ANTHROPIC_BASE_URL=http://127.0.0.1:7801\nHTTPS_PROXY=http://127.0.0.1:7801\nNO_PROXY=127.0.0.1,localhost\nhttps_proxy=http://127.0.0.1:7801\nno_proxy=127.0.0.1,localhost\n"
+          && !(c.environment.etc ? "claude-code/managed-settings.json") && !(c.environment.etc ? "torq/claude-code/managed-settings.json")
         then "the proxy's account is locked, its unit fenced, the agents' network closed"
         else throw "agent-assertions: the model proxy is not as TorqOS's module sets it")
       # No person with an agent, no proxy and no fence: nothing of it on such a machine.
@@ -285,19 +284,17 @@ let
         then "the proxy's own settings are fenced, the owner's are the tree's"
         else throw "agent-assertions: the settings fence does not hold torq.modelProxy, or holds the owner's own settings")
     ])
-    # What an agent keeps, bounded (ADR-060): how long Claude Code keeps a conversation, in the settings the account
-    # cannot override, 30 days unless set, 1 to 365; the home's limit, 10G unless set, at least 100M, given to the unit
+    # What an agent keeps, bounded (ADR-060): how long the agent's service keeps a conversation, in what it reads at
+    # its start, 30 days unless set, 1 to 365; the home's limit, 10G unless set, at least 100M, given to the unit
     # that sets it at each start, which the agent's service comes after. Both the tree's, never an agent's.
     (let
       plain = configOf { };
       set = configOf (withEngine { torq.agent.history.days = 7; torq.agent.home.limit = "20G"; });
-      managed = c: builtins.fromJSON c.environment.etc."torq/claude-code/managed-settings.json".text;
       unit = set.systemd.services."torq-agent@dev";
       fence = import ../modules/settings-fence.nix { inherit lib; };
       bad = v: !(builtins.tryEval (builtins.deepSeq v v)).success;
     in
-      if (managed plain).cleanupPeriodDays == 30 && (managed set).cleanupPeriodDays == 7
-        && (builtins.fromJSON set.environment.etc."torq/agent-tools.json".text).historyDays == 7
+      if (serviceJson plain).historyDays == 30 && (serviceJson set).historyDays == 7
         && lib.hasSuffix "/bin/torq-agent-homes 10737418240 268435456 torq-agent-dev:dev" plain.systemd.services.torq-agent-homes.serviceConfig.ExecStart
         && lib.hasSuffix "/bin/torq-agent-homes 21474836480 268435456 torq-agent-dev:dev" set.systemd.services.torq-agent-homes.serviceConfig.ExecStart
         && !(builtins.elem "systemd-user-sessions.service" plain.systemd.services.torq-agent-homes.before) && builtins.elem "multi-user.target" plain.systemd.services.torq-agent-homes.before
@@ -316,40 +313,39 @@ let
     (let ms = ours (failing { torq.agent.home.limit = "100M"; }); in if ms == [ ] then "100M is enough" else throw "agent-assertions: 100M is refused: ${builtins.toJSON ms}")
     (refuses "its home's limit as something an agent may propose" { torq.agent.mayPropose.settings = [ "torq.agent.home" ]; } "torq.* is never the agent's")
     # The local model (ADR-061): nothing of it unless set; set, its account locked and its unit without a network,
-    # each held by an assertion; only a name TorqOS knows; opencode told of it; its own settings not the tree's.
+    # each held by an assertion; only a name TorqOS knows; the agent told to ask it (ADR-064, `torq agent provider
+    # local`); its own settings not the tree's.
     (let
       said = "users.users.torq-llm: the local model's account (ADR-061) is a system account in its own group and no other, alone in that group, with no password, no shell, no home and no SSH key";
       unitSaid = "systemd.services.torq-llm: the local model's unit has no network";
       local = extra: { imports = [ extra ]; torq.agent.local.model = "qwen3-4b-instruct-2507-q4km"; };
-      opencode = { torq.agent.tools = [ "opencode" ]; torq.agent.engine = "opencode"; };
-      settingsOf = c: builtins.fromJSON c.systemd.services."torq-agent@dev".environment.OPENCODE_CONFIG_CONTENT;
+      asksLocal = { torq.agent.provider = "local"; };
     in lib.concatStringsSep ", " [
-      (let c = configOf opencode; s = settingsOf c; in
+      (let c = configOf (withEngine { }); in
         if !(c.users.users ? torq-llm) && !(c.systemd.services ? torq-llm) && !(c.systemd.tmpfiles.settings ? "10-torq-llm") && c.torq.localModel.socket == null
-          && s.enabled_providers == [ "anthropic" ] && !(s.provider ? local) && !(s ? model)
+          && (serviceJson c).provider == "anthropic"
         then "no local model, nothing of it" else throw "agent-assertions: a machine with no local model has something of one")
-      (let c = configOf (local opencode); s = settingsOf c; unit = c.systemd.services.torq-llm.serviceConfig; m = s.provider.local.models.qwen3-4b-instruct-2507-q4km; in
+      (let c = configOf (local asksLocal); unit = c.systemd.services.torq-llm.serviceConfig; in
         if c.users.users.torq-llm.group == "torq-llm" && c.torq.localModel.socket == "/run/torq-llm/llm.sock"
           && unit.PrivateNetwork && unit.RestrictAddressFamilies == [ "AF_UNIX" ] && unit.IPAddressDeny == "any" && unit.MemoryDenyWriteExecute
           && unit.MemoryMax == "7G" && unit.WorkingDirectory == "/var/empty" && lib.hasInfix "/bin/env -i " unit.ExecStart
           && lib.hasInfix " --offline " unit.ExecStart && lib.hasInfix " --host /run/torq-llm/llm.sock " unit.ExecStart && !(lib.hasInfix " -hf " unit.ExecStart)
           && (let d = c.systemd.tmpfiles.settings."10-torq-llm"."/run/torq-llm".d; in d.mode == "2750" && d.user == "torq-llm" && d.group == "torq-model-proxy")
           && builtins.elem "-/run/torq-llm" c.systemd.services."torq-agent@dev".serviceConfig.InaccessiblePaths
-          && s.enabled_providers == [ "anthropic" "local" ] && s.model == "local/qwen3-4b-instruct-2507-q4km" && s.small_model == s.model
-          && s.provider.local.options == { baseURL = "http://127.0.0.1:7801/local/v1"; timeout = false; } && m.limit == { context = 16384; output = 4096; }
-          && ours (failing (local opencode)) == [ ]
-        then "a local model: its account, its unit without a network, opencode told of it" else throw "agent-assertions: the local model is not as TorqOS's module sets it")
-      # opencode's first model chosen, Anthropic's: the local one is still offered, not started with.
-      (let s = settingsOf (configOf (local { imports = [ opencode ]; torq.agent.opencodeModel = "anthropic"; })); in
-        if s.enabled_providers == [ "anthropic" "local" ] && !(s ? model) then "opencode starts with Anthropic's where it is told"
-        else throw "agent-assertions: torq.agent.opencodeModel = anthropic is not followed")
+          && (serviceJson c).provider == "local" && (serviceJson c).model == "qwen3-4b-instruct-2507-q4km"
+          && ours (failing (local asksLocal)) == [ ]
+        then "a local model: its account, its unit without a network, the agent told to ask it" else throw "agent-assertions: the local model is not as TorqOS's module sets it")
+      # A local model set, and another provider chosen: the local one runs, the agent asks the one chosen.
+      (let c = configOf (local (withEngine { })); in
+        if c.systemd.services ? torq-llm && (serviceJson c).provider == "anthropic" && (serviceJson c).model == "claude-sonnet-4-5" then "a local model beside another provider"
+        else throw "agent-assertions: a local model set changes the provider chosen")
       (let c = configOf (local { torq.agent.local = { threads = 3; context = 8192; memory = "5G"; }; }); unit = c.systemd.services.torq-llm.serviceConfig; in
         if lib.hasInfix " -t 3" unit.ExecStart && lib.hasInfix " -c 8192 " unit.ExecStart && unit.MemoryMax == "5G" then "its threads, context and memory are settings"
         else throw "agent-assertions: the local model's threads, context or memory are not followed")
       # Only a name TorqOS knows: a file or an address is no model.
       (if !(builtins.tryEval (configOf { torq.agent.local.model = "https://example.org/m.gguf"; }).torq.agent.local.model).success then "only a model TorqOS knows"
         else throw "agent-assertions: torq.agent.local.model takes a name TorqOS does not know")
-      (refuses "opencode's first model the local one, where none is set" { torq.agent.opencodeModel = "local"; } "torq.agent.opencodeModel: `local` is the model on this machine, and none is set")
+      (refuses "the agent asks the local model, where none is set" asksLocal "torq.agent.provider: `local` is the model on this machine, and none is set")
       (refuses "a local model with no agent" (local { torq.agent.people = [ ]; }) "a local model is for the agents")
       (refuses "a password for the model" (local { users.users.torq-llm.hashedPassword = lib.mkForce "$6$x$y"; }) said)
       (refuses "a shell for the model" (local ({ pkgs, ... }: { users.users.torq-llm.shell = lib.mkForce pkgs.bash; })) said)
