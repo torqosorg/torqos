@@ -10,7 +10,7 @@
 #   bytes     its size: what a machine downloads and keeps
 #   licence   the model's own licence (its weights; llama.cpp is MIT)
 #   context   the tokens of a conversation the model is run with, unless `torq agent local context` says
-#   output    the most tokens opencode asks for in one answer (its `limit.output`)
+#   output    the most one answer may ask for in one go (its `limit.output`)
 #   memory    the unit's memory limit, unless `torq agent local memory` says: the weights and the context's cache
 #   template  a chat template of llama.cpp's own by name, where the file carries none (null: the file's)
 #   contextKey (optional) the file's own word for its context, where it says less than `context` (a test's tiny model)

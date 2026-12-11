@@ -1,6 +1,6 @@
 //! The local model (ADR-061): llama.cpp's server, run by TorqOS on this machine as `torq-llm` with no network,
 //! listening on a unix socket only the proxy's account (and root) can reach. An agent asks it here, at one path and
-//! one method alone, `POST /local/v1/chat/completions` (the OpenAI-shaped API opencode speaks); the proxy passes that
+//! one method alone, `POST /local/v1/chat/completions` (the OpenAI-shaped API your agent asks); the proxy passes that
 //! to the socket as `POST /v1/chat/completions`, with only the headers the server needs to read the body, and records
 //! it as it records Anthropic's requests (`read`, in the OpenAI shape). Every other path under `/local`, and every
 //! other method, is refused in words: the server has many other routes (its raw completions, its slots, its

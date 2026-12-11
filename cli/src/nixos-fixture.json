@@ -526,7 +526,7 @@
       "default": false
     },
     {
-      "help": "A model that runs on this machine, for the agents: opencode asks it (`torq agent engine opencode`), through TorqOS's model proxy, which records each request as it record",
+      "help": "A model that runs on this machine, for the agents: their agent asks it (`torq agent provider local`), through TorqOS's model proxy, which records each request as it records Anthropic's. No account, no key and no network: what the agent asks stays on this machine. Only a model TorqOS knows: `qwen3-4b-instruct-2507-q4km` (Qwen3 4B Instruct 2507, Apache-2.0, a 2.5 GB download, 5 to 6 GB of memory while it runs) or `qwen2.5-coder-1.5b-instruct-q4km` (Qwen2.5 Coder 1.5B Instruct, Apache-2.0, 1.1 GB, 2 to 3 GB). The file is downloaded when the system is built, from Hugging Face, and checked; it is part of the system from then on. Not set, the default: no model, nothing downloaded.",
       "loc": [
         "torq",
         "agent",

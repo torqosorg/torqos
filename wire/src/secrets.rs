@@ -35,8 +35,8 @@ pub const MODEL_PROXY: &str = "torq-model-proxy";
 /// How long the model proxy keeps a key it was handed, in seconds, before it asks again: a key deleted, replaced or
 /// no longer allowed stops being added within this (ADR-059).
 pub const MODEL_KEY_SECONDS: u64 = 30;
-/// The API key TorqOS gives an agent's engine in place of the real one (opencode's settings, `modules/agent.nix`,
-/// which reads this same file): plainly not a key. Only a request that carries exactly this in its `x-api-key`
+/// The API key TorqOS gives the agent's harness in place of the real one (the settings behind
+/// `torq agent provider`, `modules/agent.nix`, which reads this same file): plainly not a key. Only a request that carries exactly this in its `x-api-key`
 /// is given the person's key by the model proxy (ADR-059); any other is passed on as it came.
 pub const MODEL_KEY_PLACEHOLDER: &str = include_str!("../model-key-placeholder").trim_ascii_end();
 

@@ -1,6 +1,6 @@
 //! A model's API key, added to an agent's request where it asks for TorqOS's (ADR-059).
 //!
-//! An engine TorqOS sets up with a key of its own (opencode, `modules/agent.nix`) is given a placeholder in its
+//! Your agent's harness (ADR-064) is given a placeholder in its
 //! place (`torq_wire::secrets::MODEL_KEY_PLACEHOLDER`). A request to the model's messages whose one `x-api-key` is
 //! exactly that placeholder has it replaced here with the key of the agent's person (their own, else the
 //! machine's), which the broker hands to this proxy's account alone (`secret-model-key`, its socket's gate). Any other

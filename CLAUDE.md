@@ -67,7 +67,6 @@ cli/                   Rust crate: torqcli — the grammar, the candidate, the t
 agent/                 Rust crate: torq-agent-service — each person's agent on its socket: TorqOS's API-only harness, its tools, file requests to the person (ADR-064);
                        torq-mcp — TorqOS's tools for a coding tool, an MCP server (ADR-051 7)
 proxy/                 Rust crate: torq-model-proxy — the relay to the model, its record, the sites an agent may reach (ADR-057; modules/model-proxy.nix)
-opencode/              opencode, upstream's baseline release, pinned (ADR-058); since ADR-064 not run as the agent (for projects, ADR-062)
 local-model/           the local models TorqOS knows (catalogue.nix: each file by commit and sha256) and its llama.cpp build (ADR-061)
 wire/                  Rust crate: torq-wire — the socket's types and the ledger's words, shared by the three (ADR-044); the record's words (`activity`, ADR-057)
 tests/                 NixOS VM tests

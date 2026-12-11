@@ -604,7 +604,7 @@ pub fn shown(repo: &Repo, kept: &[Kept]) -> Result<String> {
             out.push_str(&format!("  {:<20} use: http://127.0.0.1:{}/{whose}/{}/{h}/\n", "", w::PORT, l.name));
         }
         if l.rule.as_ref().is_some_and(|r| r.model.is_some()) {
-            out.push_str(&format!("  {:<20} used by: an engine TorqOS gives the placeholder key (opencode); one signed in with its own account (Claude Code) uses that instead\n", ""));
+            out.push_str(&format!("  {:<20} used by: your agent's model requests (TorqOS keeps the key from you); a program you run yourself under its own sign-in uses that instead\n", ""));
         }
     }
     if out.is_empty() {

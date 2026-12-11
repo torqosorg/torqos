@@ -277,7 +277,7 @@ mod tests {
         let kept = limits(&["torq.agent.home", "torq.agent.home.limit", "torq.agent.history.days"]);
         assert!(refusal(&kept, VIPER, &[t("nixos/torq.json", Some(json!({})), Some(json!({"agent": {"home": {"limit": "1T"}}})))]).is_some());
         assert!(refusal(&kept, VIPER, &[t("nixos/torq.json", Some(json!({})), Some(json!({"agent": {"history": {"days": 365}}})))]).is_some());
-        // Nor its model (ADR-061): the local model, what it runs with, and which model opencode starts with.
+        // Nor its model (ADR-061): the local model and what it runs with, and nothing of an old coding tool's model.
         let local = limits(&["torq.agent.local", "torq.agent.local.model", "torq.agent.opencodeModel", "torq.localModel"]);
         for change in [json!({"agent": {"local": {"model": "qwen3-4b-instruct-2507-q4km"}}}), json!({"agent": {"local": {"memory": "64G", "threads": 64}}}), json!({"agent": {"opencodeModel": "anthropic"}}), json!({"localModel": {"catalogue": {}}})] {
             assert!(refusal(&local, VIPER, &[t("nixos/torq.json", Some(json!({})), Some(change.clone()))]).is_some(), "{change}");

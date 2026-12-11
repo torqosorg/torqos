@@ -90,16 +90,16 @@ mod tests {
     /// Full is said with the limit, what to do, and how long a conversation is kept; the disk full, as the disk's.
     #[test]
     fn full_in_words() {
-        assert_eq!(words(Room::Enough, "Claude Code", &Home::Unknown, 30, false), None);
-        let w = words(Room::HomeFull, "Claude Code", &Home::Limited { limit: 10 << 30, used: Some(10 << 30) }, 30, false).unwrap();
-        assert!(w.starts_with("Your agent's home is full: it holds all its limit allows, 10 GB (`torq agent home limit`), so Claude Code cannot write down what it does, and nothing was asked."), "{w}");
+        assert_eq!(words(Room::Enough, "TorqOS Agent", &Home::Unknown, 30, false), None);
+        let w = words(Room::HomeFull, "TorqOS Agent", &Home::Limited { limit: 10 << 30, used: Some(10 << 30) }, 30, false).unwrap();
+        assert!(w.starts_with("Your agent's home is full: it holds all its limit allows, 10 GB (`torq agent home limit`), so TorqOS Agent cannot write down what it does, and nothing was asked."), "{w}");
         assert!(w.contains("torq ask --forget") && w.contains("untouched for 30 days") && w.contains("set torq agent home limit 20G"), "{w}");
-        let w = words(Room::HomeFull, "opencode", &Home::Unknown, 7, false).unwrap();
-        assert!(w.contains("it holds all its limit allows (`torq agent home limit`), so opencode") && w.contains("untouched for 7 days"), "{w}");
-        let w = words(Room::DiskFull, "opencode", &Home::Unknown, 30, false).unwrap();
-        assert!(w.starts_with("This machine's disk is full, so opencode cannot write down what it does, and nothing was asked."), "{w}");
+        let w = words(Room::HomeFull, "your agent", &Home::Unknown, 7, false).unwrap();
+        assert!(w.contains("it holds all its limit allows (`torq agent home limit`), so your agent") && w.contains("untouched for 7 days"), "{w}");
+        let w = words(Room::DiskFull, "your agent", &Home::Unknown, 30, false).unwrap();
+        assert!(w.starts_with("This machine's disk is full, so your agent cannot write down what it does, and nothing was asked."), "{w}");
         // After the question was asked: what it did to the answer, not that nothing was asked.
-        let w = words(Room::HomeFull, "Claude Code", &Home::Unknown, 30, true).unwrap();
-        assert!(w.contains("so Claude Code could not write down what it did, and its answer may be cut short.") && !w.contains("nothing was asked"), "{w}");
+        let w = words(Room::HomeFull, "TorqOS Agent", &Home::Unknown, 30, true).unwrap();
+        assert!(w.contains("so TorqOS Agent could not write down what it did, and its answer may be cut short.") && !w.contains("nothing was asked"), "{w}");
     }
 }

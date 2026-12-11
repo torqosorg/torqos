@@ -1,4 +1,4 @@
-# A local model for the agents (ADR-061): a model that runs on this machine, asked by opencode through TorqOS's
+# A local model for the agents (ADR-061): a model that runs on this machine, asked by your agent's harness (ADR-064) through TorqOS's
 # model proxy and recorded there as Anthropic's requests are.
 #
 # `torq agent local model <name>` names one of the models TorqOS knows (local-model/catalogue.nix): nothing else is
@@ -31,8 +31,6 @@ let
   socket = "${dir}/llm.sock";
   context = if cfg.context != null then cfg.context else chosen.context;
   memory = if cfg.memory != null then cfg.memory else chosen.memory;
-  # What opencode may ask for in one answer: the catalogue's, and never more than a quarter of the context.
-  output = lib.min chosen.output (context / 4);
   file = pkgs.fetchurl {
     name = "${cfg.model}.gguf";
     inherit (chosen) url sha256;
@@ -105,13 +103,6 @@ in
       default = if enabled then socket else null;
       description = "Where the local model listens, where one is set: the model proxy passes the agents' requests for it there (modules/model-proxy.nix).";
     };
-    opencode = lib.mkOption {
-      type = lib.types.nullOr lib.types.attrs;
-      internal = true;
-      readOnly = true;
-      default = if enabled then { name = cfg.model; inherit (chosen) title; inherit context output; } else null;
-      description = "What opencode is told of the local model, where one is set (modules/agent.nix): its name, its title, its context and the most it asks for in one answer.";
-    };
   };
 
   options.torq.agent.local = {
@@ -128,7 +119,7 @@ in
         is downloaded when the system is built, from Hugging Face, and checked; it is part of the system from then
         on. Not set, the default: no model, nothing downloaded.
 
-        On the processor alone, a model is slow: on a machine without AVX2 a first question of opencode's takes
+        On the processor alone, a model is slow: on a machine without AVX2 a first question takes
         minutes. A recent laptop's processor answers in seconds to a minute. Smaller is faster and less able.
       '';
     };
