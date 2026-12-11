@@ -744,7 +744,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         // What the service keeps is outside /tmp, as /var/lib/torq-agent-memory is.
-        let outside = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
+        let outside = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let kept = outside.path().join("kept");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&kept).unwrap();

@@ -84,7 +84,8 @@ fn keep_to_itself(writable: &[OsString]) -> Result<(), String> {
             .map_err(|e| refused(&e))?
             .create()
             .map_err(|e| refused(&e))?
-            .add_rules(path_beneath_rules(writable, write))
+            // A folder that is not there (a build sandbox without /var/tmp) is not named: nothing can be written there.
+            .add_rules(path_beneath_rules(writable.iter().filter(|p| std::path::Path::new(p).exists()), write))
             .map_err(|e| format!("the folders a command may write in could not be named to the kernel ({e})"))?
     };
     let status = created.restrict_self().map_err(|e| refused(&e))?;
