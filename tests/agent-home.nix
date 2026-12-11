@@ -1,8 +1,9 @@
 # NixOS VM test: what an agent keeps, bounded (ADR-060). /var/lib on btrfs as a TorqOS install has it, the
-# subvolume @var-lib (hosts/image/disk.nix); alice and bob each have an agent; the engine is Claude Code, standing
-# in (tests/stand-in-engine.nix). The claims, each a subtest that fails if its guard is taken out:
-# - `torq agent history days` reaches Claude Code's settings that the agent's account cannot override
-#   (`cleanupPeriodDays`), as Claude Code reads them inside the agent's sandbox, and the tree has it, 1 to 365;
+# subvolume @var-lib (hosts/image/disk.nix); alice and bob each have an agent; it is TorqOS's own (ADR-064), asking a
+# stand-in model (tests/stand-in-model.nix) through the model proxy. The claims, each a subtest that fails if its
+# guard is taken out:
+# - `torq agent history days` reaches what the agent's service reads, and the tree has it, 1 to 365: a conversation
+#   untouched for longer is not continued at the service's start, one younger is;
 # - each agent's home, and what its service keeps, is a btrfs subvolume of its own from the start (made, never
 #   converted), with its limit as its quota (the disk's quotas in their simple mode), and `show system agent`
 #   says what the home holds of it;
@@ -19,12 +20,11 @@
 #   closed: `torq ask` and `torq agent run` say why); one that cannot be copied (a path longer than PATH_MAX) is left
 #   as it was and fails closed the same; once it can be, the next start converts it with everything it held, a
 #   subvolume inside it included, and leaves no subvolume outside the limits.
-# opencode's old conversations, deleted by the agent's service at its start, are tests/agent-opencode.nix's.
 { pkgs, self }:
 
 let
   hash = "$6$torqsocketsalt$Z7RLey3l5vKGfukhfuZYYM/EjWNo7QM8.65r88XmZ9z3/jBCY.NAnH7RwYpiLoE2fedxUd/I7UFcKDX1KEXDg/";
-  claude = import ./stand-in-engine.nix { inherit pkgs; };
+  model = import ./stand-in-model.nix { inherit pkgs; };
   # The disk /var/lib is on: btrfs, with /var/lib the subvolume @var-lib, as hosts/image/disk.nix makes it. Copied
   # into the test machine's own state before it starts (writable, and kept across the restarts below).
   varlib = pkgs.runCommand "torq-agent-home-varlib.img" { nativeBuildInputs = [ pkgs.btrfs-progs ]; } ''
@@ -35,11 +35,11 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "torq-agent-home";
-  # `torq unfree` sets nixpkgs.config (modules/unfree.nix), so the node builds its own package set.
-  node.pkgsReadOnly = false;
+
+  nodes.internet = model.internet;
 
   nodes.machine = { pkgs, lib, ... }: {
-    imports = [ self.nixosModules.default ];
+    imports = [ self.nixosModules.default model.machine ];
     boot.initrd.supportedFilesystems = [ "btrfs" ];
     # Relative to the machine's state folder, where the test script puts it.
     virtualisation.qemu.drives = [{ name = "varlib"; file = "varlib.img"; driveExtraOpts = { format = "raw"; }; }];
@@ -52,10 +52,9 @@ pkgs.testers.runNixOSTest {
     torq.agent.people = [ "alice" "bob" ];
     torq.broker.rebuildCommand = "true";
     nix.settings.min-free = 0;
-    torq.unfree.packages = [ "claude-code" ];
-    torq.agent.tools = [ "claude-code" ];
-    torq.agent.engine = "claude-code";
-    torq.agent.claudeCode = claude;
+    # TorqOS's own agent, asking the stand-in model.
+    torq.agent.provider = "anthropic";
+    torq.agent.model = "stand-in-model";
     # The settings this test is about: not their defaults, so that what reaches each place is these.
     torq.agent.history.days = 7;
     torq.agent.home.limit = "100M";
@@ -63,14 +62,20 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
-    import json, shlex, shutil
+    import json, shlex, shutil, time
     shutil.copyfile("${varlib}", machine.state_dir / "varlib.img")
+    internet.start()
     machine.start()
     machine.wait_for_unit("multi-user.target")
+    # The disk image is made in the build sandbox, so its /var/lib is the build user's (uid 1000, alice here): an
+    # installed machine's is root's. Put right, and what tmpfiles refused under it made (the model proxy's record).
+    if machine.succeed("stat -c %u /var/lib").strip() != "0":
+        machine.succeed("chown root:root /var/lib && chmod 755 /var/lib && systemd-tmpfiles --create && systemctl restart torq-model-proxy.service")
     machine.wait_for_unit("torq-broker.socket")
     repo = "/var/lib/torq/config"
     machine.succeed(f"mkdir -p {repo} && echo '{{}}' > {repo}/desktop.json && touch {repo}/flake.nix && torq-broker init")
     home = "/var/lib/torq-agent-alice"
+    mem = "/var/lib/torq-agent-memory/alice"
     staging = "/var/lib/.torq-agent-homes"
 
     def as_user(user, cmd, ok=True):
@@ -101,13 +106,10 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_unit("torq-agent-homes.service")
         machine.wait_for_unit("torq-broker.socket")
 
-    with subtest("how long a conversation is kept: Claude Code's own setting, where the agent's account cannot change it"):
-        assert json.loads(machine.succeed("cat /etc/torq/claude-code/managed-settings.json"))["cleanupPeriodDays"] == 7
-        # As Claude Code reads it, inside the agent's sandbox (/etc/claude-code there is TorqOS's).
-        out = as_user("alice", "torq agent run -- jq -c .cleanupPeriodDays /etc/claude-code/managed-settings.json")
-        assert out.strip().splitlines()[-1] == "7", out
-        as_user("alice", "torq agent run -- sh -c 'echo {} > /etc/claude-code/managed-settings.json'", ok=False)
-        assert json.loads(machine.succeed("cat /etc/torq/agent-tools.json"))["historyDays"] == 7
+    with subtest("how long a conversation is kept: what the agent's service reads, which the agent's account cannot change"):
+        assert json.loads(machine.succeed("cat /etc/torq/agent-service.json"))["historyDays"] == 7
+        as_user("alice", "torq agent run -- sh -c 'echo {} > /etc/torq/agent-service.json'", ok=False)
+        assert json.loads(machine.succeed("cat /etc/torq/agent-service.json"))["historyDays"] == 7
         # (Read with jq in the machine: the whole schema is megabytes.)
         days = json.loads(machine.succeed("jq -c '[.settings[] | select(.loc == [\"torq\", \"agent\", \"history\", \"days\"]) | .type.range]' /etc/torq/nixos-schema.json"))
         assert days == [[1, 365]], days
@@ -136,8 +138,49 @@ pkgs.testers.runNixOSTest {
         assert "Its home:     /var/lib/torq-agent-alice" in out and "used of its limit of 100 MB (`torq agent home limit`)" in out, out
         assert "A conversation no one has touched for 7 days is deleted (`torq agent history days`)" in out, out
 
-    with subtest("signed in, the agent answers"):
-        as_user("alice", "torq agent run -- claude --stand-in-login")
+    with subtest("with the machine's key, the agent answers"):
+        machine.succeed("printf %s sk-ant-agent-home-test-key > /root/key && torq-broker secret-set --name shared --value-file /root/key --approved-by alice && rm /root/key")
+        diff = "--- /dev/null\n+++ b/secrets/system.json\n@@ -0,0 +1 @@\n+" + json.dumps({"shared": {"kind": "token", "model": {"provider": "anthropic"}, "actors": ["torq-agent-alice", "torq-agent-bob"]}}) + "\n"
+        machine.succeed(f"printf '%s' {shlex.quote(diff)} > /root/rules.diff")
+        seq = json.loads(machine.succeed("torq-broker --json propose --diff /root/rules.diff --reason 'the machine key' --actor user"))["seq"]
+        machine.succeed(f"torq-broker apply {seq} --approved-by alice")
+        internet.wait_for_open_port(443)
+        code, out = machine.execute("su - alice -c 'torq ask hello' 2>&1")
+        if "Hello alice." not in out:
+            print(machine.execute("ls -la /var/lib/torq-model-proxy /var/lib/torq-model-proxy/alice; getfacl -p /var/lib/torq-model-proxy/alice; findmnt /var/lib; journalctl -b -u torq-model-proxy -u systemd-tmpfiles-setup --no-pager | tail -40")[1])
+        assert "Hello alice." in out, out
+
+    with subtest("a conversation untouched longer than `torq agent history days` is not continued; a younger one is"):
+        def kept_since(days):
+            # The conversation as the service keeps it (agent/src/service/kept.rs), last touched `days` ago.
+            c = {"session_id": "torq-1-1", "questions": 3, "updated_unix": int(time.time()) - days * 86400,
+                 "messages": [{"role": "user", "text": "hello"}, {"role": "assistant", "text": "Hello alice.", "tool_calls": []}]}
+            machine.succeed("systemctl stop torq-agent@alice.service")
+            machine.succeed(f"printf '%s' {shlex.quote(json.dumps(c))} > {mem}/history.json && chown torq-agent-alice:torq-agent-alice {mem}/history.json && chmod 600 {mem}/history.json")
+        status = "printf '%s\\n' '{\"type\":\"status\"}' | socat -t 10 - UNIX-CONNECT:/run/torq-agent/alice.sock"
+        kept_since(6)
+        assert json.loads(as_user("alice", status))["turns"] == 3
+        assert as_user("alice", "torq ask 'remember?'").strip() == "You said hello."
+        kept_since(8)
+        assert json.loads(as_user("alice", status))["turns"] == 0
+        machine.fail(f"test -e {mem}/history.json")
+        assert as_user("alice", "torq ask 'remember?'").strip() == "I remember nothing."
+
+    with subtest("a coding tool's old sign-in in an agent's home is deleted, as the agent, at the next run; a link it made leads nowhere else"):
+        old = [".claude/.credentials.json", ".local/share/opencode/auth.json", ".config/opencode/auth.json"]
+        for p in old:
+            machine.succeed(f"su -s /bin/sh torq-agent-alice -c 'mkdir -p $(dirname {home}/{p}) && echo SIGN-IN > {home}/{p}'")
+        machine.succeed(f"su -s /bin/sh torq-agent-alice -c 'echo mine > {home}/.claude/settings.json'")
+        # bob's agent's sign-in file, a link to a file of root's: the link deleted, never what it leads to.
+        machine.succeed("echo root-own > /var/lib/root-own && chmod 644 /var/lib/root-own")
+        machine.succeed("su -s /bin/sh torq-agent-bob -c 'mkdir -p /var/lib/torq-agent-bob/.claude && ln -s /var/lib/root-own /var/lib/torq-agent-bob/.claude/.credentials.json'")
+        machine.succeed("systemctl restart torq-agent-homes.service")
+        for p in old:
+            machine.fail(f"test -e {home}/{p}")
+        assert machine.succeed(f"cat {home}/.claude/settings.json").strip() == "mine", "only the sign-ins"
+        machine.fail("test -L /var/lib/torq-agent-bob/.claude/.credentials.json")
+        assert machine.succeed("cat /var/lib/root-own").strip() == "root-own"
+        machine.succeed("rm /var/lib/root-own")
         assert "Hello alice." in as_user("alice", "torq ask hello")
 
     with subtest("no file's blocks are shared into the home from elsewhere on the disk; a copy is written anew, and counted"):
@@ -166,7 +209,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("sync")
         assert "Space:      Full: " in show()
         out = as_user("alice", "torq ask hello", ok=False)
-        assert "Your agent's home is full: it holds all its limit allows, 100 MB (`torq agent home limit`), so Claude Code cannot write down what it does, and nothing was asked." in out, out
+        assert "Your agent's home is full: it holds all its limit allows, 100 MB (`torq agent home limit`), so TorqOS Agent cannot write down what it does, and nothing was asked." in out, out
         assert "torq ask --forget" in out and "set torq agent home limit 20G" in out and "untouched for 7 days" in out, out
         # alice's own files, on the same disk, are under no limit; nor is bob's agent.
         machine.succeed("mkdir -m 700 /var/lib/alice-own && chown alice /var/lib/alice-own")
@@ -177,7 +220,7 @@ pkgs.testers.runNixOSTest {
         as_user("alice", "torq agent run -- rm big")
         machine.succeed("sync")
         assert "Hello alice." in as_user("alice", "torq ask hello")
-        # What the service keeps, which the engine (the same account) can write, has a limit of its own.
+        # What the service keeps, which a command the agent runs (the same account) can write, has a limit of its own.
         code, out = machine.execute("su -s /bin/sh torq-agent-alice -c 'dd if=/dev/zero of=/var/lib/torq-agent-memory/alice/big bs=1M count=300' 2>&1")
         assert code != 0 and "Disk quota exceeded" in out, out
         machine.succeed("rm /var/lib/torq-agent-memory/alice/big && sync")
@@ -214,7 +257,7 @@ pkgs.testers.runNixOSTest {
         assert "put back as it was" in machine.succeed("journalctl -u torq-agent-homes -o cat")
 
     with subtest("a home that is a folder: not converted while the machine runs, and until it is, the agent does not run"):
-        # alice's agent's home as an older TorqOS left it: a plain folder, with what an engine keeps, and a subvolume
+        # alice's agent's home as an older TorqOS left it: a plain folder, with what an agent keeps, and a subvolume
         # inside it (made before the agents' filter refused that).
         machine.succeed(f"mv {home} /var/lib/old-home && install -d -m 700 -o torq-agent-alice -g torq-agent-alice {home} && cp -a /var/lib/old-home/. {home}/ && btrfs subvolume delete /var/lib/old-home")
         machine.succeed(f"su -s /bin/sh torq-agent-alice -c 'cd {home} && echo kept > note && chmod 640 note && ln -s note link && ln note hard && mkdir -p deep/er && echo x > deep/er/f'")
@@ -223,7 +266,7 @@ pkgs.testers.runNixOSTest {
         w = written()
         assert w["state"] == "blocked" and "at the machine's next start" in w["why"] and not a_subvolume(home), w
         out = as_user("alice", "torq ask hello", ok=False)
-        assert "Your agent does not run: your agent's home (/var/lib/torq-agent-alice): it becomes a subvolume of its own, with its limit, at the machine's next start" in out, out
+        assert "so nothing was asked: your agent's home (/var/lib/torq-agent-alice): it becomes a subvolume of its own, with its limit, at the machine's next start" in out, out
         out = as_user("alice", "torq agent run -- true", ok=False)
         assert "torq agent run: your agent does not run: your agent's home (/var/lib/torq-agent-alice): it becomes a subvolume" in out, out
         assert "Its limit is not in place, so your agent does not run" in show()
@@ -237,7 +280,7 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed(f"ls -A {staging}").strip() == "", "nothing left in staging"
         assert not [s for s in subvolumes() if ".torq-agent-homes" in s], subvolumes()
         out = as_user("alice", "torq ask hello", ok=False)
-        assert "Your agent does not run: your agent's home (/var/lib/torq-agent-alice): it could not be copied into a subvolume of its own" in out and "torq agent home limit off" in out, out
+        assert "so nothing was asked: your agent's home (/var/lib/torq-agent-alice): it could not be copied into a subvolume of its own" in out and "torq agent home limit off" in out, out
         as_user("alice", "torq agent run -- true", ok=False)
 
     with subtest("once it can be copied, the next start converts it with all it held, and leaves no subvolume outside the limits"):
@@ -251,7 +294,7 @@ pkgs.testers.runNixOSTest {
         # The subvolume that was inside it: its files kept, now the home's own (counted), the subvolume itself gone.
         assert machine.succeed(f"cat {home}/nested/f").strip() == "inner" and not a_subvolume(f"{home}/nested")
         assert subvolumes() == ["@var-lib", "torq-agent-alice", "torq-agent-bob", "torq-agent-memory/alice", "torq-agent-memory/bob"], subvolumes()
-        machine.succeed(f"test -e {home}/.stand-in/signed-in")
+        assert machine.succeed(f"cat {home}/kept").strip() == "mine", "what the home held before is still there"
         assert machine.succeed(f"ls -A {staging}").strip() == ""
         assert "Hello alice." in as_user("alice", "torq ask hello")
   '';
