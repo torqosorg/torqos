@@ -198,9 +198,9 @@
         agent-proposals = import ./tests/agent-proposals.nix { inherit pkgs self; };
         # An agent's proposal checked by the broker's checker, with a real evaluation in the VM, offline (ADR-056).
         agent-check = import ./tests/agent-check.nix { inherit pkgs self; };
+        # TorqOS's own agent (ADR-064) against a stand-in model behind the real model proxy: its sandbox, the
+        # person's yes for their files, its proposals waiting for them.
         agent-service = import ./tests/agent-service.nix { inherit pkgs self; };
-        # opencode as the engine (ADR-058): the real one, through the Agent Client Protocol and the model proxy.
-        agent-opencode = import ./tests/agent-opencode.nix { inherit pkgs self; };
         # What an agent keeps, bounded (ADR-060): its home a btrfs subvolume with its limit, how long a conversation is kept.
         agent-home = import ./tests/agent-home.nix { inherit pkgs self; };
         # torq-mcp and Claude Code as a tool (ADR-051 5 and 7): a stand-in client; its proposal waits for the person.
