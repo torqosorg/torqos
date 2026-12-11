@@ -162,7 +162,7 @@ let
         && unit.environment.HTTPS_PROXY == "http://127.0.0.1:7801" && !(unit.environment ? TORQ_OPENCODE_PORT) && !(unit.environment ? OPENCODE_CONFIG_CONTENT)
         && !(sc ? BindReadOnlyPaths) && !(sc ? SocketBindAllow) && !(sc ? SocketBindDeny)
         # Bounded: what it runs cannot take the machine's memory or fill its process table (ADR-064).
-        && sc.MemoryMax == "4G" && sc.TasksMax == 256 && sc.OOMPolicy == "continue"
+        && sc.MemoryMax == "40%" && sc.TasksMax == 256 && sc.OOMPolicy == "continue"
         && sc.StateDirectory == "torq-agent-memory/dev" && sc.RestrictNamespaces && sc.ProtectControlGroups
         && !(sc ? LoadCredential) && lib.length sc.ExecStartPre == 1 && lib.hasPrefix "+/nix/store/" (lib.head sc.ExecStartPre) && lib.hasSuffix "/bin/torq-agent-fence-check torq-agent-dev" (lib.head sc.ExecStartPre) && (sc.ExecStopPost or [ ]) == [ ] && !(sc ? Delegate) && !(sc ? RemoveIPC)
         # Decided, not forgotten (2026-11-15): no MemoryDenyWriteExecute (modules/agent.nix says why). And a /dev/shm,

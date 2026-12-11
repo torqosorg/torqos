@@ -696,16 +696,30 @@ fn looked_up(seq: u64) -> conversation::Fate {
 /// A proposal's number is the service's word, and so that of anything the engine ran (it can write the line
 /// the service reads the number from): `fate` looks it up in the ledger, as the agent's window does, and only
 /// a proposal of the person's own agent that waits is shown as one to apply.
-fn show(e: torq_wire::agent::Event, error_ends: bool, failed: &mut bool, fate: &dyn Fn(u64) -> conversation::Fate, out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> std::io::Result<Option<i32>> {
+fn show(e: torq_wire::agent::Event, error_ends: bool, failed: &mut bool, open: &mut bool, fate: &dyn Fn(u64) -> conversation::Fate, out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> std::io::Result<Option<i32>> {
     use crate::history::clean;
     use conversation::Fate;
     use torq_wire::agent::Event;
-    match e {
-        Event::Say { text } => {
-            for line in text.lines() {
-                writeln!(out, "{}", clean(line))?;
+    // The answer comes in pieces (streamed): each written as it comes, a line ended only where the text ends one, or
+    // before anything else is shown. `open`: what is on standard output does not end its line yet.
+    if let Event::Say { text } = &e {
+        for (i, part) in text.split('\n').enumerate() {
+            if i > 0 {
+                writeln!(out)?;
             }
+            write!(out, "{}", clean(part))?;
         }
+        if !text.is_empty() {
+            *open = !text.ends_with('\n');
+        }
+        out.flush()?;
+        return Ok(None);
+    }
+    if std::mem::take(open) {
+        writeln!(out)?;
+    }
+    match e {
+        Event::Say { .. } => {}
         Event::Called { tool } => writeln!(err, "agent: {}", clean(&tool))?,
         Event::Proposed { seq } => match fate(seq) {
             Fate::Waiting => writeln!(out, "Proposed #{seq}: it waits for you. To read it: `show system proposals`. To apply it: `request system apply {seq}`")?,
@@ -744,8 +758,8 @@ pub(crate) fn ask(args: &[String]) -> Result<i32> {
     let text = match asked {
         Asked::Forget => {
             return match agent.forget() {
-                Ok(()) => show(Event::Forgotten, true, &mut false, &looked_up, &mut std::io::stdout(), &mut std::io::stderr()).map(|c| c.unwrap_or(0)).map_err(Into::into),
-                Err(client::Unreachable::Refused(text)) => show(Event::Error { text }, true, &mut false, &looked_up, &mut std::io::stdout(), &mut std::io::stderr()).map(|c| c.unwrap_or(1)).map_err(Into::into),
+                Ok(()) => show(Event::Forgotten, true, &mut false, &mut false, &looked_up, &mut std::io::stdout(), &mut std::io::stderr()).map(|c| c.unwrap_or(0)).map_err(Into::into),
+                Err(client::Unreachable::Refused(text)) => show(Event::Error { text }, true, &mut false, &mut false, &looked_up, &mut std::io::stdout(), &mut std::io::stderr()).map(|c| c.unwrap_or(1)).map_err(Into::into),
                 Err(e) => Err(e.into()),
             };
         }
@@ -773,6 +787,7 @@ pub(crate) fn ask(args: &[String]) -> Result<i32> {
     // Stopped by the person (Ctrl-C): 130, as when they leave, whatever the task's own end.
     let stopped = || keys.as_ref().is_some_and(|k| k.stopped.load(std::sync::atomic::Ordering::Relaxed));
     let mut failed = false;
+    let mut open = false;
     while let Some(e) = answer.next() {
         // An error, then the end: said already, so only the code (as the service closed without its `done`).
         let e = match e {
@@ -780,14 +795,21 @@ pub(crate) fn ask(args: &[String]) -> Result<i32> {
             e => e?,
         };
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        if open && matches!(e, torq_wire::agent::Event::FileRequest { .. }) {
+            println!();
+            open = false;
+        }
         // A file of the person's (ADR-064): checked, shown, asked at the terminal; with none, the answer is no.
         if let Some(resp) = files::respond(&home, &e, |shown| keys.as_ref().is_some_and(|k| k.prompt_yes_no(shown))) {
             answer.reply_file(&resp)?;
             continue;
         }
-        if let Some(code) = show(e, false, &mut failed, &looked_up, &mut std::io::stdout(), &mut std::io::stderr())? {
+        if let Some(code) = show(e, false, &mut failed, &mut open, &looked_up, &mut std::io::stdout(), &mut std::io::stderr())? {
             return Ok(if stopped() { 130 } else { code });
         }
+    }
+    if open {
+        println!();
     }
     bail!("your agent's service ended before it answered (journalctl -u {}, an administrator's)", agent.unit())
 }
@@ -972,9 +994,9 @@ mod tests {
     fn how_the_answer_is_shown() {
         use conversation::Fate;
         use torq_wire::agent::Event;
-        let (mut out, mut err, mut failed) = (Vec::new(), Vec::new(), false);
+        let (mut out, mut err, mut failed, mut open) = (Vec::new(), Vec::new(), false, false);
         let waiting = |_| Fate::Waiting;
-        let mut s = |e| show(e, false, &mut failed, &waiting, &mut out, &mut err).unwrap();
+        let mut s = |e| show(e, false, &mut failed, &mut open, &waiting, &mut out, &mut err).unwrap();
         assert_eq!(s(Event::Called { tool: "read_journal".into() }), None);
         assert_eq!(s(Event::Say { text: "line one\nrewrite\rd \u{1b}[2J\u{202e}".into() }), None);
         assert_eq!(s(Event::Proposed { seq: 12 }), None);
@@ -983,11 +1005,17 @@ mod tests {
         assert!(out.starts_with("line one\n") && out.contains("Proposed #12: it waits for you") && out.contains("request system apply 12"), "{out}");
         assert!(!out.contains('\u{1b}') && !out.contains('\r') && !out.contains('\u{202e}'), "{out:?}");
         assert_eq!(err, "agent: read_journal\n");
+        // Streamed: the pieces of one line are one line; the line is ended before what comes next.
+        let (mut o, mut open) = (Vec::new(), false);
+        for e in [Event::Say { text: "Streamed ".into() }, Event::Say { text: "hello.".into() }, Event::Say { text: " Two\nlines".into() }, Event::Done { exit: 0 }] {
+            show(e, false, &mut false, &mut open, &waiting, &mut o, &mut Vec::new()).unwrap();
+        }
+        assert_eq!(String::from_utf8(o).unwrap(), "Streamed hello. Two\nlines\n");
         // An error, then done: failed, whatever the code.
         let (mut failed, mut sink) = (false, Vec::new());
-        assert_eq!(show(Event::Error { text: "a task is running already".into() }, false, &mut failed, &waiting, &mut Vec::new(), &mut sink).unwrap(), None);
-        assert_eq!(show(Event::Done { exit: 0 }, false, &mut failed, &waiting, &mut Vec::new(), &mut Vec::new()).unwrap(), Some(1));
-        assert_eq!(show(Event::Done { exit: 137 }, false, &mut false, &waiting, &mut Vec::new(), &mut Vec::new()).unwrap(), Some(1), "stopped");
+        assert_eq!(show(Event::Error { text: "a task is running already".into() }, false, &mut failed, &mut false, &waiting, &mut Vec::new(), &mut sink).unwrap(), None);
+        assert_eq!(show(Event::Done { exit: 0 }, false, &mut failed, &mut false, &waiting, &mut Vec::new(), &mut Vec::new()).unwrap(), Some(1));
+        assert_eq!(show(Event::Done { exit: 137 }, false, &mut false, &mut false, &waiting, &mut Vec::new(), &mut Vec::new()).unwrap(), Some(1), "stopped");
     }
 
     /// A proposal's number is the service's word, which anything the engine ran can forge: only a number
@@ -998,7 +1026,7 @@ mod tests {
         use torq_wire::agent::Event;
         let shown = |fate: Fate| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            assert_eq!(show(Event::Proposed { seq: 41 }, false, &mut false, &|seq| if seq == 41 { fate } else { Fate::Waiting }, &mut out, &mut err).unwrap(), None);
+            assert_eq!(show(Event::Proposed { seq: 41 }, false, &mut false, &mut false, &|seq| if seq == 41 { fate } else { Fate::Waiting }, &mut out, &mut err).unwrap(), None);
             (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
         };
         // The control: one that waits, of the person's own agent.
@@ -1033,10 +1061,10 @@ mod tests {
         use torq_wire::agent::Event;
         let fate = |_| conversation::Fate::Unread;
         let refused = || Event::Error { text: "a task is running: stop it first, or wait".into() };
-        assert_eq!(show(refused(), true, &mut false, &fate, &mut Vec::new(), &mut Vec::new()).unwrap(), Some(1));
-        assert_eq!(show(refused(), false, &mut false, &fate, &mut Vec::new(), &mut Vec::new()).unwrap(), None, "an ask goes on to its done");
+        assert_eq!(show(refused(), true, &mut false, &mut false, &fate, &mut Vec::new(), &mut Vec::new()).unwrap(), Some(1));
+        assert_eq!(show(refused(), false, &mut false, &mut false, &fate, &mut Vec::new(), &mut Vec::new()).unwrap(), None, "an ask goes on to its done");
         let mut out = Vec::new();
-        assert_eq!(show(Event::Forgotten, true, &mut false, &fate, &mut out, &mut Vec::new()).unwrap(), Some(0));
+        assert_eq!(show(Event::Forgotten, true, &mut false, &mut false, &fate, &mut out, &mut Vec::new()).unwrap(), Some(0));
         assert_eq!(String::from_utf8(out).unwrap(), "The conversation is deleted. Your next question starts a new one.\n");
     }
 

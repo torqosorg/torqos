@@ -238,6 +238,11 @@ pub fn build_body(provider: Provider, model: &str, system: &str, messages: &[Mes
             "stream_options": { "include_usage": true },
             "messages": msgs,
         });
+        // Each answer bounded, as Anthropic's is: without it a model answers to the end of its context (a local one
+        // took 467 s for 15,934 tokens in a VM test). OpenAI's own service takes the newer name only for its newer
+        // models; OpenRouter and llama.cpp take `max_tokens`.
+        let limit = if provider == Provider::OpenAi { "max_completion_tokens" } else { "max_tokens" };
+        body[limit] = json!(MAX_TOKENS);
         if !tool_defs.is_empty() {
             body["tools"] = Value::Array(tool_defs);
         }
@@ -693,6 +698,19 @@ mod tests {
         assert_eq!(streamed, ["Let me ", "check."]);
         assert_eq!(res.text, "Let me check.");
         assert_eq!(res.tool_calls, [ToolCall { id: "tu_1".into(), name: "show_alarms".into(), input: json!({}) }]);
+    }
+
+    /// Every answer is bounded, by the name each service takes.
+    #[test]
+    fn each_answer_is_bounded() {
+        let ask = [Message::User { text: "hi".into() }];
+        assert_eq!(build_body(Provider::Anthropic, "m", "s", &ask, &[])["max_tokens"], MAX_TOKENS);
+        let openai = build_body(Provider::OpenAi, "m", "s", &ask, &[]);
+        assert!(openai["max_completion_tokens"] == MAX_TOKENS && openai.get("max_tokens").is_none(), "{openai}");
+        for p in [Provider::OpenRouter, Provider::Custom, Provider::Local] {
+            let b = build_body(p, "m", "s", &ask, &[]);
+            assert!(b["max_tokens"] == MAX_TOKENS && b.get("max_completion_tokens").is_none(), "{p:?}: {b}");
+        }
     }
 
     #[test]

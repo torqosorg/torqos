@@ -212,9 +212,10 @@ let
       TemporaryFileSystem = [ "/dev/shm:mode=1777,nosuid,nodev,size=1G" "/tmp:mode=1777,nosuid,nodev,size=1G" "/var/tmp:mode=1777,nosuid,nodev,size=1G" ];
       KeyringMode = "private";
       UMask = "0077";
-      # Bounded: what the agent runs (ADR-064: a command at a time, and what it starts) cannot take the machine's
+      # Bounded, by a share of the machine's memory (a fixed 4G was more than a 1 GB VM had, which panicked): what the
+      # agent runs (ADR-064: a command at a time, and what it starts) cannot take the machine's
       # memory or fill its process table. Its /tmp, /var/tmp and /dev/shm (1G each, in memory) count against this.
-      MemoryMax = "4G";
+      MemoryMax = "40%";
       TasksMax = 256;
       # A command the kernel ends for its memory is that command's end, not the service's (systemd's default stops the unit).
       OOMPolicy = "continue";

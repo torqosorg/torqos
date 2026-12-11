@@ -2317,7 +2317,7 @@ Its §5 lists claims without a test.
      homes, no privilege, the fence); what the agent can do there is what any program run as the agent could. Bounded
      to 30 s and 1 MiB of output per command, through `torq-agent-scope` (writes only in the agent's home and temporary
      folders, no signal to the service); what it leaves running is ended after it, pass after pass. The unit is bounded
-     (4 GiB, 256 tasks; the kernel ending a command for memory ends the command, not the service); one command is not
+     (40% of the machine's memory, 256 tasks; the kernel ending a command for memory ends the command, not the service); one command is not
      bounded below that.
    - **File requests need a person at a program.** With no window or terminal answering, a request waits 270 seconds
      and is denied; `torq ask` without a terminal denies at once. The sensitive-folder list
