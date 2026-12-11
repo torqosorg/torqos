@@ -2375,3 +2375,25 @@ Its §5 lists claims without a test.
        (a batch, which TorqOS does not judge inside) passes as it came, unkeyed, to Anthropic alone.
      - Mount points inside the home are crossed by a file request, at the check and the doing alike.
      - A file request whose path leads through a folder whose name is not UTF-8 is refused.
+
+6zzzd. **Projects (ADR-062 MVP): what is open (built 2026-12-11 on `work/agent-projects-mvp`).**
+   - **Never run end to end on a real machine.** Each part was tried on its own when it was built (the guest system
+     from a build, 2026-11-30 and after; the host's units in `checks.agent-projects` with a stand-in hypervisor);
+     `torq ai claude` against a running VM, with Claude Code signing in inside it, has not been tried (a VM inside a
+     test's VM is too slow on the check host). The laptop is next, as for ADR-064.
+   - **The harnesses' settings are TorqOS's reading, not tried against the tools:** opencode's `OPENCODE_CONFIG_CONTENT`
+     (one provider through the proxy with the placeholder key) follows opencode 1.15.x's documented settings; Claude
+     Code in the VM is given `ANTHROPIC_BASE_URL` and the placeholder as its key, and is expected to ask through the
+     forwarder like an agent's Claude Code did — but since ADR-064 no engine bridge ran one, so neither shape has met
+     the real tool. Signing in inside the VM (`/login`) is the way Claude Code is meant to work there.
+   - **No key of the person's is proven to reach a project:** the proxy adds the caller's key by SO_PEERCRED's uid and
+     names the project by the unit (its cgroup), each unit-tested; a request from inside a real VM carrying the
+     placeholder has not been seen answered through the whole chain (VM → vsock → cloud-hypervisor → proxy socket).
+   - **Memory and processors:** a quarter of the machine's memory and all its processors, fixed at the start (no
+     virtio-mem balancing yet, ADR-062 8, deferred). One project's VM at a time per person is not enforced.
+   - **Deferred, by decision (ADR-062 6):** the git push gateway, desktop bridges (dev-server ports, link
+     notifications, clipboard, host-to-guest file watcher), custom harness guest modules. A project's session reaching
+     the web is recorded per line, but `show system agent activity` groups sites without naming the project (the raw
+     record does).
+   - **Claude Code is pinned by `modules/claude-code-manifest.json`** (as dev mode pins it): a new upstream build needs
+     that file refreshed (`modules/dev.nix` says how), or the VM's Claude Code lags it.

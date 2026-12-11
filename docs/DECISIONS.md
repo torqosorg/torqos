@@ -4425,8 +4425,13 @@ content at the next), and a proposal must be judged on what it does, not on what
   it (no cache of our own, ADR-038/039). llama.cpp is C++ reading what the agents send; what limits it is its unit.
 
 ## ADR-062 — Projects: explicit opt-in micro-VMs for isolated AI and application development
-- **Status:** proposed 2026-11-30; **accepted (MVP-first, amended 2026-12-10)**. First half built on
-  `work/agent-projects`.
+- **Status:** proposed 2026-11-30; **accepted (MVP-first, amended 2026-12-10)**. The MVP is built on
+  `work/agent-projects-mvp` (ported onto post-ADR-064 `main` 2026-12-11): a project's folders in the configuration
+  (steps 1, user tier), its micro-VM (microvm.nix + cloud-hypervisor + KVM, steps 2a/2b), its one recorded way out
+  through the model proxy (step 3), sessions into the VM (`torq ai <harness> [project]`, harnesses enabled per machine
+  under `torq.agent.projects.harness`, steps 4a/4b/5), and the fenced way back (step 3 of the old list: what host
+  programs execute from the folder is read-only to the VM). Nothing of a coding tool is on anyone's PATH (ADR-063
+  dropped); the internal agent is TorqOS's own since ADR-064, and the harnesses here run in the projects' VMs alone.
 - **Context:** Running coding harnesses (Claude Code, opencode, custom tools) or building applications needs a real
   workspace with the web, package tooling and project dependencies, while still isolating untrusted repos and agent runs
   from the rest of the machine. Earlier drafts also hijacked plain `claude` and `opencode` on every user's `PATH` and
