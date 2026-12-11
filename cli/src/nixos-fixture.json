@@ -885,7 +885,7 @@
       }
     },
     {
-      "help": "The harness its sessions run: one this machine has enabled (torq agent harness).",
+      "help": "The harness its sessions run: one this machine has enabled (`set torq agent projects harness <name> enable true`).",
       "loc": [
         "users",
         "users",

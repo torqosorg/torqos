@@ -678,7 +678,7 @@
     },
     "users <name> agent project <name> harness": {
       "file": "users/<name>/projects.json",
-      "help": "The harness its sessions run (one this machine has enabled: torq agent harness)",
+      "help": "The harness its sessions run (one this machine has enabled: set torq agent projects harness <name> enable true)",
       "key": "harness",
       "kind": "leaf",
       "tier": "user",
