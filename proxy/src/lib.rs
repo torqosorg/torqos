@@ -159,6 +159,11 @@ pub fn parse_custom_endpoint(url: &str) -> Result<(String, u16, String), String>
         _ => (authority, policy::HTTPS),
     };
     let host = policy::site(host_raw).ok_or_else(|| format!("custom_endpoint {url:?}: {host_raw:?} is not a host name"))?;
+    // An IPv6 address is not taken: it would be sent unbracketed as the request's Host, and written without brackets it
+    // cannot be told from its port (the security reader, 2026-12-10). The service is named by its host.
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Err(format!("custom_endpoint {url:?}: an IPv6 address; name the service by its host name"));
+    }
     // An address in numbers is judged as a site the agents ask for is: never this machine's loopback, a link's own, or a
     // private network's (the security reader, 2026-12-10; a name is judged by what it is, not what it resolves to).
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {

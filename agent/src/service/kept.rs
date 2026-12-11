@@ -143,9 +143,13 @@ impl Kept {
 
     /// The folder put back to the service's alone (0700): a command can change a folder's mode though not write in it
     /// (Landlock does not judge that), and a mode opened to others would let another account write what is kept.
-    fn own_folder(&self) {
+    /// At each load and save, and after each command the agent runs. Through a handle opened with no link followed.
+    pub fn own_folder(&self) {
+        use rustix::fs::{Mode, OFlags};
         for dir in [self.dir.clone(), self.dir.join("tools-home")] {
-            let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+            if let Ok(fd) = rustix::fs::open(&dir, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
+                let _ = rustix::fs::fchmod(&fd, Mode::from_raw_mode(0o700));
+            }
         }
     }
 

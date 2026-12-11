@@ -98,7 +98,9 @@ pub fn check(home: &Path, op: FileOp, req_path: &str, old_text: Option<&str>, ne
         }
     };
     let target = real_dir.join(&name);
-    let real_rel = target.strip_prefix(&home_canon).map_err(|_| anyhow::anyhow!("~/{named} leads outside your home"))?.to_string_lossy().into_owned();
+    let real_rel = target.strip_prefix(&home_canon).map_err(|_| anyhow::anyhow!("~/{named} leads outside your home"))?;
+    // Where it leads, as text: a name that is not UTF-8 would be walked as another name than the one there.
+    let real_rel = real_rel.to_str().with_context(|| format!("~/{named} leads to a folder whose name is not plain text"))?.to_string();
     judge(&real_rel, op)?;
     let meta = std::fs::symlink_metadata(&target).ok();
     if let Some(m) = &meta {
@@ -228,7 +230,11 @@ fn folder_of(home: &Path, real: &str, make: bool) -> Result<(rustix::fd::OwnedFd
         dir = match openat2(&dir, part, flags, Mode::empty(), beneath()) {
             Ok(d) => d,
             Err(rustix::io::Errno::NOENT) if make => {
-                mkdirat(&dir, part, Mode::from_raw_mode(0o777))?;
+                // Made meanwhile by someone else: opened as any other, so a link there is still refused.
+                match mkdirat(&dir, part, Mode::from_raw_mode(0o777)) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                    Err(e) => return Err(e).with_context(|| format!("making a folder on the way to ~/{real}")),
+                }
                 openat2(&dir, part, flags, Mode::empty(), beneath())?
             }
             Err(e) => return Err(e).with_context(|| format!("~/{real}: a folder on the way is not where it was, or is a link now")),

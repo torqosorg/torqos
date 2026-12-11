@@ -2365,4 +2365,9 @@ Its §5 lists claims without a test.
        reused in between could be another process of the same account. Not ended after 200 passes, the service ends
        itself and systemd's stop takes the control group.
      - A custom endpoint named `localhost` or a name that resolves to this machine is not refused (a name is judged
-       by what it is).
+       by what it is). An IPv6 address is refused: the service is named by its host.
+     - While the web is closed, the Anthropic route refuses an agent's own credential (`x-api-key`, `Authorization`)
+       away from the model's messages; a request with no credential, or the placeholder alone, to another path
+       (a batch, which TorqOS does not judge inside) passes as it came, unkeyed, to Anthropic alone.
+     - Mount points inside the home are crossed by a file request, at the check and the doing alike.
+     - A file request whose path leads through a folder whose name is not UTF-8 is refused.

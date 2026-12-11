@@ -218,6 +218,9 @@ let
       TasksMax = 256;
       # A command the kernel ends for its memory is that command's end, not the service's (systemd's default stops the unit).
       OOMPolicy = "continue";
+      # What a command left that ignores SIGTERM is not left 90 s at a stop (the service ends itself when its sweep
+      # cannot end everything, agent/src/service/main.rs).
+      TimeoutStopSec = "5s";
       # Unix sockets (the broker), the network (the engine's own service), and netlink (a program reads the
       # machine's interfaces through it: torq-mcp's `ip` and `iw`, the engine's runtime).
       RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];

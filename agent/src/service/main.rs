@@ -344,6 +344,7 @@ impl Agent {
                     if let Some(procs) = &agent.procs {
                         sweep(procs);
                     }
+                    agent.kept.own_folder();
                 },
             };
 
