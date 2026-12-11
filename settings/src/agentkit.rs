@@ -45,29 +45,6 @@ pub struct FileAsk {
     pub reply: Reply,
 }
 
-/// What the person is shown of a `FileRequest`; none for any other event.
-fn summary_of(e: &Event) -> Option<String> {
-    match e {
-        Event::FileRequest { op, path, reason, old_text, new_text, .. } => Some(torq::agent::files::prompt_text(*op, path, reason, old_text.as_deref(), new_text.as_deref())),
-        _ => None,
-    }
-}
-
-/// The person's answer to a `FileRequest` (ADR-064), carried out here, as the person, only on yes: one read or one edit
-/// inside their own home (torq::agent::files refuses traversal, links out, and sensitive folders).
-fn file_response(e: &Event, yes: bool) -> Option<torq::agent::Request> {
-    let Event::FileRequest { id, op, path, old_text, new_text, .. } = e else { return None };
-    let id = id.clone();
-    if !yes {
-        return Some(torq::agent::Request::FileResponse { id, approved: false, content: None, error: Some("denied by user".into()) });
-    }
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-    Some(match torq::agent::files::execute_approved(&home, *op, path, old_text.as_deref(), new_text.as_deref()) {
-        Ok(content) => torq::agent::Request::FileResponse { id, approved: true, content: Some(content), error: None },
-        Err(err) => torq::agent::Request::FileResponse { id, approved: true, content: None, error: Some(format!("{err:#}")) },
-    })
-}
-
 /// Ask `question`, with what is attached (`context`: untrusted text, given to the agent marked as attached): each event of
 /// the answer as `heard(e)`, or why there is none as `lost(why)`; on a thread of its own. If the program stops
 /// listening, the thread ends the ask (and so the task) when the next event finds no one to hear it: within the
@@ -91,15 +68,19 @@ pub fn ask<M: Send + 'static>(client: Client, question: String, context: Option<
                     }
                     while let Some(e) = answer.next() {
                         let listening = match e {
-                            Ok(e) if summary_of(&e).is_some() => {
-                                let summary = summary_of(&e).unwrap_or_default();
-                                let (back, answered) = std::sync::mpsc::channel();
-                                let asked = tell(file(FileAsk { summary, reply: Reply(std::sync::Arc::new(std::sync::Mutex::new(Some(back)))) }));
-                                // No one to ask (the program gone), or no answer: a no.
-                                let yes = asked && answered.recv().unwrap_or(false);
-                                match file_response(&e, yes).map(|r| answer.reply_file(&r)) {
+                            Ok(e @ Event::FileRequest { .. }) => {
+                                // A file of the person's (ADR-064): checked first (a refusal never reaches them), then
+                                // shown whole; no one to ask, or no answer in time, is a no, and a late yes acts on nothing.
+                                let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+                                let mut still = true;
+                                let resp = torq::agent::files::respond(&home, &e, |summary| {
+                                    let (back, answered) = std::sync::mpsc::channel();
+                                    still = tell(file(FileAsk { summary: summary.to_string(), reply: Reply(std::sync::Arc::new(std::sync::Mutex::new(Some(back)))) }));
+                                    still && answered.recv_timeout(torq::agent::FILE_ANSWER_WAIT).unwrap_or(false)
+                                });
+                                match resp.map(|r| answer.reply_file(&r)) {
                                     Some(Err(err)) => tell(lost(torq::app::said(&err.into()))),
-                                    _ => asked,
+                                    _ => still,
                                 }
                             }
                             Ok(e) => tell(heard(e)),

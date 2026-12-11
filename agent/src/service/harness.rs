@@ -23,7 +23,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use torq_agent::clean::clean;
 use torq_agent::tools::{self, Host, Proposed, Tool};
-use torq_wire::agent::{sensitive_home_path, Event, FileOp, MAX_FILE_BYTES};
+use torq_wire::agent::{runs_as_person, sensitive_home_path, Event, FileOp, MAX_FILE_BYTES, MAX_PATH};
 
 /// Maximum tool-calling iterations for one user question.
 pub const MAX_STEPS: usize = 20;
@@ -54,6 +54,10 @@ pub struct TurnConfig<'a> {
     pub cancel: &'a AtomicBool,
     pub emit: &'a dyn Fn(Event),
     pub ask_file: AskFile<'a>,
+    /// `torq-agent-scope`, which every command is started through (none: a test's, without Landlock).
+    pub scope: Option<&'a Path>,
+    /// Ends what a command left running in the unit (the service's sweep), after each command.
+    pub after_command: &'a dyn Fn(),
 }
 
 /// Build the closed list of tool specifications sent to the model.
@@ -150,7 +154,6 @@ pub fn run_turn(
     let specs = tool_specs(cfg.allow_journal);
     let system = system_prompt(cfg.person, instructions);
     let mut broker_session: Option<String> = None;
-    let mut file_req_seq: u64 = 0;
 
     for _step in 0..MAX_STEPS {
         if cfg.cancel.load(Ordering::Relaxed) {
@@ -186,7 +189,7 @@ pub fn run_turn(
             if cfg.cancel.load(Ordering::Relaxed) {
                 return Ok(false);
             }
-            let output = execute_tool(cfg, tc, &mut broker_session, &mut file_req_seq);
+            let output = execute_tool(cfg, tc, &mut broker_session);
             if cfg.cancel.load(Ordering::Relaxed) {
                 return Ok(false);
             }
@@ -219,7 +222,6 @@ fn execute_tool(
     cfg: &TurnConfig<'_>,
     tc: &ToolCall,
     broker_session: &mut Option<String>,
-    file_req_seq: &mut u64,
 ) -> String {
     (cfg.emit)(Event::Called { tool: friendly_tool_label(&tc.name) });
 
@@ -233,8 +235,8 @@ fn execute_tool(
     // 2. Built-in ADR-064 harness tools.
     let res = match tc.name.as_str() {
         "run_command" => run_command_tool(cfg, &tc.input),
-        "read_file" => read_file_tool(cfg, &tc.input, file_req_seq),
-        "edit_file" => edit_file_tool(cfg, &tc.input, file_req_seq),
+        "read_file" => read_file_tool(cfg, &tc.input),
+        "edit_file" => edit_file_tool(cfg, &tc.input),
         other => Err(anyhow::anyhow!("unknown tool {other:?}")),
     };
     match res {
@@ -273,19 +275,49 @@ fn run_os_tool(cfg: &TurnConfig<'_>, tool: Tool, args: &Value, broker_session: &
     }
 }
 
+/// The folders a command may write in (`torq-agent-scope --write-only`): the agent's home, its own temporary folders,
+/// and the null device. Never what the service keeps (its conversation, in its state directory), nothing of the system.
+const WRITABLE: [&str; 4] = ["/tmp", "/var/tmp", "/dev/shm", "/dev/null"];
+
 fn run_command_tool(cfg: &TurnConfig<'_>, args: &Value) -> Result<String> {
     let obj = args.as_object().context("arguments must be an object")?;
     let command = obj.get("command").and_then(Value::as_str).context("missing `command`")?;
     if command.trim().is_empty() {
         bail!("command is empty");
     }
+    // Where it runs: the agent's home, or a folder in it or in /tmp, nowhere else.
     let cwd = match obj.get("working_dir").and_then(Value::as_str) {
-        Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
+        Some(dir) if !dir.trim().is_empty() => {
+            let d = Path::new(dir).canonicalize().with_context(|| format!("working_dir {dir:?}"))?;
+            let inside = |root: &Path| root.canonicalize().is_ok_and(|r| d.starts_with(r));
+            if !inside(cfg.agent_home) && !inside(Path::new("/tmp")) {
+                bail!("working_dir {dir:?}: a command runs in the agent's home or /tmp only");
+            }
+            d
+        }
         _ => cfg.agent_home.to_path_buf(),
     };
-    let mut cmd = Command::new("/bin/sh");
-    cmd.args(["-c", command])
-        .current_dir(&cwd)
+    // Through torq-agent-scope: a Landlock domain of its own nested in the service's, so the command signals nothing of
+    // the service's (no SIGSTOP of it) and writes nowhere but the agent's home and its temporary folders (the saved
+    // conversation is not its to change). Without the scope (a test's), the command runs as it is.
+    let mut cmd = match cfg.scope {
+        Some(scope) => {
+            let mut c = Command::new(scope);
+            c.arg("--write-only").arg(cfg.agent_home);
+            for w in WRITABLE {
+                c.args(["--write-only", w]);
+            }
+            c.args(["--", "/bin/sh", "-c", command]);
+            c
+        }
+        None if !cfg!(test) => bail!("the command could not be kept to the agent's own folders (torq-agent-scope is not beside the service): not run"),
+        None => {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", command]);
+            c
+        }
+    };
+    cmd.current_dir(&cwd)
         .env_clear()
         .env("PATH", "/run/current-system/sw/bin:/usr/bin:/bin")
         .env("HOME", cfg.agent_home)
@@ -295,7 +327,10 @@ fn run_command_tool(cfg: &TurnConfig<'_>, args: &Value) -> Result<String> {
     for (k, v) in cfg.proxy_env {
         cmd.env(k, v);
     }
-    bounded_cancel(cmd, tools::MAX_PROGRAM_BYTES, tools::PROGRAM_TIMEOUT, cfg.cancel)
+    let out = bounded_cancel(cmd, tools::MAX_PROGRAM_BYTES, tools::PROGRAM_TIMEOUT, cfg.cancel);
+    // Whatever it left running (a process in a session of its own, out of the group's kill) is ended now, not at Stop.
+    (cfg.after_command)();
+    out
 }
 
 /// Run `cmd` in its own process group with byte cap, timeout, and live cancellation via `cancel`.
@@ -367,11 +402,20 @@ pub fn bounded_cancel(mut cmd: Command, cap: usize, timeout: Duration, cancel: &
     Ok(text)
 }
 
+/// A file request's id: unique for as long as the service runs, so an answer to an earlier question's request is
+/// never taken for a later one's.
+fn next_file_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    static START: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    let start = START.get_or_init(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    format!("f{start:x}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 /// Classify whether `raw_path` refers to `<person>`'s home directory, returning its normalized
 /// relative path if so (e.g. `"~/notes.txt"` or `"/home/alice/notes.txt"` -> `Some("notes.txt")`).
 pub fn person_home_rel(person: &str, raw_path: &str) -> Result<Option<String>> {
     let p = raw_path.trim();
-    if p.is_empty() || p.contains('\0') {
+    if p.is_empty() || p.contains('\0') || p.len() > MAX_PATH {
         bail!("invalid path");
     }
     let prefix = format!("/home/{person}");
@@ -411,7 +455,7 @@ fn is_system_config_path(path: &str) -> bool {
         .any(|prefix| p.starts_with(prefix))
 }
 
-fn read_file_tool(cfg: &TurnConfig<'_>, args: &Value, file_req_seq: &mut u64) -> Result<String> {
+fn read_file_tool(cfg: &TurnConfig<'_>, args: &Value) -> Result<String> {
     let obj = args.as_object().context("arguments must be an object")?;
     let path = obj.get("path").and_then(Value::as_str).context("missing `path`")?;
     let reason = obj.get("reason").and_then(Value::as_str).unwrap_or("read file");
@@ -420,8 +464,7 @@ fn read_file_tool(cfg: &TurnConfig<'_>, args: &Value, file_req_seq: &mut u64) ->
         if sensitive_home_path(&rel) {
             bail!("refused: {path} is inside a sensitive directory in {}'s home and cannot be read by the agent", cfg.person);
         }
-        *file_req_seq += 1;
-        let id = format!("f{}", *file_req_seq);
+        let id = next_file_id();
         let req = Event::FileRequest {
             id,
             op: FileOp::Read,
@@ -474,7 +517,7 @@ fn read_local_file(path: &Path) -> Result<String> {
     Ok(text)
 }
 
-fn edit_file_tool(cfg: &TurnConfig<'_>, args: &Value, file_req_seq: &mut u64) -> Result<String> {
+fn edit_file_tool(cfg: &TurnConfig<'_>, args: &Value) -> Result<String> {
     let obj = args.as_object().context("arguments must be an object")?;
     let path = obj.get("path").and_then(Value::as_str).context("missing `path`")?;
     let old_text = obj.get("old_text").and_then(Value::as_str).context("missing `old_text`")?;
@@ -492,8 +535,10 @@ fn edit_file_tool(cfg: &TurnConfig<'_>, args: &Value, file_req_seq: &mut u64) ->
         if sensitive_home_path(&rel) {
             bail!("refused: {path} is inside a sensitive directory in {}'s home and cannot be edited by the agent", cfg.person);
         }
-        *file_req_seq += 1;
-        let id = format!("f{}", *file_req_seq);
+        if runs_as_person(&rel) {
+            bail!("refused: {path} is hidden, or in ~/bin: what is there can run as {}, so the agent may not edit it (they can, themselves)", cfg.person);
+        }
+        let id = next_file_id();
         let req = Event::FileRequest {
             id,
             op: FileOp::Edit,
@@ -666,6 +711,8 @@ mod tests {
             host: &FakeHost,
             cancel: &cancel,
             emit: &|e| events.lock().unwrap().push(e),
+            scope: None,
+            after_command: &|| {},
             ask_file: &|req| {
                 file_asked.lock().unwrap().push(req);
                 Ok(FileAnswer { approved: true, content: Some("secret-note-from-alice".into()), error: None })
@@ -687,6 +734,49 @@ mod tests {
         assert!(etc_result.is_some_and(|c| c.starts_with("error:") && c.contains("propose_change")));
     }
 
+
+    /// A command runs through torq-agent-scope (the security reader, 2026-12-10): it writes in the agent's home and /tmp
+    /// and nowhere else (not what the service keeps), and it signals nothing outside what it started (not the service).
+    #[test]
+    fn a_command_is_kept_to_the_agents_folders_and_signals_nothing_of_the_service() {
+        let scope = std::env::current_exe().unwrap().parent().and_then(|d| d.parent()).unwrap().join("torq-agent-scope");
+        assert!(scope.is_file(), "built with the tests: {}", scope.display());
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        // What the service keeps is outside /tmp, as /var/lib/torq-agent-memory is.
+        let outside = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
+        let kept = outside.path().join("kept");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&kept).unwrap();
+        let schema = dir.path().join("schema.json");
+        let cancel = AtomicBool::new(false);
+        let swept = AtomicBool::new(false);
+        let cfg = TurnConfig {
+            person: "alice",
+            agent_home: &home,
+            proxy_addr: "127.0.0.1:1".parse().unwrap(),
+            provider: Provider::Anthropic,
+            model: "m",
+            session_id: "s",
+            schema: &schema,
+            allow_journal: false,
+            proxy_env: &[],
+            host: &FakeHost,
+            cancel: &cancel,
+            emit: &|_| {},
+            ask_file: &|_| bail!("not asked"),
+            scope: Some(&scope),
+            after_command: &|| swept.store(true, Ordering::SeqCst),
+        };
+        let run = |c: String| run_command_tool(&cfg, &json!({ "command": c })).unwrap();
+        let out = run(format!("echo in-home > {h}/a && echo ok-home; echo kept > {k}/history.json && echo WROTE-KEPT; kill -0 $PPID && echo SIGNALLED-PARENT; echo done", h = home.display(), k = kept.display()));
+        assert!(out.contains("ok-home") && out.contains("done"), "{out}");
+        assert!(!out.contains("WROTE-KEPT") && !kept.join("history.json").exists(), "the service's own folder is not the command's: {out}");
+        assert!(!out.contains("SIGNALLED-PARENT"), "the command signals nothing it did not start: {out}");
+        assert!(swept.load(Ordering::SeqCst), "what it left is swept after it");
+        // Its working folder: the agent's home or /tmp, nothing else.
+        assert!(run_command_tool(&cfg, &json!({ "command": "true", "working_dir": kept.display().to_string() })).is_err());
+    }
     #[test]
     fn sensitive_home_paths_are_refused_without_asking_the_person() {
         let dir = tempfile::tempdir().unwrap();
@@ -706,13 +796,14 @@ mod tests {
             host: &FakeHost,
             cancel: &cancel,
             emit: &|_| {},
+            scope: None,
+            after_command: &|| {},
             ask_file: &|_| {
                 asked.store(true, Ordering::SeqCst);
                 Ok(FileAnswer { approved: true, content: None, error: None })
             },
         };
-        let mut seq = 0;
-        let err = read_file_tool(&cfg, &json!({"path": "~/.ssh/id_ed25519", "reason": "peek"}), &mut seq).unwrap_err();
+        let err = read_file_tool(&cfg, &json!({"path": "~/.ssh/id_ed25519", "reason": "peek"})).unwrap_err();
         assert!(err.to_string().contains("sensitive directory"), "{err}");
         assert!(!asked.load(Ordering::SeqCst), "person must not even be prompted for ~/.ssh");
     }

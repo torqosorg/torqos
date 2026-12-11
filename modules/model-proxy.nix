@@ -43,6 +43,8 @@ let
     local = config.torq.localModel.socket != null;
     # Where a custom OpenAI-compatible model's service is (ADR-064, `torq agent endpoint`): asked at /custom/v1/chat/completions.
     custom_endpoint = config.torq.agent.endpoint;
+    # The one model the agents ask (ADR-064): while their web is closed, a request for another is refused.
+    model = let a = config.torq.agent; in if a.model != null then a.model else if a.provider == "local" then a.local.model else null;
   });
   secretsPort = 7800; # wire/src/secrets.rs, `PORT`
   nft = lib.getExe pkgs.nftables;

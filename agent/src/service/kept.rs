@@ -20,6 +20,8 @@ const MAX_HISTORY_FILE: u64 = 512 * 1024;
 const MAX_GEN_FILE: u64 = 4096;
 /// Maximum number of messages kept in `history.json` (oldest turns trimmed first).
 pub const MAX_MESSAGES: usize = 60;
+/// The most the kept messages take written out: well below `MAX_HISTORY_FILE`, room for the rest of the file.
+pub const MAX_KEPT_BYTES: usize = 384 * 1024;
 /// Maximum questions count accepted from disk.
 const MAX_QUESTIONS: u64 = 1_000_000;
 
@@ -71,17 +73,23 @@ impl Conversation {
         }
     }
 
-    /// Trim oldest messages if past `MAX_MESSAGES`, always landing on a `User` boundary.
+    /// Trim the oldest turns while there are more than `MAX_MESSAGES` messages or they take more than `MAX_KEPT_BYTES`
+    /// written out, always landing on a `User` message, so what is kept always reads back (it is below the file's
+    /// bound) and a conversation a model was flooded in does not stay too long to ask (the security reader, 2026-12-10).
+    /// The last turn is never cut in two.
     pub fn trim(&mut self) {
-        if self.messages.len() <= MAX_MESSAGES {
-            return;
+        let size = |m: &[Message]| serde_json::to_vec(m).map_or(usize::MAX, |v| v.len());
+        while self.messages.len() > MAX_MESSAGES || size(&self.messages) > MAX_KEPT_BYTES {
+            let next_user = self.messages.iter().skip(1).position(|m| matches!(m, Message::User { .. })).map(|p| p + 1);
+            match next_user {
+                Some(cut) => drop(self.messages.drain(..cut)),
+                None => {
+                    // One turn alone too large: nothing of it is kept.
+                    self.messages.clear();
+                    break;
+                }
+            }
         }
-        let drop_from = self.messages.len() - MAX_MESSAGES;
-        let cut = self.messages[drop_from..]
-            .iter()
-            .position(|m| matches!(m, Message::User { .. }))
-            .map_or(drop_from, |p| drop_from + p);
-        self.messages.drain(..cut);
     }
 }
 
@@ -210,6 +218,28 @@ mod tests {
         let next = k.forget().unwrap();
         assert_eq!(next, 2);
         assert_eq!(k.generation(), 2);
+    }
+
+    /// Flooded with long tool output, what is kept stays below its bound, starts at a question, and reads back.
+    #[test]
+    fn a_flooded_conversation_is_trimmed_by_bytes_and_reads_back() {
+        let d = tempfile::tempdir().unwrap();
+        let k = Kept::new(d.path());
+        let mut c = k.load(1, 30);
+        for i in 0..10 {
+            c.messages.push(Message::User { text: format!("question {i}") });
+            for _ in 0..4 {
+                c.messages.push(Message::Tool { call_id: "t".into(), name: "run_command".into(), output: "x".repeat(16_000) });
+            }
+            c.messages.push(Message::Assistant { text: "ok".into(), tool_calls: vec![] });
+        }
+        c.trim();
+        assert!(serde_json::to_vec(&c.messages).unwrap().len() <= MAX_KEPT_BYTES);
+        assert!(matches!(c.messages.first(), Some(Message::User { .. })), "starts at a question");
+        assert!(matches!(c.messages.last(), Some(Message::Assistant { .. })), "the last turn kept whole");
+        c.questions = 10;
+        k.save(&c).unwrap();
+        assert_eq!(k.load(1, 30).messages, c.messages, "what was saved reads back");
     }
 
     #[test]

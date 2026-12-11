@@ -29,7 +29,7 @@ pub enum Unreachable {
     NoAgent(String),
     /// The caller is an agent: it has none of its own.
     IsAgent,
-    /// No socket: the machine's configuration names no engine for the agents (`torq agent engine`).
+    /// No socket: the machine's configuration names no model's service for the agents (`torq agent provider`).
     NoService(String),
     /// The socket is there but not the caller's.
     NotYours(String),

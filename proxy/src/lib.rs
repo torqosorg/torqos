@@ -134,6 +134,10 @@ pub struct Settings {
     /// An administrator-configured OpenAI-compatible HTTPS endpoint for `/custom/v1/chat/completions` (ADR-064).
     #[serde(default)]
     pub custom_endpoint: Option<String>,
+    /// The one model this machine's agent asks (`torq agent model`, ADR-064): while the web is closed, a request for
+    /// another is refused (one that searches the web by itself, most of all).
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// Parse an administrator's custom OpenAI-compatible HTTPS endpoint (`https://host[:port][/base]`) into
@@ -155,6 +159,13 @@ pub fn parse_custom_endpoint(url: &str) -> Result<(String, u16, String), String>
         _ => (authority, policy::HTTPS),
     };
     let host = policy::site(host_raw).ok_or_else(|| format!("custom_endpoint {url:?}: {host_raw:?} is not a host name"))?;
+    // An address in numbers is judged as a site the agents ask for is: never this machine's loopback, a link's own, or a
+    // private network's (the security reader, 2026-12-10; a name is judged by what it is, not what it resolves to).
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if !policy::address_ok(ip, false, &policy::Local::default()) {
+            return Err(format!("custom_endpoint {url:?}: {ip} is this machine, a link's own address or a private network's: not a model's service the agents may be sent to"));
+        }
+    }
     let base = path_raw.trim_end_matches('/');
     if base.split('/').any(|s| s == "..") {
         return Err(format!("custom_endpoint {url:?}: path may not contain `..`"));
@@ -285,6 +296,8 @@ pub struct Proxy {
     /// OpenAI-compatible upstreams by provider (`OpenAi`, `OpenRouter`, and `Custom` when configured):
     /// `(Upstream, upstream_chat_completions_path)` (ADR-064).
     pub openai_upstreams: HashMap<torq_wire::secrets::Provider, (Upstream, String)>,
+    /// The one model the agents ask, where the machine names one (`Settings::model`).
+    pub pinned_model: Option<String>,
 }
 
 /// Words of the proxy's own, as an answer.
@@ -304,6 +317,48 @@ fn anthropic_error(status: StatusCode, kind: &str, why: &str) -> Response<Passed
     *r.status_mut() = status;
     r.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     r
+}
+
+/// While the agents' web is closed, what a request to the model is refused for, if anything: words for the agent and
+/// for the person's record. Its service's own tools or MCP servers (`reaches`); what else the closed web refuses
+/// (`closed`: another model than the machine's, one that searches by itself, an unknown field, content given by its
+/// address, a body TorqOS cannot read); or a body TorqOS did not read (`unread`), whether or not it asks for the key:
+/// what the proxy cannot read, it cannot judge (the security reader, 2026-12-10).
+fn refusal(reaches: &outside::Reaches, closed: &[String], unread: Option<&str>) -> Option<(String, String)> {
+    if reaches.any() {
+        return Some((outside::refusal_for_the_agent(reaches), outside::refusal_for_the_person(reaches)));
+    }
+    if !closed.is_empty() {
+        let what = closed.join("; ");
+        return Some((
+            format!("TorqOS refused this request: it asks for {what}, and the agent's network is closed. Not passed on."),
+            format!("TorqOS refused this request of your agent's: it asks for {what}, and the agents' web is closed. To allow such requests, an administrator opens the web to the agents (set torq agent network web true), and they are then passed, and recorded."),
+        ));
+    }
+    unread.map(|why| {
+        let w = format!("TorqOS: this request could not be read, so it could not be judged ({why}), and the agent's network is closed. Not passed on.");
+        (w.clone(), w)
+    })
+}
+
+/// Whether a request to an OpenAI-compatible route carries a credential of its own (`x-api-key` or `Authorization`) rather than TorqOS's
+/// placeholder. Since ADR-064 the agents ask their model only with the key TorqOS keeps: a credential an agent's
+/// account holds (a sign-in left from a coding tool once run as it, the security reader, 2026-12-10) is not passed on.
+fn own_credential(headers: &hyper::HeaderMap) -> bool {
+    headers.contains_key("x-api-key") || headers.contains_key(hyper::header::AUTHORIZATION)
+}
+
+impl Proxy {
+    /// A request to the model with a credential of its own: refused, and recorded.
+    fn refuse_own_credential(&self, mut line: activity::Request, permit: OwnedSemaphorePermit) -> Response<Passed> {
+        let why = "TorqOS: your agent asks its model only with the API key TorqOS keeps for it (a TorqOS secret it never sees). This request carried a credential of its own, and is not passed on.";
+        line.outcome = Outcome::Refused;
+        line.error = Some(why.into());
+        let person = line.person.clone();
+        self.recorder.write(&person, Line::Request(line));
+        drop(permit);
+        openai_error(StatusCode::FORBIDDEN, "permission_error", why)
+    }
 }
 
 /// OpenAI-shaped JSON error response (`{"error":{"message":…,"type":…}}`).
@@ -527,16 +582,10 @@ impl Proxy {
                     reaches = r;
                 }
             }
+            let closed = body.first.as_deref().filter(|_| unread.is_none()).map(|b| outside::closed_web_refusals(b, false, self.pinned_model.as_deref())).unwrap_or_default();
             // (To the agent, what was refused and why; to the person, in the record, also how they would allow it: ADR-057
             // tells the agent nothing of how to open its fence.)
-            let refused = match (&unread, reaches.any()) {
-                (_, true) => Some((outside::refusal_for_the_agent(&reaches), outside::refusal_for_the_person(&reaches))),
-                (Some(why), false) if keyed => {
-                    let w = format!("TorqOS: this request asks for your agent's API key, and TorqOS adds the key only to a request it can read, to see that it asks the model's service to reach nothing for your agent: {why}. Not passed on.");
-                    Some((w.clone(), w))
-                }
-                _ => None,
-            };
+            let refused = refusal(&reaches, &closed, unread.as_deref());
             if let Some((said, why)) = refused {
                 line.server_tools = reaches.server_tools;
                 line.mcp_servers = reaches.mcp_servers;
@@ -694,6 +743,9 @@ impl Proxy {
             line.unread.push("the request was not read: its body was compressed".to_string());
         }
         let keyed = key::asks_for_provider(&parts.headers, provider);
+        if !keyed && own_credential(&parts.headers) {
+            return self.refuse_own_credential(line, permit);
+        }
         let mut body = Sent::streamed(body);
         if !self.policy.web {
             let mut reaches = outside::Reaches::default();
@@ -710,14 +762,8 @@ impl Proxy {
                     reaches = r;
                 }
             }
-            let refused = match (&unread, reaches.any()) {
-                (_, true) => Some((outside::refusal_for_the_agent(&reaches), outside::refusal_for_the_person(&reaches))),
-                (Some(why), false) if keyed => {
-                    let w = format!("TorqOS: this request asks for your agent's API key, and TorqOS adds the key only to a request it can read, to see that it asks the model's service to reach nothing for your agent: {why}. Not passed on.");
-                    Some((w.clone(), w))
-                }
-                _ => None,
-            };
+            let closed = body.first.as_deref().filter(|_| unread.is_none()).map(|b| outside::closed_web_refusals(b, true, self.pinned_model.as_deref())).unwrap_or_default();
+            let refused = refusal(&reaches, &closed, unread.as_deref());
             if let Some((said, why)) = refused {
                 line.server_tools = reaches.server_tools;
                 line.mcp_servers = reaches.mcp_servers;
@@ -752,10 +798,18 @@ impl Proxy {
             return words(StatusCode::BAD_REQUEST, "TorqOS: invalid upstream path.\n".into());
         };
         parts.uri = uri;
-        for h in HOP {
-            parts.headers.remove(h);
+        // Only what the service needs to read the request, and the key: nothing the agent adds of its own goes with the
+        // person's key (another organisation or project to bill, the security reader, 2026-12-10).
+        let mut kept = hyper::HeaderMap::new();
+        for h in ["content-type", "content-length", "accept", provider.header()] {
+            for v in parts.headers.get_all(h) {
+                kept.append(hyper::header::HeaderName::from_static(h), v.clone());
+            }
         }
-        if let Ok(host) = HeaderValue::from_str(&upstream.name) {
+        parts.headers = kept;
+        // Asked by its name, and its port where that is not HTTPS's own.
+        let host = if upstream.at.ends_with(&format!(":{}", policy::HTTPS)) { upstream.name.clone() } else { upstream.at.clone() };
+        if let Ok(host) = HeaderValue::from_str(&host) {
             parts.headers.insert(HOST, host);
         }
         parts.version = Version::HTTP_11;
@@ -1076,6 +1130,7 @@ fn start(settings: &Path) -> Result<(), String> {
         keys: key::Keys::new(key::broker(), Duration::from_secs(torq_wire::secrets::MODEL_KEY_SECONDS), Duration::from_secs(key::NONE_SECONDS)),
         local: settings.local.then(|| local::SOCKET.into()),
         openai_upstreams,
+        pinned_model: settings.model,
     });
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     let listener = inherited(listenfd::ListenFd::from_env().take_tcp_listener(0), port)?;

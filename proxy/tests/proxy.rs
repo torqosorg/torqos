@@ -194,6 +194,7 @@ async fn proxy_at(model: SocketAddr, an_agent: bool, policy: Policy, dial: Dial,
         keys: torq_model_proxy::key::Keys::new(stand_in_keys(key.clone()), Duration::from_millis(300), Duration::ZERO),
         local,
         openai_upstreams,
+        pinned_model: None,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap();
@@ -387,10 +388,11 @@ async fn the_model_is_not_a_way_round_the_fence() {
     assert_eq!(refused[1].server_tools, ["web_search_20250305"]);
     assert!(refused[5].error.as_deref().unwrap().contains("compressed"), "{:?}", refused[5]);
     assert!(!everything(p.record.path()).contains("SECRET"));
-    // Its own credential and a body that cannot be read: passed, as before (KNOWN-GAPS 6zzx).
+    // Its own credential and a body that cannot be read: refused too since ADR-064 (the security reader, 2026-12-10):
+    // what the proxy cannot read, it cannot judge, whatever credential it carries.
     let (head, _) = ask(p.at, &to_the_model("/v1/messages", "Authorization: Bearer A-SIGN-IN\r\nContent-Encoding: gzip\r\n", plain)).await;
-    assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
-    tokio::time::timeout(Duration::from_secs(10), got.recv()).await.unwrap().unwrap();
+    assert!(head.starts_with("HTTP/1.1 403 "), "{head}");
+    assert!(tokio::time::timeout(Duration::from_millis(300), got.recv()).await.is_err(), "not passed on");
     // A request that asks for nothing of the kind passes, its key put in.
     let (head, _) = ask(p.at, &to_the_model("/v1/messages", &placeholder, plain)).await;
     assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
@@ -522,6 +524,7 @@ async fn a_service_whose_certificate_no_authority_signed_is_not_spoken_to() {
         keys: torq_model_proxy::key::Keys::new(stand_in_keys(Arc::default()), Duration::from_secs(30), Duration::ZERO),
         local: None,
         openai_upstreams: HashMap::new(),
+        pinned_model: None,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     p.at = listener.local_addr().unwrap();
@@ -896,6 +899,7 @@ async fn by_hand() {
         keys: torq_model_proxy::key::Keys::new(torq_model_proxy::key::broker(), Duration::from_secs(torq_wire::secrets::MODEL_KEY_SECONDS), Duration::from_secs(torq_model_proxy::key::NONE_SECONDS)),
         local: None,
         openai_upstreams: HashMap::new(),
+        pinned_model: None,
     });
     proxy.serve(TcpListener::bind(("127.0.0.1", port)).await.unwrap()).await.unwrap();
 }
@@ -1149,7 +1153,7 @@ fn custom_endpoint_parsing() {
     assert_eq!(parse_custom_endpoint("https://llm.example.com/v1").unwrap(), ("llm.example.com".into(), 443, "/v1/chat/completions".into()));
     assert_eq!(parse_custom_endpoint("https://llm.example.com:8443/api/v1/").unwrap(), ("llm.example.com".into(), 8443, "/api/v1/chat/completions".into()));
     assert_eq!(parse_custom_endpoint("https://llm.example.com").unwrap(), ("llm.example.com".into(), 443, "/v1/chat/completions".into()));
-    for bad in ["http://llm.example.com/v1", "https://user:pass@llm.example.com/v1", "https://llm.example.com/v1?x=1", "https://llm.example.com/../v1", "https://llm.example.com:0/v1"] {
+    for bad in ["http://llm.example.com/v1", "https://user:pass@llm.example.com/v1", "https://llm.example.com/v1?x=1", "https://llm.example.com/../v1", "https://llm.example.com:0/v1", "https://127.0.0.1/v1", "https://169.254.169.254/v1", "https://192.168.1.10:8443/v1", "https://[::1]/v1"] {
         assert!(parse_custom_endpoint(bad).is_err(), "{bad}");
     }
 }

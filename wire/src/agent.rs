@@ -64,6 +64,20 @@ pub fn sensitive_home_path(rel: &str) -> bool {
     false
 }
 
+/// The longest path a file request may name, in bytes.
+pub const MAX_PATH: usize = 4096;
+
+/// Whether `rel` (relative to a person's home) may not be edited by an agent, whatever the person answers: anything
+/// hidden (a path part that begins with `.`: shell start-up files, `~/.config` and `~/.local` with their autostart
+/// entries, user units, PATH and settings that run commands, a repository's `.git` hooks and config, `.envrc`,
+/// `.vscode`), and `~/bin`. One yes there would be code run as the person, outside every fence (ADR-064, the
+/// security reader, 2026-12-10). The person's client also refuses an edit of a file with an executable bit. Reading
+/// such a file still asks the person.
+pub fn runs_as_person(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+    parts.is_empty() || parts[0] == "bin" || parts.iter().any(|p| p.starts_with('.'))
+}
+
 /// The most of a person's standing instructions for their agent (`~/.config/torq/agent-instructions.md`),
 /// in bytes: a longer text is not used, and said.
 pub const MAX_INSTRUCTIONS: usize = 16 * 1024;
@@ -264,6 +278,19 @@ mod tests {
         }
         for ok in ["notes.txt", "projects/app/main.rs", ".config/starship.toml", ".bashrc", ".local/bin/myscript"] {
             assert!(!sensitive_home_path(ok), "{ok} should be askable");
+        }
+        // Edits that would be code run as the person: never, whatever the person answers.
+        for runs in [
+            "", ".bashrc", ".zshrc", ".profile", ".config/autostart/x.desktop", ".config/systemd/user/x.service",
+            ".config/environment.d/10.conf", ".gitconfig", ".config/git/config", ".local/bin/ls",
+            ".local/share/applications/x.desktop", "src/app/.git/hooks/pre-commit", "src/app/.git/config",
+            "src/app/.envrc", "src/app/.env", ".config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom",
+            ".config/nix/nix.conf", ".ssh/rc", ".config/starship.toml", "src/app/.vscode/tasks.json", "bin/tool",
+        ] {
+            assert!(runs_as_person(runs), "{runs} runs as the person");
+        }
+        for plain in ["notes.txt", "src/app/main.rs", "Documents/report.md", "src/app/README.md", "binder/notes.txt"] {
+            assert!(!runs_as_person(plain), "{plain} is plain data");
         }
     }
 }

@@ -216,6 +216,15 @@ for pair in "$@"; do
   place "$agent" "/var/lib/$agent" "$home_limit" "$agent"
   home_state=$state home_why=$why home_usage=$usage
   place "$agent.memory" "/var/lib/torq-agent-memory/$person" "$memory_limit" "$agent"
+  # Sign-ins a coding tool left in the agent's home when it was run as the agent (before ADR-064): the person's
+  # Claude subscription, opencode's keys. Nothing runs them as the agent any more, and a command the agent runs could
+  # read and use them (the security reader, 2026-12-10). Deleted as the agent, never as root, so that no link it made
+  # leads the deletion anywhere but its own files.
+  if [ -d "/var/lib/$agent" ]; then
+    setpriv --reuid "$agent" --regid "$agent" --init-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- \
+      rm -f -- "/var/lib/$agent/.claude/.credentials.json" "/var/lib/$agent/.local/share/opencode/auth.json" "/var/lib/$agent/.config/opencode/auth.json" \
+      || log "$agent: a coding tool's old sign-in in its home could not be deleted"
+  fi
   if [ "$home_state" = blocked ]; then
     say "$person" blocked "your agent's home (/var/lib/$agent): $home_why"
   elif [ "$state" = blocked ]; then

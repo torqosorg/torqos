@@ -10,6 +10,11 @@
 //! itself and what it started (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`, `LANDLOCK_SCOPE_SIGNAL`: Linux 6.12, Landlock's
 //! sixth version). Where the kernel has not got them, nothing runs: it says so, plainly.
 //!
+//! `--write-only <dir>` (again for each): every write to the file system outside those folders refused (Landlock's
+//! file-system rules, a domain of its own nested in the caller's). The agent's service runs each command it is asked
+//! for through this (ADR-064): the command writes only where the agent may (its home, its /tmp), never what the
+//! service keeps (its saved conversation), and, its scopes nested, signals nothing of the service's.
+//!
 //! `--families <filter>`: a seccomp filter to load first, as written by modules/agent-socket-families.c (the
 //! socket families an agent may open, `socketpair` of no family but unix, no io_uring). The agent's service gives
 //! it, where systemd's own filter judges `socket` but not `socketpair`; under `torq agent run` bubblewrap loads the
@@ -20,18 +25,23 @@
 #![cfg_attr(not(test), forbid(dead_code))]
 #![cfg_attr(test, deny(dead_code))]
 
-use landlock::{CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetStatus, Scope};
+use landlock::{path_beneath_rules, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope, ABI};
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "torq-agent-scope [--families <filter>] -- <program> [<argument>…]: started by TorqOS before what runs as an agent";
+const USAGE: &str = "torq-agent-scope [--families <filter>] [--write-only <dir>]… -- <program> [<argument>…]: started by TorqOS before what runs as an agent";
 
 fn main() -> ExitCode {
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut families = None;
     if args.first().is_some_and(|a| a == "--families") && args.len() > 1 {
         families = Some(args[1].clone());
+        args.drain(..2);
+    }
+    let mut writable: Vec<OsString> = Vec::new();
+    while args.first().is_some_and(|a| a == "--write-only") && args.len() > 1 {
+        writable.push(args[1].clone());
         args.drain(..2);
     }
     if args.first().is_none_or(|a| a != "--") || args.len() < 2 {
@@ -46,7 +56,7 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     }
-    if let Err(e) = keep_to_itself() {
+    if let Err(e) = keep_to_itself(&writable) {
         eprintln!("TorqOS: {e}: nothing was run as your agent.");
         return ExitCode::from(1);
     }
@@ -56,19 +66,28 @@ fn main() -> ExitCode {
 }
 
 /// The kernel's Landlock scopes for this process and all it starts: no abstract unix socket but its own, no
-/// signal but to its own. Hard requirements: on a kernel without them, an error in plain words.
-fn keep_to_itself() -> Result<(), String> {
+/// signal but to its own; and, with `writable` folders named, no write to the file system but inside them. Hard
+/// requirements: on a kernel without them, an error in plain words.
+fn keep_to_itself(writable: &[OsString]) -> Result<(), String> {
     let refused = |e: &dyn std::fmt::Display| {
         format!("this kernel cannot keep a program run as an agent from the other programs of the machine (Landlock's scopes, Linux 6.12 or later, are needed: {e})")
     };
-    let status = Ruleset::default()
-        .set_compatibility(CompatLevel::HardRequirement)
-        .scope(Scope::AbstractUnixSocket | Scope::Signal)
-        .map_err(|e| refused(&e))?
-        .create()
-        .map_err(|e| refused(&e))?
-        .restrict_self()
-        .map_err(|e| refused(&e))?;
+    let ruleset = Ruleset::default().set_compatibility(CompatLevel::HardRequirement).scope(Scope::AbstractUnixSocket | Scope::Signal).map_err(|e| refused(&e))?;
+    let created = if writable.is_empty() {
+        ruleset.create().map_err(|e| refused(&e))?
+    } else {
+        // Writing, in every way Landlock's sixth version knows (a file written or truncated, made, removed, renamed
+        // into, linked, a device's ioctl), only beneath the folders named; reading stays as the sandbox has it.
+        let write = AccessFs::from_write(ABI::V6) | AccessFs::Truncate | AccessFs::IoctlDev;
+        ruleset
+            .handle_access(write)
+            .map_err(|e| refused(&e))?
+            .create()
+            .map_err(|e| refused(&e))?
+            .add_rules(path_beneath_rules(writable, write))
+            .map_err(|e| format!("the folders a command may write in could not be named to the kernel ({e})"))?
+    };
+    let status = created.restrict_self().map_err(|e| refused(&e))?;
     if status.ruleset != RulesetStatus::FullyEnforced {
         return Err(refused(&"they are not in force"));
     }

@@ -578,7 +578,7 @@ impl Broker {
                     kind: "secret_model_key".into(),
                     tier: owner.tier().to_string(),
                     tainted: true,
-                    reason: format!("{} given to the model proxy for the first time, asked by the model proxy: to add to {account}'s requests to {}", owner.whose(name), provider.host()),
+                    reason: format!("{} given to the model proxy for the first time, asked by the model proxy: to add to {account}'s requests to {}'s models", owner.whose(name), provider.name()),
                     data,
                 })?;
                 seen.write(&self.state_dir)?;

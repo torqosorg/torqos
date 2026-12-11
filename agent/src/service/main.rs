@@ -123,6 +123,8 @@ struct Agent {
     kept: kept::Kept,
     now: Mutex<Now>,
     procs: Option<PathBuf>,
+    /// torq-agent-scope, beside this program: every command the agent runs is started through it.
+    scope: Option<PathBuf>,
 }
 
 fn peer_is(conn: &UnixStream, uid: u32) -> Result<bool> {
@@ -333,6 +335,12 @@ impl Agent {
                 cancel: &cancel,
                 emit: &|e| emit_out.send(&e),
                 ask_file: &ask_file,
+                scope: agent.scope.as_deref(),
+                after_command: &|| {
+                    if let Some(procs) = &agent.procs {
+                        sweep(procs);
+                    }
+                },
             };
 
             let result = harness::run_turn(&cfg, &mut messages, &text, context.as_deref(), instructions.as_deref());
@@ -342,6 +350,8 @@ impl Agent {
                     let mut now = agent.now();
                     now.asking = None;
                     now.conversation.messages = messages;
+                    // Bounded in memory as on the disk: a conversation flooded by a tool's output does not grow without end.
+                    now.conversation.trim();
                     now.conversation.questions += 1;
                     let snapshot = now.conversation.clone();
                     drop(now);
@@ -486,6 +496,7 @@ fn build_agent(args: &[String]) -> Result<Agent> {
         kept,
         now: Mutex::new(Now { conversation, generation, asking: None }),
         procs: unit_procs(&format!("/torq-agent@{person}.service")),
+        scope: std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("torq-agent-scope"))).filter(|p| p.is_file()),
     })
 }
 
@@ -568,6 +579,7 @@ mod tests {
             kept,
             now: Mutex::new(Now { conversation, generation, asking: None }),
             procs: None,
+            scope: None,
         });
         let listener = UnixListener::bind(&sock).unwrap();
         let a = agent.clone();

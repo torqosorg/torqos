@@ -470,6 +470,10 @@ enum KeyDoes {
     Leave,
 }
 
+/// How long the person has to answer a file request: a little less than the agent's service waits (5 minutes), so a
+/// late yes never acts on a request it has given up on.
+pub const FILE_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(270);
+
 /// How long after a Ctrl-C the agent has to end its task before `torq ask` leaves without it.
 const GIVE_UP: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -631,18 +635,29 @@ impl Keys {
         Some(Keys { was, raw, stopped, paused, stdin_lock })
     }
 
-    /// Pause raw Ctrl-C watching, prompt the person in cooked mode (`Allow? [y/N] `), and restore raw mode.
+    /// Pause raw Ctrl-C watching, prompt the person in cooked mode (`Allow? [y/N] `), and restore raw mode. Keys typed
+    /// before the question are thrown away (they were not an answer to it); no answer within `FILE_ANSWER_WAIT`, a
+    /// little less than the agent waits, is a no, so a late yes never acts on a request the agent has given up on.
     fn prompt_yes_no(&self, summary: &str) -> bool {
+        use rustix::event::{poll, PollFd, PollFlags, Timespec};
         use std::io::Write;
         self.paused.store(true, std::sync::atomic::Ordering::SeqCst);
         let _guard = self.stdin_lock.lock().unwrap_or_else(|e| e.into_inner());
         let stdin = std::io::stdin();
+        let _ = rustix::termios::tcflush(&stdin, rustix::termios::QueueSelector::IFlush);
         let _ = rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &self.was);
         eprintln!("\n{summary}");
         eprint!("Allow? [y/N] ");
         let _ = std::io::stderr().flush();
+        let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
+        let wait = Timespec { tv_sec: FILE_ANSWER_WAIT.as_secs() as i64, tv_nsec: 0 };
         let mut line = String::new();
-        let ok = stdin.read_line(&mut line).is_ok() && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+        let ok = poll(&mut fds, Some(&wait)).is_ok_and(|n| n > 0)
+            && stdin.read_line(&mut line).is_ok()
+            && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+        if line.is_empty() {
+            eprintln!("\nagent: no answer in time: not allowed");
+        }
         let _ = rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &self.raw);
         self.paused.store(false, std::sync::atomic::Ordering::SeqCst);
         ok
@@ -764,27 +779,9 @@ pub(crate) fn ask(args: &[String]) -> Result<i32> {
             Err(_) if failed => return Ok(if stopped() { 130 } else { 1 }),
             e => e?,
         };
-        if let Event::FileRequest { id, op, path, reason, old_text, new_text } = e {
-            let resp = match keys.as_ref() {
-                None => torq_wire::agent::Request::FileResponse {
-                    id,
-                    approved: false,
-                    content: None,
-                    error: Some("no interactive terminal to approve file access".into()),
-                },
-                Some(k) => {
-                    let summary = files::prompt_text(op, &path, &reason, old_text.as_deref(), new_text.as_deref());
-                    if k.prompt_yes_no(&summary) {
-                        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-                        match files::execute_approved(&home, op, &path, old_text.as_deref(), new_text.as_deref()) {
-                            Ok(content) => torq_wire::agent::Request::FileResponse { id, approved: true, content: Some(content), error: None },
-                            Err(err) => torq_wire::agent::Request::FileResponse { id, approved: true, content: None, error: Some(format!("{err:#}")) },
-                        }
-                    } else {
-                        torq_wire::agent::Request::FileResponse { id, approved: false, content: None, error: Some("denied by user".into()) }
-                    }
-                }
-            };
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        // A file of the person's (ADR-064): checked, shown, asked at the terminal; with none, the answer is no.
+        if let Some(resp) = files::respond(&home, &e, |shown| keys.as_ref().is_some_and(|k| k.prompt_yes_no(shown))) {
             answer.reply_file(&resp)?;
             continue;
         }

@@ -115,7 +115,7 @@ let
     description = "${person}'s TorqOS agent (proposes; a person applies)";
     # Never without the fence that closes the account's network (ADR-057, modules/model-proxy.nix): the unit
     # is not started where it is not up, and is stopped where it goes. The model proxy is wanted, not
-    # required: without it the engine reaches no model and says so.
+    # required: without it the agent reaches no model and says so.
     # And never before the model proxy's port is held for it (its socket), whoever else would listen there.
     requires = [ "torq-agent@${person}.socket" proxy.fence ];
     bindsTo = [ "torq-model-proxy.socket" ];
@@ -123,9 +123,7 @@ let
     # cannot be limited is said, not a reason for the agent not to answer.
     wants = [ "torq-model-proxy.service" "torq-agent-homes.service" ];
     after = [ "torq-agent@${person}.socket" "torq-broker.socket" proxy.fence "torq-model-proxy.socket" "torq-model-proxy.service" "torq-agent-homes.service" ];
-    # Where the engine's model is and how a site is reached: TorqOS's model proxy (ADR-057). Said here for
-    # every program the engine starts; for Claude Code itself the settings below say the same, and it cannot
-    # override those.
+    # Where the model is and how a site is reached: TorqOS's model proxy (ADR-057), for every command the agent runs.
     environment = proxy.agentEnvironment;
     # No limit on how often it may be started. systemd's own (5 starts in 10 s) would otherwise be reached by a
     # person asking a few times while its start fails, and a socket whose service has reached it is stopped
@@ -153,18 +151,18 @@ let
       StandardInput = "socket";
       StandardOutput = "journal";
       StandardError = "journal";
-      # The person's one agent account (ADR-055 2): the engine runs as it, as every program `torq agent run`
-      # starts does, and so does the bridge that starts it. Whatever this account proposes at the broker
+      # The person's one agent account (ADR-055 2): the agent runs as it, as every program `torq agent run`
+      # starts does, and so does every command it runs. Whatever this account proposes at the broker
       # waits for the person, who reads and approves each proposal (broker/src/session.rs).
       User = agent;
       Group = agent;
-      # What the service keeps (the conversation's name at the engine, its count: agent/src/service/kept.rs),
-      # 0700, outside the agent's home, hidden from `torq agent run` (modules/agent-run.sh).
+      # What the service keeps (the conversation, its number: agent/src/service/kept.rs; no command it runs writes
+      # it, torq-agent-scope), 0700, outside the agent's home, hidden from `torq agent run` (modules/agent-run.sh).
       WorkingDirectory = "/var/lib/torq-agent-memory/${person}";
       StateDirectory = "torq-agent-memory/${person}";
       StateDirectoryMode = "0700";
-      # The agent's own home: the engine's home and its working directory (its settings, its sign-in, its
-      # conversations), and the one other place it may write (the system is read-only, below).
+      # The agent's own home: its working directory and what its commands make there,
+      # the one other place it may write (the system is read-only, below).
       ReadWritePaths = [ "/var/lib/${agent}" ];
       # What systemd gives other units as credentials: hidden, as `torq agent run` hides it.
       # And the services that look a name up for anyone who asks (nscd, systemd-resolved): a name looked up is
@@ -214,6 +212,10 @@ let
       TemporaryFileSystem = [ "/dev/shm:mode=1777,nosuid,nodev,size=1G" "/tmp:mode=1777,nosuid,nodev,size=1G" "/var/tmp:mode=1777,nosuid,nodev,size=1G" ];
       KeyringMode = "private";
       UMask = "0077";
+      # Bounded: what the agent runs (ADR-064: a command at a time, and what it starts) cannot take the machine's
+      # memory or fill its process table. Its /tmp, /var/tmp and /dev/shm (1G each, in memory) count against this.
+      MemoryMax = "4G";
+      TasksMax = 256;
       # Unix sockets (the broker), the network (the engine's own service), and netlink (a program reads the
       # machine's interfaces through it: torq-mcp's `ip` and `iw`, the engine's runtime).
       RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];

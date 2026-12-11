@@ -81,8 +81,8 @@ pub fn of(person: &str) -> Home {
 }
 
 /// How many days a conversation no one has touched is kept (`torq agent history days`, 1 to 365), as the
-/// configuration wrote it in `tools` (/etc/torq/agent-tools.json's text, modules/agent.nix): the agent's service
-/// deletes opencode's older ones, and the person's programs say it. Not said, not read, or out of bounds: 30, the
+/// configuration wrote it in `tools` (/etc/torq/agent-service.json's text, modules/agent.nix): the agent's service
+/// starts afresh past it, and the person's programs say it. Not said, not read, or out of bounds: 30, the
 /// setting's default.
 pub fn history_days(tools: &str) -> u32 {
     serde_json::from_str::<serde_json::Value>(tools).ok().and_then(|v| v["historyDays"].as_u64()).filter(|d| (1..=365).contains(d)).map_or(30, |d| d as u32)

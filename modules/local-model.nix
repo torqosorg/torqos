@@ -120,7 +120,7 @@ in
       default = null;
       example = "qwen3-4b-instruct-2507-q4km";
       description = ''
-        A model that runs on this machine, for the agents: opencode asks it (`torq agent engine opencode`), through
+        A model that runs on this machine, for the agents: their agent asks it (`torq agent provider local`), through
         TorqOS's model proxy, which records each request as it records Anthropic's. No account, no key and no
         network: what the agent asks stays on this machine. Only a model TorqOS knows: `qwen3-4b-instruct-2507-q4km`
         (Qwen3 4B Instruct 2507, Apache-2.0, a 2.5 GB download, 5 to 6 GB of memory while it runs) or
