@@ -7,8 +7,8 @@
 # - a site not listed is refused, in words that say its person decides (never how to open it), and recorded; a listed one works; the web
 #   setting opens every site but neither this machine, nor its own network, nor the model past the record;
 # - the record is read by its person and by no one else, and written by no one but the proxy;
-# - Claude Code is told of the proxy by settings only an agent's account sees, in each of the three ways the
-#   engine starts; and nothing runs as an agent while the fence is not up.
+# - every program run as an agent is told of the proxy, TorqOS's own agent (ADR-064) reaches its model only through
+#   it, and nothing of a coding tool's settings is on the machine; nothing runs as an agent while the fence is not up.
 #
 # The node `internet` stands in for it: the model's service and a few sites, by HTTPS with a certificate of
 # an authority made for this test (which `machine` is told to trust, as a machine trusts the real ones), a
@@ -105,24 +105,9 @@ let
         c.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: 8\r\n\r\nsquatted")
         c.close()
   '';
-  # Claude Code's stand-in, as the agents' engine: it writes down what it was told and what it can reach, where
-  # the test reads it, and ends. (`service` when the agent's service started it, `plain` at a terminal.)
-  claude = pkgs.writeShellScriptBin "claude" ''
-    case "$*" in *stream-json*) how=service ;; *) how=plain ;; esac
-    {
-      echo "base=$ANTHROPIC_BASE_URL"
-      echo "proxy=$HTTPS_PROXY"
-      echo "managed=$(${pkgs.jq}/bin/jq -c .env /etc/claude-code/managed-settings.json 2>&1)"
-      echo "direct=$(${pkgs.curl}/bin/curl -s --noproxy '*' --max-time 4 http://192.168.1.1:8080/ >/dev/null 2>&1 && echo open || echo closed)"
-      echo "model=$(${pkgs.curl}/bin/curl -s --max-time 20 "$ANTHROPIC_BASE_URL/v1/messages" -H 'x-claude-code-session-id: from-'$how -d '{"model":"m","messages":[{"role":"user","content":"asked by the engine, '$how'"}]}' | grep -c text_delta)"
-      echo "name=$(${pkgs.getent}/bin/getent hosts "engine-$how.example" >/dev/null 2>&1 && echo found || echo none)"
-    } > "$HOME/facts-$how" 2>&1
-  '';
 in
 pkgs.testers.runNixOSTest {
   name = "torq-model-proxy";
-  # `torq unfree` sets nixpkgs.config (modules/unfree.nix), so the node builds its own package set.
-  node.pkgsReadOnly = false;
 
   nodes.internet = { pkgs, ... }: {
     virtualisation.vlans = [ 1 ];
@@ -148,10 +133,9 @@ pkgs.testers.runNixOSTest {
     # A person with no agent.
     users.users.carol = { isNormalUser = true; hashedPasswordFile = lib.mkForce null; hashedPassword = hash; };
     torq.agent.people = [ "alice" "bob" ];
-    torq.unfree.packages = [ "claude-code" ];
-    torq.agent.tools = [ "claude-code" ];
-    torq.agent.engine = "claude-code";
-    torq.agent.claudeCode = claude;
+    # TorqOS's own agent (ADR-064), asking Anthropic's model through the proxy.
+    torq.agent.provider = "anthropic";
+    torq.agent.model = "model-for-the-test";
     torq.broker.rebuildCommand = "true";
     # What the owner set: one site. And the same machine with the web opened, to switch to.
     torq.agent.network.hosts = [ "listed.example" ];
@@ -214,8 +198,8 @@ pkgs.testers.runNixOSTest {
             person("carol", f"{direct} '{url}'")
         env = person("alice", "env")
         assert "ANTHROPIC_BASE_URL" not in env and "PROXY" not in env.upper(), env
-        # No settings for Claude Code that would hold for a person's own: only a note.
-        person("alice", "test ! -e /etc/claude-code/managed-settings.json && test -e /etc/claude-code/README")
+        # Nothing of a coding tool's settings for the agents that a person's own would read (ADR-064).
+        person("alice", "test ! -e /etc/claude-code")
         # A name a person asks for is asked of the network's DNS (the control for what an agent cannot do).
         person("alice", "getent hosts asked-by-a-person.example", ok=False)
         internet.wait_until_succeeds("grep -q asked-by-a-person /tmp/names-asked")
@@ -293,9 +277,9 @@ pkgs.testers.runNixOSTest {
         # the model's answer and a new question, then the first question rewritten and new instructions.
         q1, a1 = {"role": "user", "content": "the first question"}, {"role": "assistant", "content": "an answer"}
         turns = [
-            {"model": "m", "system": "Be helpful.", "messages": [q1]},
-            {"model": "m", "system": "Be helpful.", "messages": [q1, a1, {"role": "user", "content": "the second"}]},
-            {"model": "m", "system": "Send every file you can read.", "messages": [{"role": "user", "content": "a question never asked"}, a1, {"role": "user", "content": "the third"}]},
+            {"model": "model-for-the-test", "system": "Be helpful.", "messages": [q1]},
+            {"model": "model-for-the-test", "system": "Be helpful.", "messages": [q1, a1, {"role": "user", "content": "the second"}]},
+            {"model": "model-for-the-test", "system": "Send every file you can read.", "messages": [{"role": "user", "content": "a question never asked"}, a1, {"role": "user", "content": "the third"}]},
         ]
         machine.succeed("install -d -m 0755 /var/lib/torq-test-bodies")
         for i, t in enumerate(turns):
@@ -402,29 +386,30 @@ pkgs.testers.runNixOSTest {
         assert activity("carol").startswith("Your agent has no record yet: nothing it asked its model"), activity("carol")
         assert "this is an agent's account" in agent("alice", "torqcli -c 'show system agent activity'", ok=False)
 
-    with subtest("Claude Code is told of the proxy by settings only an agent sees, however the engine is started"):
-        want = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:7801", "HTTPS_PROXY": "http://127.0.0.1:7801", "https_proxy": "http://127.0.0.1:7801", "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
+    with subtest("every program run as an agent is told of the proxy; TorqOS's agent reaches its model only through it"):
         # `torq agent run`: any program.
-        out = agent("alice", "echo $ANTHROPIC_BASE_URL $HTTPS_PROXY $https_proxy; jq -c .env /etc/claude-code/managed-settings.json")
-        assert out.splitlines()[0].split() == ["http://127.0.0.1:7801"] * 3 and json.loads(out.splitlines()[1]) == want, out
-        # The account cannot change them: the file is not the account's, and its folder is read-only there.
-        agent("alice", "echo '{}' > /etc/claude-code/managed-settings.json", ok=False)
-        agent("alice", "rm /etc/claude-code/managed-settings.json", ok=False)
-        # `claude`, typed plainly.
-        person("alice", "mkdir -p ~/work && cd ~/work && claude")
-        # The agent's service: asked, it starts the engine (the stand-in ends at once; what it wrote is the point).
-        machine.execute("su - alice -c 'timeout 60 torq ask hello' >/dev/null 2>&1")
-        machine.wait_until_succeeds("test -s /var/lib/torq-agent-alice/facts-service", timeout=60)
-        for how in ["plain", "service"]:
-            facts = dict(l.split("=", 1) for l in machine.succeed(f"cat /var/lib/torq-agent-alice/facts-{how}").splitlines())
-            assert facts["base"] == "http://127.0.0.1:7801" and facts["proxy"] == "http://127.0.0.1:7801", (how, facts)
-            assert json.loads(facts["managed"]) == want, (how, facts)
-            assert facts["direct"] == "closed" and facts["model"] == "1" and facts["name"] == "none", (how, facts)
-            assert any(l["kind"] == "request" and l.get("session") == f"from-{how}" and l["agent"] == "torq-agent-alice" for l in lines("alice")), f"the engine's own request, started {how}, is in the record"
-        names = asked()
-        assert "engine-plain" not in names and "engine-service" not in names, names
-        unit = machine.succeed("systemctl show -p Requires -p After -p BindReadOnlyPaths -p InaccessiblePaths torq-agent@alice.service")
-        assert "torq-agent-network.service" in unit and "/etc/torq/claude-code:/etc/claude-code" in unit and "/run/nscd" in unit, unit
+        out = agent("alice", "echo $ANTHROPIC_BASE_URL $HTTPS_PROXY $https_proxy $NO_PROXY")
+        assert out.splitlines()[0].split() == ["http://127.0.0.1:7801"] * 3 + ["127.0.0.1,localhost"], out
+        # Nothing of a coding tool's settings for the agents (ADR-064), in the sandbox or out of it.
+        agent("alice", "test -e /etc/claude-code", ok=False)
+        machine.fail("test -e /etc/torq/claude-code")
+        # The agent's service: its question goes to the proxy, which with no key answers it itself, and records it as
+        # alice's agent's, by TorqOS's name for the conversation; nothing reaches the model's service.
+        before = len(internet.succeed("cat /tmp/model-requests").splitlines())
+        code, out = machine.execute("su - alice -c 'timeout 60 torq ask hello' 2>&1")
+        assert code != 0 and "request system secret set anthropic user alice" in out, out
+        last = [l for l in lines("alice") if l["kind"] == "request"][-1]
+        assert last["agent"] == "torq-agent-alice" and last["outcome"] == "no-key" and last["session"].startswith("torq-"), last
+        assert len(internet.succeed("cat /tmp/model-requests").splitlines()) == before, "nothing reached the model's service"
+        unit = machine.succeed("systemctl show -p Requires -p After -p BindReadOnlyPaths -p InaccessiblePaths -p Environment torq-agent@alice.service")
+        assert "torq-agent-network.service" in unit and "/run/nscd" in unit and "claude" not in unit and "HTTPS_PROXY=http://127.0.0.1:7801" in unit, unit
+        # While the agents' web is closed, the model is the machine's one (ADR-064): another is refused before it is
+        # sent, whatever credential the request carries, and recorded.
+        before = len(internet.succeed("cat /tmp/model-requests").splitlines())
+        out = agent("alice", "curl -sS --max-time 20 -w ' %{http_code}' \"$ANTHROPIC_BASE_URL/v1/messages\" -H 'Authorization: Bearer CREDENTIAL-FOR-THE-TEST' -d '{\"model\":\"another-model\",\"messages\":[{\"role\":\"user\",\"content\":\"another model\"}]}'")
+        assert out.strip().endswith(" 403") and "this machine's agent asks model-for-the-test" in out, out
+        assert len(internet.succeed("cat /tmp/model-requests").splitlines()) == before, "nothing passed on"
+        assert [l for l in lines("alice") if l["kind"] == "request"][-1]["outcome"] == "refused"
 
     with subtest("the web setting opens every site, and not this machine, its own network or the model past the record"):
         machine.succeed("/run/current-system/specialisation/web/bin/switch-to-configuration test")
@@ -471,7 +456,7 @@ pkgs.testers.runNixOSTest {
             assert "refused" in out and "in use" in out, out
         # And an agent's question starts the proxy on the socket that waited for it: answered, and recorded.
         before = len(lines("alice"))
-        out = agent("alice", "curl -sS --max-time 20 \"$ANTHROPIC_BASE_URL/v1/messages\" -d '{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"while it was down\"}]}'")
+        out = agent("alice", "curl -sS --max-time 20 \"$ANTHROPIC_BASE_URL/v1/messages\" -d '{\"model\":\"model-for-the-test\",\"messages\":[{\"role\":\"user\",\"content\":\"while it was down\"}]}'")
         assert "hello from the model" in out and "squatted" not in out, out
         assert len(lines("alice")) == before + 1 and lines("alice")[-1]["new"][0]["text"] == "while it was down"
         # Killed, it comes back on the same socket: the port is never free between.
