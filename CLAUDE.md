@@ -224,8 +224,8 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   opencode are not run as the agent (no `torq agent engine`, `tools` or plain `claude` any more): people run them
   in their own accounts, or in projects (ADR-062). Nothing may be written as if `torq doctor`, a resident agent or
   session trust existed. Every proposal of an agent's waits for its person; the ledger's field for that is still
-  called `tainted`, and a person is shown plain words instead. Only stand-in models have answered the agent
-  (unit tests, VM tests); no real provider yet. The default allow-list is the owner's own packages. An agent's
+  called `tainted`, and a person is shown plain words instead. Stand-in models have answered the agent
+  (unit tests, VM tests), and the real Anthropic once, by hand, outside a unit (2026-12-10, KNOWN-GAPS 6zzzc). The default allow-list is the owner's own packages. An agent's
   account is refused at the Nix daemon, so its
   torqcli evaluates nothing: the broker has each proposal checked first by `torq --check-tree`, as the locked
   account `torq-check` in a unit of its own (ADR-056, KNOWN-GAPS 6zzv; found on the laptop on 2026-11-16,

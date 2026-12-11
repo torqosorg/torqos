@@ -2305,10 +2305,14 @@ Its §5 lists claims without a test.
    - **Not seen on the laptop or a desktop**; the Activity page's "local" words are type-checked only.
 
 6zzzc. **TorqOS as the internal agent's harness: what is open (ADR-064, 2026-12-10).**
-   - **Never run against a real model's service.** The harness's requests and answers were checked against scripted
-     stand-ins (unit tests in `agent/src/service/api.rs`, and the VM tests' stand-in model behind the proxy); no real
-     Anthropic, OpenAI, OpenRouter or local model has answered it yet, so a model's way of calling tools (several at
-     once, arguments it gets wrong) is untried.
+   - **Run against one real service, once, outside a unit.** On 2026-12-10 the harness and the real proxy code (web
+     closed, the model pinned, a key from a file in place of the broker's) were put before the real Anthropic on the
+     check host, with claude-sonnet-5-5: a TorqOS tool, a command through `torq-agent-scope`, a file read the person
+     allowed, and a proposal (TorqOS's own tools a stand-in) each worked and streamed back; another model, a server
+     tool, an image by address, a credential of its own to `/v1/files` and a batch were refused and recorded; the key
+     was in neither the record nor the log. Anthropic itself refused `container` (no code tool) and
+     `context_management` (no beta). Not yet in a VM or on the laptop; OpenAI, OpenRouter and a custom service not at
+     all.
    - **`run_command` runs in the agent's sandbox, not a VM.** It is the unit's own sandbox (read-only system, no
      homes, no privilege, the fence); what the agent can do there is what any program run as the agent could. Bounded
      to 30 s and 1 MiB of output per command, through `torq-agent-scope` (writes only in the agent's home and temporary
