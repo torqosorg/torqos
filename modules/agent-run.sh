@@ -248,7 +248,8 @@ systemd-run --scope --slice=torq-agents.slice --expand-environment=no --quiet --
   # looked up is a message sent, and the network of the agent is closed, DNS included (ADR-057).
   mkdir -p -m 0755 /run/nscd /run/systemd/resolve
   # And avahi (mDNS, a name looked up on the local network for anyone who asks, where a desktop runs it): its own
-  fi
+  # socket hidden; its bus name is refused to the agents (modules/model-proxy.nix).
+  mkdir -p -m 0755 /run/avahi-daemon
   # The sandbox, as the agent: every program the launcher runs as the agent runs in it (the link below too).
   # Its socket families too (unix, IPv4, IPv6, netlink, as the agent service allows): the filter is read from
   # descriptor 9, which each run below opens on it (/etc/torq/agent-socket-families.bpf, modules/agent.nix);
