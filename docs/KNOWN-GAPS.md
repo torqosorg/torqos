@@ -2330,8 +2330,8 @@ Its §5 lists claims without a test.
      network hosts` lets a program run as the agent reach it directly, past the record, as for Anthropic's (6zzx).
    - **Old settings refused by name**: `torq agent engine`, `tools`, `plainCommand` and `opencodeModel`. The internal
      ones (`claudeCode`, `opencode`) are simply gone.
-   - **Leftovers of the plain `claude` path** in the launcher (`--instructions-fd`, `Run.instructions`): reachable
-     code, no longer used by any command; to be removed in a cleanup.
+   - The leftovers of the plain `claude` path (`--instructions-fd`, `Run.instructions`, the launcher's copy) are
+     removed (2026-12-11, after the merge): the standing instructions go into the internal agent's system prompt.
    - **Not seen on the laptop or a desktop**: the window's and applet's file dialogs are type-checked only.
    - **After the security reader's round (2026-12-10, ad42dd4), still open:**
      - (Closed in the third round: a file request is carried out by handle beneath the home along the path the check

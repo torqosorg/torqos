@@ -62,7 +62,6 @@ const GETFACL: &str = "/run/current-system/sw/bin/getfacl";
 pub(crate) struct Run {
     pub share: Option<PathBuf>,
     pub command: Vec<String>,
-    pub instructions: Option<String>,
 }
 
 /// `run [--share <dir>] [--] [<command> …]`, after `agent`.
@@ -85,7 +84,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Run> {
     if !dashes && rest.first().is_some_and(|a| a.starts_with('-')) {
         bail!("unknown option {}\n{usage}", rest[0]);
     }
-    Ok(Run { share, command: rest.iter().map(|s| s.to_string()).collect(), instructions: None })
+    Ok(Run { share, command: rest.iter().map(|s| s.to_string()).collect() })
 }
 
 /// Why a folder is not one to share with the agent.
@@ -296,17 +295,6 @@ pub(crate) fn run(args: &[String]) -> Result<i32> {
     launch(&caller()?, r)
 }
 
-/// `text` in a file of this process's memory alone (no name anywhere, `memfd_create`), read from its start, kept
-/// open across exec: what hands the person's instructions to the launcher, which copies them into the sandbox.
-fn in_memory(text: &str) -> Result<std::fs::File> {
-    use std::io::Write;
-    let fd = rustix::fs::memfd_create("torq-agent-instructions", rustix::fs::MemfdFlags::empty()).context("holding your instructions for your agent")?;
-    let mut f = std::fs::File::from(fd);
-    f.write_all(text.as_bytes()).context("holding your instructions for your agent")?;
-    rustix::fs::seek(&f, rustix::fs::SeekFrom::Start(0)).context("holding your instructions for your agent")?;
-    Ok(f)
-}
-
 /// `torq agent instructions [edit | clear]`: the person's standing instructions for their agent
 /// (`instructions`): where they are and what they say; `edit` opens them in the person's editor (`$VISUAL`,
 /// `$EDITOR`, else nano, else vi), making the file first; `clear` removes them.
@@ -390,16 +378,6 @@ fn launch(who: &Caller, r: Run) -> Result<i32> {
         if !before {
             eprintln!("{}", shared_line(&dir, agent));
         }
-    }
-    // The person's standing instructions, handed over as an open file of this process's memory: their text is on
-    // no command line (sudo's, which sudo writes to the journal, or the agent's, which every account reads).
-    let mut _instructions: Option<std::fs::File> = None;
-    if let Some(text) = &r.instructions {
-        let f = in_memory(text)?;
-        let fd = f.as_raw_fd();
-        kept = kept.max(fd);
-        launch.extend(["--instructions-fd".into(), fd.to_string()]);
-        _instructions = Some(f);
     }
     if kept >= 0 {
         sudo.extend(["-C".into(), (kept + 1).to_string()]);
@@ -852,9 +830,9 @@ mod tests {
 
     #[test]
     fn what_it_is_asked() {
-        assert_eq!(parse(&a("run")).unwrap(), Run { share: None, command: vec![], instructions: None });
-        assert_eq!(parse(&a("run claude")).unwrap(), Run { share: None, command: a("claude"), instructions: None });
-        assert_eq!(parse(&a("run --share /home/v/p -- claude --resume")).unwrap(), Run { share: Some("/home/v/p".into()), command: a("claude --resume"), instructions: None });
+        assert_eq!(parse(&a("run")).unwrap(), Run { share: None, command: vec![] });
+        assert_eq!(parse(&a("run claude")).unwrap(), Run { share: None, command: a("claude") });
+        assert_eq!(parse(&a("run --share /home/v/p -- claude --resume")).unwrap(), Run { share: Some("/home/v/p".into()), command: a("claude --resume") });
         assert_eq!(parse(&a("run -- -x")).unwrap().command, a("-x"), "after --, anything");
         assert!(parse(&a("run --share")).is_err());
         assert!(parse(&a("run --shar /x")).is_err(), "no other option");
@@ -913,18 +891,6 @@ mod tests {
         for fine in ["project", "project/sub", "project/.git", "project/.git/hooks", "not.hidden"] {
             assert_eq!(shareable(&home.join(fine), &home, uid), Ok(std::fs::canonicalize(home.join(fine)).unwrap()), "{fine}");
         }
-    }
-
-    /// What hands the instructions to the launcher: a file in memory, read from its start, open across exec.
-    #[test]
-    fn the_instructions_are_handed_over_in_memory_from_their_start() {
-        use std::io::Read;
-        let mut f = in_memory("[Standing instructions]\nAlways answer in German.").unwrap();
-        let flags = rustix::io::fcntl_getfd(&f).unwrap();
-        assert!(!flags.contains(rustix::io::FdFlags::CLOEXEC), "kept open across exec");
-        let mut text = String::new();
-        f.read_to_string(&mut text).unwrap();
-        assert_eq!(text, "[Standing instructions]\nAlways answer in German.");
     }
 
     /// Who is an administrator, as sudo's rule for the launcher sees it: a member of wheel, listed or by

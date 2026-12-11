@@ -163,26 +163,10 @@ case "$state" in
     exit 2
     ;;
 esac
-share="" fd="" ifd=""
+share="" fd=""
 if [ "${1-}" = --share-fd ]; then
   fd=${2-} share=${3-}
   shift 3
-fi
-# `--instructions-fd <n>` (`claude` typed plainly): the person's standing instructions, as a file torqcli holds
-# open, never as words of a command line (every account reads those, and sudo writes them to the journal). Copied
-# below, as root, into a file the agent alone reads inside its sandbox (/run/torq-agent-instructions/standing.md),
-# gone when the program ends.
-if [ "${1-}" = --instructions-fd ]; then
-  ifd=${2-}
-  shift 2
-  case "$ifd" in
-    '' | *[!0-9]*) echo "torq-agent-run: --instructions-fd needs a descriptor number" >&2; exit 2 ;;
-  esac
-  # A file (not a pipe or a device, which could hold this forever), the person's own.
-  if [ ! -f "/proc/self/fd/$ifd" ] || [ "$(stat -L -c %u "/proc/self/fd/$ifd")" != "$SUDO_UID" ]; then
-    echo "torq-agent-run: descriptor $ifd is not a file of yours" >&2
-    exit 2
-  fi
 fi
 if [ "${1-}" = -- ]; then
   shift
@@ -219,17 +203,17 @@ rc=0
 # shellcheck disable=SC2016
 systemd-run --scope --slice=torq-agents.slice --expand-environment=no --quiet --collect --description="$person's agent, run at a terminal (torq agent run)" -- \
   unshare --mount --propagation private -- bash -euo pipefail -c '
-  share=$1 fd=$2 agent=$3 home=$4 ifd=$5
-  shift 5
-  # No descriptor reaches the agent but the ones named: sudo keeps every one below the highest
-  # it is asked to keep (`-C`, which torqcli gives for the shared folder and the instructions), so whatever the
-  # shell of the person left open below those would be here too (the security reader, 2026-11-17). Standard input,
-  # output and error, the shared folder until it is bound and the instructions until they are copied stay; every
-  # other is closed now, before anything is run as the agent. (Each run below opens 9 on its filter itself.)
+  share=$1 fd=$2 agent=$3 home=$4
+  shift 4
+  # No descriptor reaches the agent but the ones named: sudo keeps every one below the highest it is asked to keep
+  # (`-C`, which torqcli gives for the shared folder), so whatever the shell of the person left open below those
+  # would be here too (the security reader, 2026-11-17). Standard input, output and error and the shared folder
+  # until it is bound stay; every other is closed now, before anything is run as the agent. (Each run below opens 9
+  # on its filter itself.)
   for open in /proc/self/fd/*; do
     n=${open##*/}
     case "$n" in
-      0 | 1 | 2 | "$fd" | "$ifd") ;;
+      0 | 1 | 2 | "$fd") ;;
       *) eval "exec $n>&-" 2>/dev/null || true ;;
     esac
   done
@@ -264,22 +248,6 @@ systemd-run --scope --slice=torq-agents.slice --expand-environment=no --quiet --
   # looked up is a message sent, and the network of the agent is closed, DNS included (ADR-057).
   mkdir -p -m 0755 /run/nscd /run/systemd/resolve
   # And avahi (mDNS, a name looked up on the local network for anyone who asks, where a desktop runs it): its own
-  # socket hidden; its bus name is refused to the agents (modules/model-proxy.nix).
-  mkdir -p -m 0755 /run/avahi-daemon
-  # The standing instructions of the person (`claude` typed plainly): copied from the file torqcli holds open into
-  # a place of this namespace alone (a tmpfs no other process of the machine sees, gone when this ends), as a file
-  # of the agent, 0600. At most 32 KiB (torqcli sends at most 16 KiB and a line before them).
-  if [ -n "$ifd" ]; then
-    mkdir -p -m 0755 /run/torq-agent-instructions
-    mount -t tmpfs -o mode=0755,size=1m,nosuid,nodev,noexec torq-agent-instructions /run/torq-agent-instructions
-    given=/run/torq-agent-instructions/standing.md
-    (umask 077 && head -c 32769 <&"$ifd" > "$given")
-    eval "exec $ifd<&-"
-    if [ "$(stat -c %s "$given")" -gt 32768 ]; then
-      echo "torq agent run: your instructions for your agent are longer than 32 KiB: nothing run" >&2
-      exit 2
-    fi
-    chown -- "$agent:$agent" "$given"
   fi
   # The sandbox, as the agent: every program the launcher runs as the agent runs in it (the link below too).
   # Its socket families too (unix, IPv4, IPv6, netlink, as the agent service allows): the filter is read from
@@ -324,7 +292,7 @@ systemd-run --scope --slice=torq-agents.slice --expand-environment=no --quiet --
     [ -z "$found" ] || echo "torq agent run: set-id bits taken off what the agent left: $found" >&2
   fi
   exit "$rc"
-' torq-agent-run "$share" "$fd" "$agent" "$home" "$ifd" "$@" || rc=$?
+' torq-agent-run "$share" "$fd" "$agent" "$home" "$@" || rc=$?
 # Ended because the fence was stopped (the slice it binds ends every program in it): said, so that the person
 # does not take it for the program failing by itself.
 if [ "$rc" -ne 0 ] && ! systemctl is-active --quiet torq-agent-network.service; then
