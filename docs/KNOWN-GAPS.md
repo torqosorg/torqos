@@ -2327,3 +2327,15 @@ Its §5 lists claims without a test.
    - **Leftovers of the plain `claude` path** in the launcher (`--instructions-fd`, `Run.instructions`): reachable
      code, no longer used by any command; to be removed in a cleanup.
    - **Not seen on the laptop or a desktop**: the window's and applet's file dialogs are type-checked only.
+   - **After the security reader's round (2026-12-10, ad42dd4), still open:**
+     - A file request's check and its write are two steps by name (`create_dir_all`, the temporary file, the rename):
+       another account able to write a folder in the person's home could swap in a link between them. The agent
+       cannot make links in the home. `openat2` with `RESOLVE_BENEATH` would close it (finding #13).
+     - The custom endpoint is judged by its address only where it is written in numbers; a name that resolves to
+       this machine or the LAN is not refused (an administrator's setting).
+     - On the Anthropic route a request carrying a credential of its own (not TorqOS's placeholder) still passes when
+       readable; the old coding tools' sign-ins are deleted from the agents' homes at each run of
+       torq-agent-homes, which a switch to this TorqOS runs. On the OpenAI-compatible routes such a request is refused.
+     - Reading a hidden, non-sensitive file (`~/.bashrc`) is the person's to allow; editing one never is.
+     - The closed web's field and model checks are TorqOS's reading of OpenAI's and OpenRouter's public behaviour, not
+       tried against the services.
