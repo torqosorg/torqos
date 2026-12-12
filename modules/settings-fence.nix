@@ -59,6 +59,9 @@ rec {
     [ "systemd" "services" "torq-*" ]
     [ "systemd" "timers" "torq-*" ]
     [ "systemd" "units" "torq-*" ]
+    # What runs as a person when they log in (ADR-065): TorqOS's own, never the tree's.
+    [ "systemd" "user" "services" "torq-*" ]
+    [ "systemd" "user" "sockets" "torq-*" ]
     # The broker's door and its password gate (ADR-040): its socket, and the PAM stack that checks the
     # password (the audit of M3, L3).
     [ "systemd" "sockets" "torq-*" ]

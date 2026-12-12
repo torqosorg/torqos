@@ -4515,3 +4515,25 @@ content at the next), and a proposal must be judged on what it does, not on what
   subscription-terms exposure; keeps the kernel-enforced `ProtectHome=true` fence intact while still letting the
   internal agent run bounded shell commands and ask the person to view/edit files; gives TorqOS full ownership of
   streaming, tool events, and future Phase 5/6 AI dock & workbench UX.
+
+## ADR-065 — The TorqOS AI dock: a rail and a drawer of its own (built as an experiment, parked)
+- **Status:** built 2026-12-12 as an experiment; **parked the same day by the owner**, **off by default**
+  (`torq.agent.dock.enable = false`). Not part of the desktop's expected experience.
+- **Context:** Phase 5 needs a place for the person's agent that is not a panel popup: the conversation,
+  what it proposes, later what it is doing. An applet's popup cannot be a container, and COSMIC's panel
+  and dock are COSMIC's.
+- **What exists:** `torq-agent-dock` (`settings/`, `modules/agent-dock.nix`), a libcosmic program whose
+  only surface is a layer-shell surface (`org.torqos.AgentDock`, no main window). A floating pill on the
+  left edge, sized to its contents and shaped/timed from COSMIC's own dock config (size, padding, margin,
+  radius, border, opacity, watched live). Auto-hide is TorqOS's own: hidden with a visible accent handle,
+  `--no-auto-hide` keeps it shown, overlay always (no reserved width). The mark opens a 420 px drawer with
+  the conversation (the window's own `agentview::State`); the mark, a `window-close-symbolic` button or
+  Escape closes it, and it holds the keyboard exclusively while open. `--open` opens a running dock by
+  single-instance activation. Settings: `torq.agent.dock.enable` (false) and `.autoHide` (true); the user
+  unit exists only with the desktop and a provider, and the binary exits 0 where the person has no agent.
+- **Not built:** `OnOverlap` (hide only when a window overlaps; plain pointer auto-hide is what exists); a
+  VM test of the surface (unit tests cover the geometry); the right edge; click-outside close (a layer
+  surface gets no outside clicks); the panel applet opening the rail.
+- **Owner's decisions:** the pill's theme background at the dock's opacity but the drawer's near-opaque; a
+  clear close button and Escape that work at once; a faint handle to find; the dock off by default, because
+  the owner does not like it.

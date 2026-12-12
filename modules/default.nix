@@ -15,6 +15,7 @@
     ./cosmic/cosmic-greeter.nix
     ./broker.nix
     ./agent.nix
+    ./agent-dock.nix
     ./agent-home.nix
     ./agent-projects.nix
     ./agent-guest.nix
