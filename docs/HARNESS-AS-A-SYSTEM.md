@@ -220,10 +220,12 @@ from normal NixOS user space (`claude`, `opencode`, Paseo) and opt-in Project mi
 Its place is the **TorqOS AI dock** (the owner, 2026-11-15): a slim rail on the **left edge** of the
 screen that opens into a drawer, beside COSMIC's own dock and panel and not part of them. It is a
 program of TorqOS's own (the toolkit TorqOS Settings uses, a layer-shell surface, its own service), so
-nothing of COSMIC is changed or rebuilt, and it does not depend on the panel's list of applets. On by
-default where an engine is chosen; settings for off, the edge, and hiding itself. The agent's panel
-applet becomes a small mark that opens the rail, or goes; the approvals applet stays.
-- [ ] The dock: the rail and its drawer, with the conversation in it (what the agent's window shows now).
+nothing of COSMIC is changed or rebuilt, and it does not depend on the panel's list of applets. **Built
+as an experiment and parked by the owner (2026-12-12): off by default** (`torq.agent.dock.enable`), with
+`torq.agent.dock.autoHide`; ADR-065 says what exists. The agent's panel applet still opens the window; the
+approvals applet stays.
+- [x] The dock: the rail and its drawer, with the conversation in it — built as an experiment, parked, off
+  by default (ADR-065; OnOverlap, a surface VM test and the right edge are not built).
 - [ ] "Ask the agent" on a file or folder in Files, sharing it for that conversation.
 - [ ] A quick bar: a key, a box over whatever is open, the answer in place.
 - [ ] The agent's notifications (done; needs you), with their buttons.

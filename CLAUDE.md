@@ -55,6 +55,7 @@ modules/               the distribution, as NixOS modules (torq.* options)
   model-proxy.nix      torq-model-proxy and the fence around the agents' network: what an agent asks its model, recorded; the sites it may reach, `torq.agent.network` (ADR-057)
   local-model.nix      a local model for the agents: torq-llm, llama.cpp with no network on a socket only the model proxy reaches, `torq.agent.local` (ADR-061)
   agent.nix            each person's agent account torq-agent-<person>, what it may propose, `torq agent run`, `torq agent provider`/`model`/`endpoint` and torq-agent@<person>, TorqOS's own agent, `torq agent journal` (ADR-041, ADR-051 3, ADR-064)
+  agent-dock.nix       the TorqOS AI dock at the screen's edge, off by default: a layer-shell pill that opens into the agent's conversation, `torq.agent.dock` (ADR-065; built as an experiment, parked by the owner)
   agent-home.nix       what an agent keeps, bounded: `torq agent history days`, `torq agent home limit` (each agent's home a btrfs subvolume with a quota, made at boot; ADR-060)
   agent-projects.nix   a person's projects, their folders for their agent (ADR-062): `users/<name>/projects.json`, the harnesses enabled for the projects' VMs (`torq agent projects harness …`), `torq.agent.projects.web`
   agent-guest.nix      the projects' micro-VM guest (microvm.nix) and the host's units around it (ADR-062): one template per person, `torq-project-<person>@<project>.service`
@@ -80,6 +81,7 @@ secrets/               Rust crate: torq-secrets, the secrets daemon (ADR-052; mo
 scripts/               bump-version (the release) and bump-cosmic
 settings/              Rust crate: torq-settings (TorqOS Settings, ADR-045 2; its Agent and Secrets pages), torq-applet (the panel, ADR-049), torq-tunnel(s) (SSH tunnels, ADR-050),
                        torq-agent-applet, torq-agent-ui and torq-crash-watch (the person's agent: panel, window, crashes offered, ADR-051 4),
+                       torq-agent-dock (the AI dock at the screen's edge, ADR-065; off by default),
                        on torqcli's library (torq::agent); cli/ also builds torq-agent-launcher (the launcher's `ask`)
 docs/                  design docs and decision log
 ```
@@ -261,7 +263,8 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   deleted; what it held is in `~/torq5-recovery` on peterTorq, and its never-pushed branches under `refs/torq5/` in
   `~/torqos`. "The check host" in older entries of the docs means torq5. The owner's laptop (hostname `torqlaptop`,
   192.168.50.14, user `cwdavis`) is a TorqOS machine, the only one the desktop runs on, and is the try-it-out machine:
-  it follows the `tested` branch and nothing is developed on it. Session worktrees live beside `~/torqos` (a full
+  it follows peterTorq's main over `git+https://192.168.50.25/torqos.git?ref=main` (2026-12-12), and nothing
+  is developed on it. Session worktrees live beside `~/torqos` (a full
   check's in `~/checks/integ`); do not edit in another session's.
 - **Known limits** are in `docs/KNOWN-GAPS.md` (the desktop and launcher items 6zx and 6zy, and 6zz,
   `torq agent run`'s set-id sweep, are fixed; the agents' own are 6zzk to 6zzo, the approval flow's 6zzs, the bridge's 6zzt,
