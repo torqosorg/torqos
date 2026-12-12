@@ -264,18 +264,19 @@ impl State {
         )
     }
 
-    /// The conversation. `close_on_mark` makes the agent's mark a button (the dock's drawer closes with
-    /// it); the window's mark is only a mark.
+    /// The conversation. `close_on_mark` is the dock's drawer: TorqOS's own mark at the top-left closes
+    /// it (the same control that opened it), and a `window-close-symbolic` button at the top-right is the
+    /// plain close every COSMIC header has. The window's mark is only a mark, and it has no close button.
     pub fn view(&self, close_on_mark: bool) -> Element<'_, Message> {
         let spacing = theme::spacing();
         let (line, mood) = conversation::glance(&self.reach, self.talk.last());
         let mut page = widget::column::with_capacity(8).spacing(spacing.space_m).max_width(820);
-        let mut head = widget::row::with_capacity(3).spacing(spacing.space_s).align_y(Alignment::Center);
-        let mark = crate::agentkit::mark(mood);
+        let mut head = widget::row::with_capacity(4).spacing(spacing.space_s).align_y(Alignment::Center);
         let mark: Element<'_, Message> = if close_on_mark {
-            widget::button::custom(widget::icon(mark).width(Length::Fixed(24.0)).height(Length::Fixed(24.0))).padding(0).on_press(Message::Toggle).into()
+            let torqos: Element<'_, Message> = widget::icon::from_name("torqos").size(24).into();
+            widget::button::custom(torqos).padding(0).on_press(Message::Toggle).into()
         } else {
-            widget::icon(mark).width(Length::Fixed(24.0)).height(Length::Fixed(24.0)).into()
+            widget::icon(crate::agentkit::mark(mood)).width(Length::Fixed(24.0)).height(Length::Fixed(24.0)).into()
         };
         head = head.push(mark);
         let mut said = widget::column::with_capacity(2).push(widget::text::title4(line)).width(Length::Fill);
@@ -286,6 +287,10 @@ impl State {
         }
         head = head.push(said);
         head = head.push(widget::button::text("Agent settings").on_press(Message::Settings));
+        if close_on_mark {
+            let close: Element<'_, Message> = widget::button::icon(widget::icon::from_name("window-close-symbolic")).tooltip("Close").on_press(Message::Toggle).into();
+            head = head.push(close);
+        }
         page = page.push(head);
         if let Err(e) = &self.client {
             page = page.push(widget::text::body(e.to_string()).width(Length::Fill));

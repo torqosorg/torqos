@@ -441,7 +441,9 @@ fn surface(edge: Edge, look: &Look, shown: bool) -> Surface {
 }
 
 /// The drawer at one moment of its open/close transition: left, top and bottom, `margin` from each when
-/// COSMIC's dock has `anchor_gap`, and the keyboard on demand.
+/// COSMIC's dock has `anchor_gap`, and the keyboard exclusively. Exclusive, not OnDemand: wlr-layer-shell's
+/// OnDemand gives the surface the keyboard only after a click, and the person must be able to press
+/// Escape the moment the drawer opens. Closing sets it to None, so the desktop gets the keyboard back.
 fn drawer_at(edge: Edge, look: &Look, width: u32) -> Surface {
     let gap = look.margin;
     Surface {
@@ -451,7 +453,7 @@ fn drawer_at(edge: Edge, look: &Look, width: u32) -> Surface {
         },
         size: (width, None),
         exclusive_zone: 0,
-        keyboard_interactivity: KeyboardInteractivity::OnDemand,
+        keyboard_interactivity: KeyboardInteractivity::Exclusive,
         margin: (gap, 0, gap, gap),
     }
 }
@@ -522,9 +524,9 @@ struct Animation {
 
 /// The theme's panel background at the dock's opacity, its border and a radius: the pill and the drawer
 /// wear the same surface, only the radius differs.
-fn panel<'a>(app: &Dock, radius: u32, content: Element<'a, cosmic::Action<Message>>) -> Element<'a, cosmic::Action<Message>> {
+fn panel<'a>(app: &Dock, radius: u32, opacity: f32, content: Element<'a, cosmic::Action<Message>>) -> Element<'a, cosmic::Action<Message>> {
     let radius = [radius as f32; 4].into();
-    let (opacity, border_width, padding) = (app.look.opacity, app.look.border_width, app.look.padding);
+    let (border_width, padding) = (app.look.border_width, app.look.padding);
     widget::container(content)
         .padding(padding)
         .width(Length::Fill)
@@ -549,7 +551,7 @@ fn panel<'a>(app: &Dock, radius: u32, content: Element<'a, cosmic::Action<Messag
 fn pill(app: &Dock) -> Element<'_, cosmic::Action<Message>> {
     let icon: Element<'_, Message> = widget::icon::from_name("torqos").size(app.look.icon as u16).into();
     let button: Element<'_, Message> = widget::button::custom(icon).padding(0).on_press(Message::Toggle).into();
-    panel(app, app.look.radius, button.map(cosmic::Action::App))
+    panel(app, app.look.radius, app.look.opacity, button.map(cosmic::Action::App))
 }
 
 /// The hidden handle: a faint strip of the accent colour, findable and aimable.
@@ -578,7 +580,8 @@ fn drawer_view(app: &Dock) -> Element<'_, cosmic::Action<Message>> {
     } else {
         page
     };
-    panel(app, app.look.border_radius.min(16), content)
+    // The pill's opacity is too thin for text over busy windows; the drawer is near-opaque.
+    panel(app, app.look.border_radius.min(16), app.look.opacity.max(0.95), content)
 }
 
 fn layer_view(app: &Dock) -> Element<'_, cosmic::Action<Message>> {
@@ -875,12 +878,12 @@ mod tests {
     }
 
     #[test]
-    fn the_drawer_is_left_top_and_bottom_with_the_keyboard_on_demand() {
+    fn the_drawer_is_left_top_and_bottom_with_the_keyboard_exclusively() {
         let s = drawer(Edge::Left, &look());
         assert_eq!(s.anchor, Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM);
         assert_eq!(s.size, (420, None));
         assert_eq!(s.margin, (4, 0, 4, 4));
-        assert_eq!(s.keyboard_interactivity, KeyboardInteractivity::OnDemand);
+        assert_eq!(s.keyboard_interactivity, KeyboardInteractivity::Exclusive);
         assert_eq!(s.exclusive_zone, 0);
     }
 
