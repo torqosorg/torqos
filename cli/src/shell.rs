@@ -1275,7 +1275,7 @@ fn a_person_is_told_why_before_applying() {
     let (w, c) = apply_warning(&json!({"tier": "user", "tainted": false, "actor": "user", "data": {}}), "casey");
     assert_eq!((w.as_str(), c), ("", None));
     let (w, _) = apply_warning(&json!({"tier": "user", "tainted": true, "actor": "agent", "data": {"agent_for": "casey", "check": {"tree": "ab", "result": "not checked", "why": "the check did not finish in time"}}}), "casey");
-    assert!(w.contains("TorqOS could not check this change beforehand (the check did not finish in time): if it is not valid, applying it fails and changes nothing. "), "{w}");
+    assert!(w.contains("Not checked before recording: the check did not finish in time. If it is invalid, applying it fails and changes nothing. "), "{w}");
     let (w, _) = apply_warning(&json!({"tier": "user", "tainted": true, "actor": "agent", "data": {"agent_for": "casey", "check": {"tree": "ab", "result": "valid", "warnings": []}}}), "casey");
     assert!(!w.contains("could not check"), "{w}");
     // An agent's: said so, with what it reported reading in plain words; never the record's own words.

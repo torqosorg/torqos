@@ -2238,7 +2238,7 @@ pub fn not_checked_said(data: &serde_json::Value) -> Option<String> {
         return None;
     }
     let why = history::one_line(check["why"].as_str().unwrap_or("no reason was recorded"), 200);
-    Some(format!("TorqOS could not check this change beforehand ({why}): if it is not valid, applying it fails and changes nothing"))
+    Some(format!("Not checked before recording: {why}. If it is invalid, applying it fails and changes nothing"))
 }
 
 #[cfg(test)]
@@ -2249,11 +2249,11 @@ fn a_change_that_was_not_checked_is_said_so() {
     assert_eq!(not_checked_said(&json!({ "check": { "tree": "ab", "result": "valid", "warnings": [] } })), None);
     assert_eq!(
         not_checked_said(&json!({ "check": { "tree": "ab", "result": "not checked", "why": "the check did not finish in time" } })).as_deref(),
-        Some("TorqOS could not check this change beforehand (the check did not finish in time): if it is not valid, applying it fails and changes nothing")
+        Some("Not checked before recording: the check did not finish in time. If it is invalid, applying it fails and changes nothing")
     );
     let entries = history::parse(r#"{"seq":9,"ts":"2026-11-16T12:00:00Z","kind":"proposal","actor":"agent","tier":"user","tainted":true,"reason":"htop","data":{"caller":"torq-agent-casey","agent_for":"casey","check":{"tree":"ab","result":"not checked","why":"this machine has no checker"}}}"#).unwrap();
     let shown = proposals_of(&entries, "casey");
-    assert!(shown[0].facts().is_some_and(|f| f.ends_with("TorqOS could not check this change beforehand (this machine has no checker): if it is not valid, applying it fails and changes nothing")), "{:?}", shown[0].facts());
+    assert!(shown[0].facts().is_some_and(|f| f.ends_with("Not checked before recording: this machine has no checker. If it is invalid, applying it fails and changes nothing")), "{:?}", shown[0].facts());
 }
 
 /// A proposal waiting for a person.
@@ -2277,7 +2277,7 @@ pub struct Proposal {
 }
 
 /// The line a proposer's reason is drawn under: the reason is theirs, however the page looks.
-pub const PROPOSER_SAYS: &str = "What the proposer says about it. These are its own words, and nothing has checked them:";
+pub const PROPOSER_SAYS: &str = "The proposer says, unchecked:";
 /// How wide a line of a proposer's reason is drawn on the proposal's page, and on the list.
 pub const PROPOSAL_SAYS_COLUMNS: usize = 70;
 pub const PROPOSAL_LIST_COLUMNS: usize = 50;
@@ -2285,7 +2285,7 @@ pub const PROPOSAL_LIST_COLUMNS: usize = 50;
 impl Proposal {
     /// What the page is headed with: only what the broker recorded, never the proposer's words.
     pub fn heading(&self) -> String {
-        format!("Change #{} proposed by {}", self.seq, self.by)
+        format!("Proposal #{} from {}", self.seq, self.by)
     }
 
     /// The broker's other facts about it, one line (None: there are none).
@@ -4290,14 +4290,14 @@ mod proposal_shown {
         p.origin = origin_said("agent", true, Some("casey"), "casey", &["read_journal".into()]);
         let said = format!("{} {}", p.heading(), p.facts().unwrap());
         assert!(!said.contains("approved") && !said.contains("Nothing to review"), "{said}");
-        assert_eq!(p.heading(), "Change #7 proposed by torq-agent-casey");
+        assert_eq!(p.heading(), "Proposal #7 from torq-agent-casey");
         assert!(said.contains("failed once") && said.contains("⚠ Your agent proposed this.") && said.contains("(the system's log)") && !said.contains("taint"), "{said}");
         let lines = p.says(PROPOSAL_SAYS_COLUMNS);
         assert!(!lines.is_empty() && lines.iter().all(|l| l.starts_with(AGENT_SAYS_MARK)), "{lines:?}");
         assert!(lines.concat().contains("approved already"));
         assert_eq!(proposal("").says(PROPOSAL_SAYS_COLUMNS), Vec::<String>::new());
         assert_eq!(proposal("x").facts(), None);
-        assert!(PROPOSER_SAYS.contains("its own words") && PROPOSER_SAYS.contains("nothing has checked"));
+        assert_eq!(PROPOSER_SAYS, "The proposer says, unchecked:");
     }
 }
 
