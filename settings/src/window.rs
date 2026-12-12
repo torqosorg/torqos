@@ -487,7 +487,6 @@ impl cosmic::Application for Settings {
     /// A page chosen in the navigation: libcosmic leaves switching to it to the application.
     fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<cosmic::Action<Message>> {
         self.nav.activate(id);
-        self.note = None;
         self.change = None;
         self.proposal = None;
         self.close_drawer();
