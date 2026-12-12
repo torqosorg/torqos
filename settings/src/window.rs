@@ -222,6 +222,7 @@ fn asker(ui: Sender<Message>) -> impl Fn(String) -> bool + Send {
 #[derive(Debug, Clone)]
 pub enum Message {
     Refresh,
+    Tick,
     Glance(Result<Glance, String>),
     Machine(Result<Machine, String>),
     History(Result<(Vec<Row>, usize), String>),
@@ -499,7 +500,30 @@ impl cosmic::Application for Settings {
     }
 
     fn header_end(&self) -> Vec<Element<'_, Message>> {
-        vec![widget::button::icon(icon::from_name("view-refresh-symbolic")).tooltip("Ask the broker again").on_press(Message::Refresh).into()]
+        let mut end = Vec::with_capacity(3);
+        // A commit confirmed is the one thing that runs out on its own: its countdown stands on every page.
+        if let Loaded::Got(g) = &self.glance {
+            if let Some(c) = &g.confirm {
+                let left = c.at.map(|at| at - app::now()).unwrap_or(0);
+                let text = if left > 0 {
+                    format!("Commit #{} rolls back in {:02}:{:02}", c.seq, left / 60, left % 60)
+                } else {
+                    format!("Commit #{} rolls back now", c.seq)
+                };
+                end.push(widget::text::caption(text).into());
+                end.push(widget::button::suggested("Confirm").on_press(Message::Confirm).into());
+            }
+        }
+        end.push(widget::button::icon(icon::from_name("view-refresh-symbolic")).tooltip("Ask the broker again").on_press(Message::Refresh).into());
+        end
+    }
+
+    fn subscription(&self) -> cosmic::iced::Subscription<Message> {
+        if matches!(&self.glance, Loaded::Got(g) if g.confirm.is_some()) {
+            cosmic::iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Tick)
+        } else {
+            cosmic::iced::Subscription::none()
+        }
     }
 
     /// What a running command asks a person (commit's review, an undo, a delete): the yes or no a terminal
@@ -626,6 +650,7 @@ impl Settings {
     fn updated(&mut self, message: Message) -> Task<cosmic::Action<Message>> {
         match message {
             Message::Refresh => return self.load(),
+            Message::Tick => {}
             Message::Glance(r) => self.glance = r.into(),
             Message::Machine(r) => self.machine = r.into(),
             Message::History(r) => self.history = r.into(),
