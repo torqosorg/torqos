@@ -546,7 +546,7 @@ impl cosmic::Application for Settings {
             // Rollback 0: the number of changes it loses is named.
             if self.discarding {
                 let body = match self.discarded_changes() {
-                    0 => "Every change in your draft is lost. The configuration in effect stays.".to_string(),
+                    0 => "Every change in your candidate is lost. The configuration in effect stays.".to_string(),
                     1 => "1 change is lost. The configuration in effect stays.".to_string(),
                     n => format!("{n} changes are lost. The configuration in effect stays."),
                 };
@@ -578,7 +578,7 @@ impl cosmic::Application for Settings {
             return None;
         }
         let path = self.selected.as_ref()?;
-        let title = path.last().map_or("Add a setting".to_string(), |w| app::label(w));
+        let title = path.last().map_or("Add setting".to_string(), |w| app::label(w));
         Some(context_drawer::context_drawer(self.inspector(path), Message::CloseDrawer).title(title))
     }
 
@@ -1505,7 +1505,7 @@ impl Settings {
             }
             let words: Vec<&Choice> = all.into_iter().filter(|c| wanted.is_empty() || c.word.to_lowercase().contains(&wanted) || c.help.to_lowercase().contains(&wanted)).collect();
             if !words.is_empty() {
-                let mut list = settings::section().title("Choose");
+                let mut list = settings::section().title("Values");
                 for c in words.iter().take(LISTED) {
                     let row = settings::item_row(vec![
                         widget::column::with_capacity(2).push(widget::text::body(app::label(&c.word))).push(widget::text::caption(c.help.clone())).width(Length::Fill).into(),
@@ -1517,13 +1517,13 @@ impl Settings {
                 col = col.push(list);
             }
             if self.own.len() == 1 && self.own[0].word == "<[Enter]>" && draft.is_none() {
-                col = col.push(widget::button::suggested("Use this value").on_press(Message::Act(At::Draft, self.line_at("set", path, None))));
+                col = col.push(widget::button::suggested("Set value").on_press(Message::Act(At::Draft, self.line_at("set", path, None))));
             }
         }
 
         // What it is set to, each value removable.
         if let Some(values) = draft {
-            let mut section = settings::section().title("In your draft");
+            let mut section = settings::section().title("In the candidate");
             for v in values {
                 let control: Element<'_, Message> = if values.len() > 1 {
                     widget::button::icon(icon::from_name("edit-delete-symbolic")).tooltip("Remove this one").on_press(Message::Act(At::Draft, self.line_at("delete", path, Some(v)))).into()
@@ -1536,20 +1536,20 @@ impl Settings {
         }
         if active != draft {
             let in_effect = active.map_or("Not set".to_string(), |v| v.join(", "));
-            col = col.push(widget::column::with_capacity(2).push(widget::text::heading("In effect now")).push(widget::text::monotext(in_effect)).spacing(spacing.space_xxs));
+            col = col.push(widget::column::with_capacity(2).push(widget::text::heading("Active")).push(widget::text::monotext(in_effect)).spacing(spacing.space_xxs));
         }
 
         let mut buttons = widget::row::with_capacity(2).spacing(spacing.space_xs);
         if active != draft {
-            buttons = buttons.push(widget::button::standard("Undo my change").on_press(Message::Act(At::Draft, format!("rollback 0 {}", app::line(&path.iter().map(String::as_str).collect::<Vec<_>>())))));
+            buttons = buttons.push(widget::button::standard("Revert setting").on_press(Message::Act(At::Draft, format!("rollback 0 {}", app::line(&path.iter().map(String::as_str).collect::<Vec<_>>())))));
         }
         let anything_here = !path.is_empty() && (draft.is_some() || self.draft.keys().any(|k| k.len() > path.len() && k[..path.len()] == **path));
         if anything_here {
-            buttons = buttons.push(widget::button::destructive("Remove").on_press(Message::Act(At::Draft, self.line_at("delete", path, None))));
+            buttons = buttons.push(widget::button::destructive("Delete setting").on_press(Message::Act(At::Draft, self.line_at("delete", path, None))));
         }
         col = col.push(buttons);
         if !path.is_empty() {
-            col = col.push(widget::text::caption(format!("The same as: set {}", path.join(" "))));
+            col = col.push(cli_caption(&format!("set {}", path.join(" "))));
         }
         col.into()
     }
@@ -1700,7 +1700,7 @@ impl Settings {
         }
         let mut right = widget::column::with_capacity(cards.len() + 2).spacing(spacing.space_m).width(Length::Fill);
         if cards.is_empty() {
-            right = right.push(widget::text::body(if self.filter.trim().is_empty() { "Nothing is set here yet." } else { "Nothing that is set matches. Press Enter to search every setting." }));
+            right = right.push(widget::text::body(if self.filter.trim().is_empty() { "No settings in this area." } else { "No matches. Enter searches every setting." }));
         }
         for (card, rows) in cards {
             let mut section = settings::section().title(card);
@@ -1713,7 +1713,7 @@ impl Settings {
         if !terms.is_empty() && self.outputs.contains_key(&format!("help {terms}")) {
             right = right.push(self.output(&format!("help {terms}")));
         }
-        right = right.push(widget::row::with_capacity(1).push(widget::button::standard("Add a setting").on_press(Message::AddSetting)));
+        right = right.push(widget::row::with_capacity(1).push(widget::button::standard("Add setting").on_press(Message::AddSetting)));
 
         widget::column::with_capacity(3)
             .spacing(spacing.space_m)
@@ -1727,14 +1727,14 @@ impl Settings {
         let unchanged = matches!(self.outputs.get(COMPARE), Some(Loaded::Got(t)) if t.starts_with("No changes"));
         let mut page = widget::column::with_capacity(3).spacing(spacing.space_l);
         if unchanged {
-            return page.push(widget::text::body("Your draft is the configuration in effect: nothing to commit.")).into();
+            return page.push(widget::text::body("No uncommitted changes.")).push(cli_caption(COMPARE)).into();
         }
         page = page.push(self.diff(COMPARE));
         if matches!(self.outputs.get(COMPARE), Some(Loaded::Got(_))) {
             page = page.push(widget::button::text("Ask the agent about these changes").on_press(Message::AskAgentDraft));
         }
         let mut commit = settings::section().title("Commit");
-        commit = commit.add(settings::item::builder("Comment").description("What the change is for: it goes in the history").control(widget::text_input("Optional", &self.comment).on_input(Message::Comment).width(Length::FillPortion(2))));
+        commit = commit.add(settings::item::builder("Comment").description("The commit message: it goes in the ledger").control(widget::text_input("Optional", &self.comment).on_input(Message::Comment).width(Length::FillPortion(2))));
         commit = commit.add(settings::item::builder("Commit confirmed").description("Auto-rollback after the minutes below unless confirmed").control(widget::toggler(self.confirmed).on_toggle(Message::Confirmed)));
         if self.confirmed {
             commit = commit.add(settings::item::builder("Minutes to confirm in").description("commit confirmed <min>").control(widget::text_input("10", &self.minutes).on_input(Message::Minutes).width(Length::Fixed(80.0))));
@@ -1754,15 +1754,15 @@ impl Settings {
                     .push(cli_caption("rollback 0")))
                 .spacing(spacing.space_xs),
         );
-        page.push(widget::text::caption("Commit shows you the change, then asks for your approval in COSMIC's own password dialog.")).into()
+        page.push(widget::text::caption("Commit shows the diff, then asks for your password in COSMIC's dialog.")).into()
     }
 
     fn earlier_tab(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
         let mut page = widget::column::with_capacity(3).spacing(spacing.space_l);
-        page = page.push(widget::text::caption("Every configuration this machine has had. Loading one puts it in your draft: you review it and commit it like any change."));
+        page = page.push(widget::text::caption("Every configuration this machine has had. Load one into the candidate, review it, commit it."));
         if let Some(n) = self.comparing {
-            page = page.push(widget::text::heading(format!("Configuration {n}, against the one in effect")));
+            page = page.push(widget::text::heading(format!("Generation {n} against the active configuration")));
             page = page.push(self.diff(&format!("show system rollback {n} compare 0")));
         }
         let mut earlier = settings::section();
@@ -1775,14 +1775,14 @@ impl Settings {
                         settings::item_row(vec![
                             widget::text::body(text).width(Length::Fill).into(),
                             widget::button::standard("Compare").on_press(Message::Compare(n)).into(),
-                            widget::button::standard("Load into draft").on_press(Message::Act(At::Draft, format!("rollback {n}"))).into(),
+                            widget::button::standard("Load into candidate").on_press(Message::Act(At::Draft, format!("rollback {n}"))).into(),
                         ])
                         .spacing(spacing.space_s),
                     );
                 }
                 if total > 50 {
                     earlier = earlier.add(settings::item_row(vec![widget::text::caption(format!(
-                        "Showing the latest 50 of {total} configurations. In a terminal: show system commit lists them all."
+                        "Showing the latest 50 of {total} generations. In a terminal: show system commit lists them all."
                     ))
                     .width(Length::Fill)
                     .into()]));
