@@ -141,6 +141,8 @@ pub struct Settings {
     confirmed: bool,
     minutes: String,
     at: String,
+    /// The draft's changes asked to be discarded, before they are.
+    discarding: bool,
     /// The earlier configuration being compared with the one in effect.
     comparing: Option<u32>,
     // Detail pages:
@@ -264,6 +266,8 @@ pub enum Message {
     Minutes(String),
     AtTime(String),
     Commit,
+    Discard,
+    DiscardAnswer(bool),
     Compare(u32),
     // Detail pages:
     OpenChange(u64),
@@ -440,6 +444,7 @@ impl cosmic::Application for Settings {
             confirmed: false,
             minutes: "10".into(),
             at: String::new(),
+            discarding: false,
             comparing: None,
             change: None,
             apps: Loaded::Waiting,
@@ -502,14 +507,33 @@ impl cosmic::Application for Settings {
     fn dialog(&self) -> Option<Element<'_, Message>> {
         let Some((question, _)) = self.questions.front() else {
             // The conversation deleted: asked first.
-            return self.forgetting.then(|| {
-                widget::dialog()
-                    .title("Forget the conversation?")
-                    .body(torq::agent::FORGET_ASKS)
-                    .primary_action(widget::button::destructive("Forget").on_press(Message::ForgetAnswer(true)))
-                    .secondary_action(widget::button::standard("Cancel").on_press(Message::ForgetAnswer(false)))
-                    .into()
-            });
+            if self.forgetting {
+                return Some(
+                    widget::dialog()
+                        .title("Forget the conversation?")
+                        .body(torq::agent::FORGET_ASKS)
+                        .primary_action(widget::button::destructive("Forget").on_press(Message::ForgetAnswer(true)))
+                        .secondary_action(widget::button::standard("Cancel").on_press(Message::ForgetAnswer(false)))
+                        .into(),
+                );
+            }
+            // Rollback 0: the number of changes it loses is named.
+            if self.discarding {
+                let body = match self.discarded_changes() {
+                    0 => "Every change in your draft is lost. The configuration in effect stays.".to_string(),
+                    1 => "1 change is lost. The configuration in effect stays.".to_string(),
+                    n => format!("{n} changes are lost. The configuration in effect stays."),
+                };
+                return Some(
+                    widget::dialog()
+                        .title("Discard your changes?")
+                        .body(body)
+                        .primary_action(widget::button::destructive("Discard").on_press(Message::DiscardAnswer(true)))
+                        .secondary_action(widget::button::standard("Cancel").on_press(Message::DiscardAnswer(false)))
+                        .into(),
+                );
+            }
+            return None;
         };
         let body = widget::container(widget::scrollable(widget::text::monotext(question.trim_end().to_string()).width(Length::Fill))).max_height(360.0);
         Some(
@@ -814,6 +838,13 @@ impl Settings {
                     line.push_str(&format!(" at {}", app::line(&[self.at.trim()])));
                 }
                 return self.act(At::Draft, line);
+            }
+            Message::Discard => self.discarding = true,
+            Message::DiscardAnswer(yes) => {
+                self.discarding = false;
+                if yes {
+                    return self.act(At::Draft, "rollback 0".into());
+                }
             }
             Message::Compare(n) => {
                 self.comparing = Some(n);
@@ -1189,6 +1220,17 @@ impl Settings {
     fn close_drawer(&mut self) {
         self.selected = None;
         self.set_show_context(false);
+    }
+
+    /// How many lines of the draft's comparison would be lost: the `+`/`-` lines, not a header's.
+    fn discarded_changes(&self) -> usize {
+        match self.outputs.get(COMPARE) {
+            Some(Loaded::Got(text)) => text
+                .lines()
+                .filter(|l| (l.starts_with('+') || l.starts_with('-')) && !l.starts_with("+++") && !l.starts_with("---"))
+                .count(),
+            _ => 0,
+        }
     }
 
     /// A commit landed: what the form held was for that commit, not the next.
@@ -1656,7 +1698,7 @@ impl Settings {
             widget::row::with_capacity(3)
                 .push(widget::button::suggested("Commit…").on_press(Message::Commit))
                 .push(widget::button::standard("Check it builds").on_press(Message::Act(At::Draft, "commit check".into())))
-                .push(widget::button::destructive("Discard my changes").on_press(Message::Act(At::Draft, "rollback 0".into())))
+                .push(widget::button::destructive("Discard my changes").on_press(Message::Discard))
                 .spacing(spacing.space_xs),
         );
         page.push(widget::text::caption("Commit shows you the change, then asks for your approval in COSMIC's own password dialog.")).into()
