@@ -256,6 +256,10 @@ fn describe(entries: &[Entry], e: &Entry) -> (&'static str, String) {
         "secret_set" | "secret_deleted" => ("✓", clean(&e.reason)),
         "secret_shown" => ("⚠", clean(&e.reason)),
         "secret_set_failed" => ("✗", clean(&e.reason)),
+        // A use of a secret is no change of the configuration: its own mark, and its own word (below).
+        "secret_model_key" | "secret_first_use" | "secret_use_approved" | "secret_use_denied" | "secret_use_refused" | "secret_use_timed_out" => {
+            ("⚿", clean(&e.reason))
+        }
         "proposal" => ("·", format!("Proposed, not applied: {}", e.reason)),
         other if e.reason.is_empty() => ("·", other.to_string()),
         _ => ("·", clean(&e.reason)),
@@ -304,6 +308,11 @@ pub struct Row {
     pub text: String,
 }
 
+/// How many rows `rows` would make with no limit: the ledger's changes, a settled proposal counted once.
+pub fn count(entries: &[Entry]) -> usize {
+    entries.iter().filter(|e| !(e.kind == "proposal" && settled(entries, e.seq))).count()
+}
+
 /// The last `limit` changes, oldest first, in local time. A proposal that was applied (or failed) is
 /// folded into its result. Who made a change is said whenever it was not the user — the agent, say — and
 /// a change an agent proposed, or one made from untrusted text, is marked: the log is where a person audits
@@ -323,21 +332,31 @@ pub fn rows(entries: &[Entry], limit: usize, clock: &Clock) -> Vec<Row> {
             };
             let time = local.map(|t| format!("{:02}:{:02}", t.rem_euclid(86_400) / 3600, t.rem_euclid(3600) / 60)).unwrap_or_else(|| "--:--".into());
             let (symbol, text) = describe(entries, e);
-            // Who made it: the person who approved it, else who asked (an agent, the broker on its own).
-            let who = match (&e.approved_by, asked_by(entries, e)) {
+            // Who made it: the person who approved it, else who asked (an agent, the broker on its own, the
+            // model proxy for a key it was given).
+            let mut who = match (&e.approved_by, asked_by(entries, e)) {
                 (Some(p), _) => one_line(p, 16),
                 (None, "user" | "") => String::new(),
                 (None, a) => format!("asked by {}", one_line(a, 16)),
             };
-            Row { day, time, symbol, seq: e.seq, who, undoable: e.kind == "applied" && undone_by(entries, e.seq).is_none() && !rolled_back(entries, e.seq), origin: origin(e.tainted, asked_by(entries, e)), text: one_line(&text, usize::MAX) }
+            if e.kind == "secret_model_key" {
+                if let Some(a) = e.data["asked_by"].as_str().filter(|a| !a.is_empty()) {
+                    who = format!("asked by {}", one_line(a, 16));
+                }
+            }
+            Row { day, time, symbol, seq: e.seq, who, undoable: e.kind == "applied" && undone_by(entries, e.seq).is_none() && !rolled_back(entries, e.seq), origin: origin(e, asked_by(entries, e)), text: one_line(&text, usize::MAX) }
         })
         .collect()
 }
 
 /// What the ledger's mark on an entry (`tainted`) means to a person, by who asked for the change: an agent's
-/// proposal always carries it; anyone else's only where they said it was made from untrusted text.
-fn origin(marked: bool, asked_by: &str) -> Option<&'static str> {
-    match (marked, asked_by) {
+/// proposal always carries it; anyone else's only where they said it was made from untrusted text. A use of a
+/// secret is no proposal at all: it says what it is, whatever its mark.
+fn origin(e: &Entry, asked_by: &str) -> Option<&'static str> {
+    if matches!(e.kind.as_str(), "secret_model_key" | "secret_first_use" | "secret_use_approved" | "secret_use_denied" | "secret_use_refused" | "secret_use_timed_out") {
+        return Some("secret use (not a configuration change)");
+    }
+    match (e.tainted, asked_by) {
         (false, _) => None,
         (true, "agent") => Some("proposed by an agent"),
         (true, _) => Some("made from untrusted text"),
@@ -493,9 +512,26 @@ mod tests {
         // CR and LF are whitespace: collapsed to spaces (one line); ESC is shown, not interpreted.
         assert!(out.contains(r"x \u{1b}[2K#99"), "{out}");
         assert!(out.contains("#48  asked by agent ⚠ proposed by an agent  Proposed"), "who proposed it, and that an agent did: {out}");
-        assert_eq!((origin(false, "agent"), origin(true, "user"), origin(true, "")), (None, Some("made from untrusted text"), Some("made from untrusted text")));
+        let origin_of = |kind: &str, tainted: bool, asked_by: &str| Entry { seq: 1, ts: String::new(), kind: kind.into(), tier: String::new(), actor: asked_by.into(), approved_by: None, tainted, reason: String::new(), data: serde_json::Value::Null };
+        assert_eq!(
+            (origin(&origin_of("applied", false, "agent"), "agent"), origin(&origin_of("applied", true, "user"), "user"), origin(&origin_of("applied", true, ""), "")),
+            (None, Some("made from untrusted text"), Some("made from untrusted text"))
+        );
+        assert_eq!(
+            (origin(&origin_of("secret_first_use", true, "agent"), "agent"), origin(&origin_of("secret_model_key", true, "agent"), "agent")),
+            (Some("secret use (not a configuration change)"), Some("secret use (not a configuration change)"))
+        );
         assert_eq!(clean("a\u{202e}b"), r"a\u{202e}b"); // bidi override
         assert_eq!(clean("plain — text"), "plain — text");
+    }
+
+    /// A use of a secret is no proposal: its own mark, its own word, and who asked for it as the ledger says.
+    #[test]
+    fn a_secret_use_is_marked_and_said_as_a_secret_use() {
+        let text = r#"{"seq":347,"ts":"2026-10-30T12:00:00Z","kind":"secret_model_key","actor":"agent","tainted":true,"tier":"user","reason":"Secret anthropic given to the model proxy for the first time, asked by the model proxy","data":{"asked_by":"torq-model-proxy"}}"#;
+        let l = parse(text).unwrap();
+        let r = rows(&l, 10, &clock());
+        assert_eq!((r[0].symbol, r[0].origin, r[0].who.as_str()), ("⚿", Some("secret use (not a configuration change)"), "asked by torq-model-proxy"), "{:?}", r[0]);
     }
 
     use crate::ui::Ui;

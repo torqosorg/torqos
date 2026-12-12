@@ -41,8 +41,13 @@ pub fn said(e: &anyhow::Error) -> String {
 
 /// The last `limit` changes, oldest first: `show system ledger`'s lines.
 pub fn history(limit: usize) -> Result<Vec<history::Row>> {
+    Ok(history_page(limit)?.0)
+}
+
+/// The last `limit` changes, and how many there are in all (so a page can say what it left out).
+pub fn history_page(limit: usize) -> Result<(Vec<history::Row>, usize)> {
     let entries = crate::read_ledger(&cli())?;
-    Ok(history::rows(&entries, limit, &history::Clock::system()))
+    Ok((history::rows(&entries, limit, &history::Clock::system()), history::count(&entries)))
 }
 
 /// What the running system needs before it is all in use (ADR-049). A restart is almost never one of them: the

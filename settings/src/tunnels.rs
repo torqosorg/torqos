@@ -142,14 +142,14 @@ impl Applet {
         let mut col = widget::column::with_capacity(8).spacing(spacing.space_s).padding(spacing.space_s).width(Length::Fixed(360.0));
         col = col.push(widget::text::heading("SSH tunnels"));
         match &self.tunnels {
-            Err(e) => col = col.push(widget::text::body(format!("The tunnels file is not right: {e}")).width(Length::Fill)),
+            Err(e) => col = col.push(widget::text::body(format!("Tunnels file invalid: {e}")).width(Length::Fill)),
             Ok(file) if file.tunnels.is_empty() && file.wrong.is_empty() && self.adding.is_none() => {
                 col = col.push(widget::text::body("No tunnels yet. Add one, or edit the file.").width(Length::Fill));
             }
             Ok(file) => {
                 // What is wrong in the file first: the rest still works.
                 for (n, why) in &file.wrong {
-                    col = col.push(widget::text::body(format!("{n}: not right, so not started. {why}")).width(Length::Fill));
+                    col = col.push(widget::text::body(format!("{n}: invalid, not started. {why}")).width(Length::Fill));
                 }
                 for c in &file.clashes {
                     col = col.push(widget::text::caption(format!("Only one can be up at a time: {c}.")).width(Length::Fill));
@@ -179,12 +179,12 @@ impl Applet {
         }
         if let Some(f) = &self.adding {
             col = col.push(widget::divider::horizontal::default());
-            col = col.push(widget::text::body("A new tunnel"));
+            col = col.push(widget::text::body("New tunnel"));
             col = col.push(widget::text_input("Name (lower-case, such as work)", &f.name).on_input(Message::Name));
             col = col.push(widget::text_input("Destination: user@host, or a Host of your ssh config", &f.destination).on_input(Message::Destination));
             col = col.push(widget::text_input("SOCKS port here (such as 1080), optional", &f.socks).on_input(Message::Socks));
             col = col.push(widget::text_input("Or a forward: <port> <host>:<port>, optional", &f.local).on_input(Message::Local).on_submit(|_| Message::Save));
-            col = col.push(widget::text::caption("The host's key must already be known: run `ssh <destination>` once in a terminal.").width(Length::Fill));
+            col = col.push(widget::text::caption("The host's key must already be known: run ssh <destination> once in a terminal.").width(Length::Fill));
             col = col.push(
                 widget::row::with_capacity(2)
                     .spacing(spacing.space_xs)
@@ -283,7 +283,7 @@ impl cosmic::Application for Applet {
                 if let Some(f) = &self.adding {
                     let forwards = Self::forwards(f);
                     if forwards.is_empty() {
-                        self.error = Some("Give it a SOCKS port or a forward.".into());
+                        self.error = Some("Set a SOCKS port or a forward.".into());
                         return Task::none();
                     }
                     match tunnels::add_to_file(f.name.trim(), f.destination.trim(), &forwards) {

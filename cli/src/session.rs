@@ -3540,7 +3540,7 @@ mod tests {
         let out = s.exec("request system secret allow gh https api.github.com user dev").unwrap();
         assert_eq!(out, "Changed what dev's secret gh may be used for (change #42).\n");
         let (diff, _, tier, reason, _) = m.commits.borrow().last().unwrap().clone();
-        assert_eq!((tier.as_str(), reason.as_str()), ("user", "Secret gh: may be sent to api.github.com"));
+        assert_eq!((tier.as_str(), reason.as_str()), ("user", "Secret gh may be sent to api.github.com"));
         assert!(diff.contains("+++ b/users/dev/secrets.json") && diff.contains("\"api.github.com\""), "{diff}");
         // What a secret is for comes first; then who.
         let e = format!("{:#}", s.exec("request system secret allow ci agent dev").unwrap_err());

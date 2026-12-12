@@ -175,17 +175,23 @@ impl Settings {
         let said = widget::column::with_capacity(2).width(Length::Fill).push(widget::text::body(g.said(me)));
         let (how, ends) = if with_button { g.ending(me) } else { ("Ended at the top of this page.".to_string(), None) };
         let mut row = vec![said.push(widget::text::caption(how)).into()];
-        if let Some((label, line)) = ends {
-            row.push(widget::button::standard(label).on_press_maybe(self.busy.is_none().then(|| Message::Act(At::Read, line))).into());
+        let mut line = None;
+        if let Some((label, command)) = ends {
+            line = Some(command.clone());
+            row.push(widget::button::standard(label).on_press_maybe(self.busy.is_none().then(|| Message::Act(At::Read, command))).into());
         }
-        settings::item_row(row).into()
+        let mut col = widget::column::with_capacity(2).spacing(cosmic::theme::spacing().space_xxs).push(settings::item_row(row));
+        if let Some(line) = line {
+            col = col.push(widget::text::monotext(format!("torqcli: {line}")));
+        }
+        col.into()
     }
 
     pub(super) fn secrets_page(&self) -> Element<'_, Message> {
         let s = &self.secrets;
         let spacing = cosmic::theme::spacing();
-        let mut page = widget::column::with_capacity(10).spacing(spacing.space_m).push(widget::text::body(
-            "Tokens and SSH keys that a program, or the agent, uses through TorqOS and never reads. Not a password manager: everyday passwords belong in an app made for them.",
+        let mut page = widget::column::with_capacity(10).spacing(spacing.space_m).push(widget::text::caption(
+            "Tokens and SSH keys, used through TorqOS; the program and the agent never read them. Not a password manager: everyday passwords belong in a password app.",
         ));
 
         // What agents are let use without asking, for now. A list that could not be read is said: no allowance
@@ -205,7 +211,7 @@ impl Settings {
         // each with the line that ends it (`Allowed::ending`).
         let mine = app::own_allowed(allowed, me);
         if !mine.is_empty() {
-            let mut section = settings::section().title("What you allowed without asking, for now");
+            let mut section = settings::section().title("Allowed without asking, for now");
             for g in mine {
                 section = section.add(self.allowance(g, true));
             }
@@ -213,10 +219,10 @@ impl Settings {
         }
 
         // The list: what `show system secrets` says of each, and the one the rest of the page is about.
-        let mut list = settings::section().title("The secrets");
+        let mut list = settings::section().title("Secrets");
         match &s.list {
             Loaded::Waiting => list = list.add(waiting()),
-            Loaded::Failed(why) => list = list.add(failed(why)),
+            Loaded::Failed(why) => list = list.add(failed(why, "show system secrets", Message::Refresh)),
             Loaded::Got((secrets, unread)) => {
                 for why in unread {
                     list = list.add(widget::text::caption(format!("Not read: {why}")));
@@ -234,13 +240,13 @@ impl Settings {
         page = page.push(list.add(settings::item::builder("A new secret").description("Named below; it is on this list once it has a value or a use").control(choose(s.chosen.is_none(), None))));
 
         if s.chosen.is_none() {
-            let mut new = settings::section().title("The new secret").add(
+            let mut new = settings::section().title("New secret").add(
                 settings::item::builder("Name").description("Letters, digits, - and _").control(widget::text_input("github-ci", &s.name).on_input(|n| Message::Secrets(Msg::Name(n))).width(Length::Fixed(280.0))),
             );
             new = match &s.me {
                 Some(me) => new.add(
-                    settings::item::builder(format!("One of your own ({me})"))
-                        .description("Yours alone: no password, and no one else sets or reads it. Off: the system's, an administrator's, approved in the dialog.")
+                    settings::item::builder(format!("Scope: User ({me})"))
+                        .description("User: yours alone, no password. System (off): an administrator's, approved in the dialog.")
                         .control(widget::toggler(s.mine).on_toggle(|on| Message::Secrets(Msg::Mine(on)))),
                 ),
                 None => new.add(widget::text::caption("Who you are could not be told (id -un): only the system's secrets can be changed here.")),
@@ -258,17 +264,27 @@ impl Settings {
         // One of torqcli's commands for this secret: what it does, the line itself, and the button that runs it.
         let run = |label: String, words: &[&str], ready: bool| {
             let line = command(words, user);
-            settings::item::builder(label).description(line.clone()).control(widget::button::standard("Run").on_press_maybe(ready.then(|| Message::Act(At::Read, line))))
+            let verb = match words.first().copied() { Some("allow") => "Allow", Some("disallow") => "Revoke", Some("approve") => "Set", _ => "Apply" };
+            let button = widget::button::standard(verb).on_press_maybe(ready.then(|| Message::Act(At::Read, line.clone())));
+            settings::item_row(vec![widget::column::with_capacity(2)
+                .push(widget::text::body(label))
+                .push(widget::text::monotext(format!("torqcli: {line}")))
+                .width(Length::Fill)
+                .into(), button.into()])
         };
 
         let keep = app::keep_label(listed.is_some_and(|x| x.has_value));
         page = page
             .push(
                 settings::section()
-                    .title(format!("The value of {whose}"))
+                    .title("Value".to_string())
                     .add(settings::item::builder("Value").description("Not shown as you type").control(masked(&s.value, Msg::Value)))
                     .add(settings::item::builder("Again").control(masked(&s.again, Msg::Again)))
-                    .add(settings::item::builder(format!("{keep}: encrypted, outside the configuration, never in the history")).description(command(&["set", name], user)).control(widget::button::suggested("Keep").on_press_maybe(named.then_some(Message::Secrets(Msg::Keep))))),
+                    .add(settings::item_row(vec![widget::column::with_capacity(2)
+                        .push(widget::text::body(format!("{keep}: encrypted, outside the configuration, never in the history")))
+                        .push(widget::text::monotext(format!("torqcli: {}", command(&["set", name], user))))
+                        .width(Length::Fill)
+                        .into(), widget::button::suggested("Save value").on_press_maybe(named.then_some(Message::Secrets(Msg::Keep))).into()])),
             )
             .push(widget::text::caption(format!(
                 "What a secret can do at its host is whatever that token or key can do there: give a narrow one (a fine-grained token, a deploy key). A value is never shown here: {}, in a terminal, prints it. A value pasted here stays in the clipboard until something else is copied. A key of several lines is given from its file, in a terminal: request system secret set <name> file <path>.",
@@ -280,13 +296,13 @@ impl Settings {
         // A model's key (ADR-059): for that model alone, so no host is offered beside it.
         let model = listed.and_then(|x| x.model);
         if let Some(p) = model {
-            uses = uses.add(run(format!("{} Stop using it so", app::model_key_said(p, user, me)), &["disallow", name, "model", p.word()], named));
+            uses = uses.add(run(format!("Model key: {}", p.name()), &["disallow", name, "model", p.word()], named));
         }
         for h in listed.iter().flat_map(|x| &x.https) {
-            uses = uses.add(run(format!("Sent to {h} in an HTTPS header. Stop sending it there"), &["disallow", name, "https", h.as_str()], named));
+            uses = uses.add(run(format!("HTTPS header: {h}"), &["disallow", name, "https", h.as_str()], named));
         }
         for h in listed.iter().flat_map(|x| &x.ssh) {
-            uses = uses.add(run(format!("Signs for SSH to {h}. Stop signing for it"), &["disallow", name, "ssh", h.as_str()], named));
+            uses = uses.add(run(format!("SSH signature: {h}"), &["disallow", name, "ssh", h.as_str()], named));
         }
         if listed.is_some_and(|x| x.https.is_empty() && x.ssh.is_empty() && x.model.is_none()) {
             uses = uses.add(widget::text::caption("Nothing yet."));
@@ -297,15 +313,15 @@ impl Settings {
             let kind = listed.and_then(|x| x.kind);
             let (https_offered, ssh_offered) = app::host_uses_offered(kind);
             if https_offered {
-                uses = uses.add(run("Send it to this host, in an HTTPS header (a token)".into(), &["allow", name, "https", host], hosted));
+                uses = uses.add(run(format!("HTTPS header: {host}").into(), &["allow", name, "https", host], hosted));
             }
             if ssh_offered {
-                uses = uses.add(run("Sign for SSH to this host (an SSH key)".into(), &["allow", name, "ssh", host], hosted));
+                uses = uses.add(run(format!("SSH signature: {host}").into(), &["allow", name, "ssh", host], hosted));
             }
         }
         if app::model_use_offered(listed) {
             for p in Provider::ALL {
-                uses = uses.add(run(format!("Use it as the {} API key for the agent's model (TorqOS adds it to the agent's requests; the agent never sees it)", p.name()), &["allow", name, "model", p.word()], named));
+                uses = uses.add(run(format!("Model key: {}", p.name()), &["allow", name, "model", p.word()], named));
             }
         }
         page = page.push(uses);
@@ -315,46 +331,46 @@ impl Settings {
             Some(x) => {
                 // A person's own secret: their own agent alone (`agent`, then `user <you>`). A system secret names
                 // each person's agent that may use it (`agent <person>`): yours is offered, anyone else's is typed.
-                let mut agent = settings::section().title("The agent");
+                let mut agent = settings::section().title("Agent access");
                 if user.is_some() {
                     agent = agent.add(if x.agents.is_empty() {
-                        run("The agent may not use it. Let the agent use it, never reading it".into(), &["allow", name, "agent"], named)
+                        run("Agent access".into(), &["allow", name, "agent"], named)
                     } else {
-                        run("The agent may use it, never reading it. Stop the agent using it".into(), &["disallow", name, "agent"], named)
+                        run("Agent access".into(), &["disallow", name, "agent"], named)
                     });
                 } else {
                     for p in &x.agents {
-                        agent = agent.add(run(format!("{p}'s agent may use it, never reading it. Stop it using it"), &["disallow", name, "agent", p.as_str()], named));
+                        agent = agent.add(run(format!("{p}'s agent"), &["disallow", name, "agent", p.as_str()], named));
                     }
                     if let Some(me) = s.me.as_ref().filter(|me| !x.agents.contains(me)) {
-                        agent = agent.add(run("Let your agent use it, never reading it".into(), &["allow", name, "agent", me.as_str()], named));
+                        agent = agent.add(run("Your agent".into(), &["allow", name, "agent", me.as_str()], named));
                     }
-                    agent = agent.add(widget::text::caption(format!("Another person's agent, on the Command Line page: {}", command(&["allow", name, "agent", "<person>"], None))));
+                    agent = agent.add(widget::text::caption(format!("Another person's agent, on the Console page: {}", command(&["allow", name, "agent", "<person>"], None))));
                 }
                 // A model's key is never asked about (ADR-059): no choice to offer, only what happens.
                 if x.model.is_some() {
                     page = page.push(agent).push(widget::text::caption(
-                        "No one is asked before the agent's model is sent it: TorqOS adds it to each request the agent makes of its model, only to that model's service and only in its API key's header, and the agent never sees it. Each request is in the agent's activity (show system agent activity). A Claude Code signed in with its own account uses that instead.",
+                        "The model key needs no approval: the proxy adds it to each request to that model's service only. The agent never sees it. Each request is in Agent Activity (show system agent activity). A Claude Code signed in with its own account uses that instead.",
                     ));
                     return self.delete_section(page, name, user, named, &whose);
                 }
                 // The two choices there are. Asked each time: any secret.
-                let mut approve = settings::section().title("Before the agent uses it");
+                let mut approve = settings::section().title("Approval");
                 approve = if x.approve == Approve::EachUse {
-                    approve.add(settings::item::builder("Ask me each time").description("As it is now").control(widget::text::caption("Now")))
+                    approve.add(settings::item::builder("Approval: each use").description("As it is now").control(widget::text::caption("Now")))
                 } else {
-                    approve.add(run("Ask me each time".into(), &["approve", name, Approve::EachUse.word()], named))
+                    approve.add(run("Approval: each use".into(), &["approve", name, Approve::EachUse.word()], named))
                 };
                 // Never asked: a person's own secret only, theirs to say, with their password. In the destructive
                 // style, set or offered. What giving up the asking means is said once, under whatever offers it.
                 let mut warned = false;
                 if app::without_asking_offered(user, me) {
                     if x.approve == Approve::WithoutAsking {
-                        approve = approve.add(settings::item::builder("Never ask me").description("As it is now").control(widget::text::caption("Now").class(red)));
+                        approve = approve.add(settings::item::builder("Approval: never ask").description("As it is now").control(widget::text::caption("Now").class(red)));
                         approve = approve.add(widget::text::caption(format!("Your agent uses {whose} without asking you: text it has read can make it use the secret. It still goes only to the hosts above."))
                             .class(red));
                     } else {
-                        approve = approve.add(run("Never ask me. Your password is asked".into(), &["approve", name, Approve::WithoutAsking.word()], named));
+                        approve = approve.add(run("Approval: never ask".into(), &["approve", name, Approve::WithoutAsking.word()], named));
                         warned = true;
                     }
                 }
@@ -365,7 +381,7 @@ impl Settings {
                         approve = approve.add(
                             settings::item::builder(format!("{}. Your password is asked", app::Allowance { minutes }.label()))
                                 .description(line.clone())
-                                .control(widget::button::destructive("Run").on_press_maybe(named.then(|| Message::Act(At::Read, line)))),
+                                .control(widget::button::destructive("Allow").on_press_maybe(named.then(|| Message::Act(At::Read, line)))),
                         );
                     }
                     warned = true;
@@ -374,7 +390,7 @@ impl Settings {
                     approve = approve.add(widget::text::caption(app::UNASKED_WARNING).class(red));
                 }
                 page = page.push(agent).push(approve).push(widget::text::caption(format!(
-                    "{} A use that asks waits two minutes for the person whose agent it is: they answer in TorqOS's item in the panel, or in a terminal (show system secrets waiting). With no answer it is refused.",
+                    "{} An asking use waits two minutes for its person. Answer in the panel, or in a terminal: show system secrets waiting. No answer refuses it.",
                     app::WHY_ASKED
                 )));
                 // What lets its uses through without asking, for now: each allowance that covers this secret, and
@@ -389,7 +405,7 @@ impl Settings {
                     page = page.push(section);
                 }
             }
-            None => page = page.push(widget::text::caption("Whether the agent may use it, and when a person is asked first, can be said once it has a use (a host, or a model's key, above).")),
+            None => page = page.push(widget::text::caption("Agent access and approval appear once the secret has a use.")),
         }
 
         self.delete_section(page, name, user, named, &whose)
@@ -403,14 +419,21 @@ impl Settings {
             let spacing = cosmic::theme::spacing();
             let line = command(&["delete", name], user);
             let delete = if s.deleting {
-                settings::item::builder(format!("Really delete {whose}? Its value cannot be brought back")).description(line.clone()).control(
-                    widget::row::with_capacity(2)
-                        .spacing(spacing.space_xs)
-                        .push(widget::button::standard("Keep it").on_press(Message::Secrets(Msg::Deleting(false))))
-                        .push(widget::button::destructive("Delete it").on_press_maybe(named.then(|| Message::Act(At::Read, line)))),
-                )
+                let control = widget::row::with_capacity(2)
+                    .spacing(spacing.space_xs)
+                    .push(widget::button::standard("Cancel").on_press(Message::Secrets(Msg::Deleting(false))))
+                    .push(widget::button::destructive("Delete").on_press_maybe(named.then(|| Message::Act(At::Read, line.clone()))));
+                settings::item_row(vec![widget::column::with_capacity(2)
+                    .push(widget::text::body(format!("Really delete {whose}? Its value cannot be brought back")))
+                    .push(widget::text::monotext(format!("torqcli: {line}")))
+                    .width(Length::Fill)
+                    .into(), control.into()])
             } else {
-                settings::item::builder("Delete its value and its rule").description(line).control(widget::button::destructive("Delete…").on_press_maybe(named.then_some(Message::Secrets(Msg::Deleting(true)))))
+                settings::item_row(vec![widget::column::with_capacity(2)
+                    .push(widget::text::body("Delete value and rule"))
+                    .push(widget::text::monotext(format!("torqcli: {line}")))
+                    .width(Length::Fill)
+                    .into(), widget::button::destructive("Delete…").on_press_maybe(named.then_some(Message::Secrets(Msg::Deleting(true)))).into()])
             };
             page = page.push(settings::section().title("Delete").add(delete));
         }
@@ -426,9 +449,9 @@ fn command(words: &[&str], user: Option<&str>) -> String {
 /// A row's way of being the one the page is about: said, if it is; a button, if it is not.
 fn choose(chosen: bool, which: Option<Which>) -> Element<'static, Message> {
     if chosen {
-        widget::text::caption("Chosen").into()
+        widget::text::caption("Selected").into()
     } else {
-        widget::button::standard("Choose").on_press(Message::Secrets(Msg::Choose(which))).into()
+        widget::button::standard(if which.is_none() { "+ New secret" } else { "Select" }).on_press(Message::Secrets(Msg::Choose(which))).into()
     }
 }
 

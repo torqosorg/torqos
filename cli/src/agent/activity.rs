@@ -48,7 +48,23 @@ fn files(dir: &Path, day: Option<&str>) -> Result<Option<Vec<(String, PathBuf)>>
     let listed = match std::fs::read_dir(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            bail!("your agent's record ({}) cannot be read by you: it is kept for its person alone, and this account is not theirs", dir.display())
+            // The folder is the proxy's, and its person reads it by an access rule: its owner and mode say why
+            // the kernel refused. (A folder made 0700 masks the rule to nothing: its group class is the mask.)
+            let (owner, mode) = match std::fs::metadata(dir) {
+                Ok(m) => {
+                    use std::os::unix::fs::MetadataExt;
+                    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+                    let owner = crate::name_of(&passwd, m.uid()).unwrap_or_else(|| format!("uid {}", m.uid()));
+                    (owner, format!("{:04o}", m.mode() & 0o7777))
+                }
+                Err(_) => ("?".into(), "?".into()),
+            };
+            bail!(
+                "your agent's record ({}) cannot be read by you: permission denied (owner {owner}, mode {mode}). The folder must be the model proxy's, mode 0750, with an access rule for its person (TorqOS's model-proxy module makes it so); a machine updated with that fix, or an administrator's `setfacl -m u:<you>:r-x {}` and `chmod 0750 {}`, corrects it.",
+                dir.display(),
+                dir.display(),
+                dir.display()
+            )
         }
         Err(e) => bail!("your agent's record ({}) cannot be read: {e}", dir.display()),
         Ok(l) => l,
@@ -339,7 +355,21 @@ pub fn short(id: &str) -> String {
 
 /// A day's line for one conversation: when, its id, how many requests, the tokens, the question it began with.
 pub fn day_line(c: &Conversation) -> String {
-    let when = if hm(&c.first) == hm(&c.last) { hm(&c.first) } else { format!("{}–{}", hm(&c.first), hm(&c.last)) };
+    day_line_with(c, hm)
+}
+
+/// `day_line`, with its times of day in the zone `offset` seconds from UTC (TorqOS Settings shows local time;
+/// the record and torqcli's own output keep UTC).
+pub fn day_line_at(c: &Conversation, offset: i64) -> String {
+    let clock = crate::history::Clock { now: 0, offset };
+    day_line_with(c, |t| {
+        let local = crate::history::local_stamp(t, &clock);
+        local.get(11..16).map(str::to_string).unwrap_or_else(|| hm(t))
+    })
+}
+
+fn day_line_with(c: &Conversation, at: impl Fn(&str) -> String) -> String {
+    let when = if at(&c.first) == at(&c.last) { at(&c.first) } else { format!("{}–{}", at(&c.first), at(&c.last)) };
     let id = c.id.as_deref().map(short).unwrap_or_else(|| "(none)".into());
     let mut line = format!("{when:<11}  {id:<8}  {} request{}", c.requests, if c.requests == 1 { "" } else { "s" });
     if c.rewritten > 0 {

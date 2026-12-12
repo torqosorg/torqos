@@ -335,7 +335,7 @@ impl Applet {
         // No button acts in the first moment after what is drawn changed, nor while an answer is on its way.
         let live = self.replying.is_none() && self.asking.takes(n, Instant::now());
         let mut col = widget::column::with_capacity(12).spacing(spacing.space_xs).padding(spacing.space_s).width(Length::Fixed(340.0));
-        col = col.push(widget::text::heading("Your agent asks to use a secret"));
+        col = col.push(widget::text::heading("Secret request"));
         // Always a line, whether or not another use waits: one coming or going moves nothing below it.
         col = col.push(widget::text::caption(d.more));
         for (label, value) in d.facts {
@@ -362,7 +362,7 @@ impl Applet {
             col = col.push(widget::text::caption("Sending your answer…"));
         }
         if self.allowing == Some(n) {
-            col = col.push(widget::text::body("Let your agent use this secret without asking you. Your password is asked first.").width(Length::Fill));
+            col = col.push(widget::text::body("Allow without asking. Your password is required.").width(Length::Fill));
             if let Some(replaces) = d.replaces {
                 col = col.push(widget::text::caption(replaces).width(Length::Fill));
             }
@@ -380,7 +380,7 @@ impl Applet {
             );
             col = col.push(widget::button::destructive("Deny").on_press_maybe(live.then_some(Message::UseReply(n, app::Reply::Deny))));
             if d.deny_session {
-                col = col.push(widget::button::destructive("Deny, and don't ask again this session").on_press_maybe(live.then_some(Message::UseReply(n, app::Reply::DenySession))));
+                col = col.push(widget::button::destructive("Deny for this session").on_press_maybe(live.then_some(Message::UseReply(n, app::Reply::DenySession))));
             }
         }
         self.core.applet.popup_container(col).into()
@@ -399,7 +399,7 @@ impl Applet {
                     .spacing(spacing.space_s)
                     .padding(spacing.space_s)
                     .width(Length::Fixed(340.0))
-                    .push(widget::text::heading("Your agent's use of a secret"))
+                    .push(widget::text::heading("Secret use"))
                     .push(Self::note_line(note))
                     .push(widget::button::standard("OK").on_press(Message::UseNoteRead));
                 return self.core.applet.popup_container(col).into();
@@ -561,7 +561,7 @@ impl cosmic::Application for Applet {
                     let (seq, deadline, left) = (c.seq, c.deadline.clone(), c.at.map(|at| at - self.now));
                     if left.is_some_and(|l| l <= WARN_SECONDS) && self.warned != Some(seq) {
                         self.warned = Some(seq);
-                        notify(format!("Change #{seq} is about to roll back"), format!("Confirm it before {deadline}, or the machine undoes it."), "overview");
+                        notify(format!("Commit #{seq} will roll back"), format!("Confirm before {deadline}, or TorqOS rolls it back."), "overview");
                     }
                 }
             }
@@ -742,14 +742,14 @@ fn running() -> Option<PathBuf> {
 }
 
 /// What the panel says when a try of its own fails, before the reason.
-const UNSAVED: &str = "Your desktop was not saved";
-const UNAPPLIED: &str = "Not put on your desktop";
-const APPS: &str = "Your apps were not brought back";
-const USES_UNREAD: &str = "Could not ask whether your agent waits for your answer";
+const UNSAVED: &str = "Desktop not captured";
+const UNAPPLIED: &str = "Not applied to the desktop";
+const APPS: &str = "Apps not restored";
+const USES_UNREAD: &str = "Secret request: could not reach the broker";
 /// What a notification says when an Ask the agent button opened nothing.
-const AGENT_UNOPENED: &str = "The agent's window did not open";
+const AGENT_UNOPENED: &str = "Agent window did not open";
 /// What a notification says when TorqOS Settings, a log-out or a restart could not be started from the panel.
-const SETTINGS_UNOPENED: &str = "TorqOS could not open that";
+const SETTINGS_UNOPENED: &str = "Could not open it";
 
 /// A program the panel starts that could not start: said in a notification.
 fn told(r: anyhow::Result<()>) {

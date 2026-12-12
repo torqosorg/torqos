@@ -86,14 +86,14 @@ impl Settings {
         if let Some((id, shown)) = &s.open {
             page = page.push(
                 widget::row::with_capacity(2)
-                    .push(widget::button::standard("Back to the days").on_press(Message::Activity(Msg::Back)))
+                    .push(widget::button::standard("‹ Activity").on_press(Message::Activity(Msg::Back)))
                     .push(widget::text::caption(format!("In a terminal: show system agent activity conversation {}", activity::short(id))))
                     .spacing(spacing.space_s)
                     .align_y(cosmic::iced::Alignment::Center),
             );
             return match shown {
                 Loaded::Waiting => page.push(waiting()).into(),
-                Loaded::Failed(why) => page.push(failed(why)).into(),
+                Loaded::Failed(why) => page.push(failed(why, "show system agent activity", Message::Refresh)).into(),
                 Loaded::Got(text) => {
                     let cut = text.len() > CONVERSATION_SHOWN;
                     let mut end = text.len().min(CONVERSATION_SHOWN);
@@ -101,32 +101,34 @@ impl Settings {
                         end -= 1;
                     }
                     page = page.push(widget::text::monotext(text[..end].trim_end().to_string()).width(Length::Fill));
+                    page = page.push(widget::text::caption("The command's own output: its times are UTC."));
                     if cut {
-                        page = page.push(widget::text::body("This is its beginning: the rest is longer than this page draws. In a terminal, the command above shows all of it."));
+                        page = page.push(widget::text::body("The beginning only. The command above shows all of it."));
                     }
                     page.into()
                 }
             };
         }
-        page = page.push(widget::text::body(
-            "What your agent asked its model, what it read (the output of each tool it used) and which sites it asked for, from the record TorqOS keeps of it. Only you can read your agent's record, and an administrator acting as root; your agent cannot read or change it. It holds what your agent read, so it is as private as your files. Times are in UTC.",
+        page = page.push(widget::text::caption(
+            "Agent activity. Every model request, tool output and site reached, from the proxy's record. Readable by you and root; the agent cannot read it. Times: local. Record days and command output: UTC.",
         ));
+        let clock = torq::history::Clock::system();
         let (me, days) = match &s.days {
             None | Some(Loaded::Waiting) => return page.push(waiting()).into(),
-            Some(Loaded::Failed(why)) => return page.push(failed(why)).into(),
+            Some(Loaded::Failed(why)) => return page.push(failed(why, "show system agent activity", Message::Refresh)).into(),
             Some(Loaded::Got(got)) => got,
         };
         let Some(days) = days else {
             return page.push(widget::text::body(activity::no_record(me).trim_end().to_string())).into();
         };
         if days.days.is_empty() {
-            page = page.push(widget::text::body("Your agent's record holds nothing yet."));
+            page = page.push(widget::text::body("No record yet."));
         }
         for day in days.days.iter().take(DAYS_SHOWN) {
             let mut section = settings::section().title(day.day.clone());
             for c in &day.conversations {
                 let open = c.id.clone().map(|id| widget::button::standard("Open").on_press(Message::Activity(Msg::Open(id))));
-                let line = widget::text::body(activity::day_line(c)).width(Length::Fill);
+                let line = widget::text::body(activity::day_line_at(c, clock.offset)).width(Length::Fill);
                 section = section.add(match open {
                     Some(b) => settings::item_row(vec![line.into(), b.into()]),
                     None => settings::item_row(vec![line.into()]),
@@ -134,7 +136,7 @@ impl Settings {
             }
             if !day.sites.is_empty() {
                 let sites = day.sites.iter().map(activity::site_line).collect::<Vec<_>>().join("\n");
-                section = section.add(settings::item_row(vec![widget::column::with_capacity(2).push(widget::text::body("Sites asked for")).push(widget::text::caption(sites)).width(Length::Fill).into()]));
+                section = section.add(settings::item_row(vec![widget::column::with_capacity(2).push(widget::text::body("Sites")).push(widget::text::caption(sites)).width(Length::Fill).into()]));
             }
             for n in &day.notes {
                 section = section.add(settings::item_row(vec![widget::text::caption(n.clone()).width(Length::Fill).into()]));
@@ -149,7 +151,7 @@ impl Settings {
         }
         let unread = days.unread.lines + days.unread.files.len() as u64;
         if unread > 0 {
-            page = page.push(widget::text::caption("Some of the record could not be read: show system agent activity, in a terminal, says what."));
+            page = page.push(widget::text::caption("Some of the record could not be read. show system agent activity says what."));
         }
         page.into()
     }

@@ -347,7 +347,7 @@ fn edit_unchecked(rules: &mut Rules, name: &str, act: &Act, known: &[String]) ->
             }
             r.actors.push(a);
             r.actors.sort();
-            Ok(format!("{} may use it", agent_said(of)))
+            Ok(format!("may be used by {}", agent_said(of)))
         }
         Act::Allow(Grant::Model(p)) => {
             let r = rules.entry(name.into()).or_insert_with(|| Rule::new(Kind::Token));
@@ -363,8 +363,8 @@ fn edit_unchecked(rules: &mut Rules, name: &str, act: &Act, known: &[String]) ->
         Act::Disallow(g) => {
             let r = rules.get_mut(name).with_context(|| format!("secret {name} has no rule"))?;
             let (list, what, said) = match g {
-                Grant::Agent(of) => (&mut r.actors, agent_word(of), format!("{} may no longer use it", agent_said(of))),
-                Grant::Https(h) => (r.https.as_mut().map(|x| &mut x.hosts).with_context(|| format!("secret {name} is sent nowhere"))?, h.clone(), format!("no longer sent to {h}")),
+                Grant::Agent(of) => (&mut r.actors, agent_word(of), format!("may no longer be used by {}", agent_said(of))),
+                Grant::Https(h) => (r.https.as_mut().map(|x| &mut x.hosts).with_context(|| format!("secret {name} is sent nowhere"))?, h.clone(), format!("is no longer sent to {h}")),
                 Grant::Ssh(h) => (r.ssh.as_mut().map(|x| &mut x.hosts).with_context(|| format!("secret {name} signs for nothing"))?, h.clone(), format!("no longer signs for {h}")),
                 // Not a list: the one model whose key it is.
                 Grant::Model(p) => {
@@ -396,13 +396,13 @@ fn edit_unchecked(rules: &mut Rules, name: &str, act: &Act, known: &[String]) ->
             let r = rules.get_mut(name).ok_or_else(first)?;
             r.approve = *a;
             Ok(match a {
-                Approve::EachUse => "you are asked each time the agent uses it".into(),
-                Approve::WithoutAsking => "THE AGENT USES IT WITHOUT ASKING YOU, whatever it has read (it asks your password)".into(),
+                Approve::EachUse => "is used only with your yes, each time the agent asks".into(),
+                Approve::WithoutAsking => "is used by the agent WITHOUT ASKING YOU, whatever it has read (it asks your password)".into(),
             })
         }
         Act::Delete => {
             rules.remove(name).context("no rule")?;
-            Ok("its rule removed".into())
+            Ok("has no rule any more".into())
         }
         Act::Set | Act::SetFile(_) | Act::Show => bail!("not a change of the rules"),
     }
@@ -446,9 +446,9 @@ pub fn change(machine: &dyn Machine, repo: &Repo, name: &str, user: Option<&str>
     let scratch = crate::scratch_dir()?;
     let diff = crate::candidate::unified_diff_bytes(scratch.path(), &[(path, old.as_deref(), new.as_deref().map(str::as_bytes))])?;
     let tier = if user.is_some() { "user" } else { "system" };
-    let mut reason = format!("Secret {name}: {what}");
+    let mut reason = format!("Secret {name} {what}");
     if user.is_none() {
-        reason = format!("The system's secret {name}: {what}");
+        reason = format!("The system's secret {name} {what}");
     }
     machine.commit(&diff, &head, tier, &reason, None)
 }
@@ -700,7 +700,7 @@ mod tests {
     fn a_grant_to_an_agent_says_whose() {
         let mut r = Rules::new();
         edit(&mut r, "ci", &Act::Allow(Grant::Https("api.github.com".into()))).unwrap();
-        assert_eq!(edit(&mut r, "ci", &Act::Allow(Grant::Agent(Some("dev".into())))).unwrap(), "dev's agent (torq-agent-dev) may use it");
+        assert_eq!(edit(&mut r, "ci", &Act::Allow(Grant::Agent(Some("dev".into())))).unwrap(), "may be used by dev's agent (torq-agent-dev)");
         assert_eq!(r["ci"].actors, ["torq-agent-dev"]);
         assert!(edit(&mut r, "ci", &Act::Allow(Grant::Agent(Some("dev".into())))).is_err(), "already");
         assert_eq!(Act::Allow(Grant::Agent(Some("dev".into()))).rest(), " agent dev");
