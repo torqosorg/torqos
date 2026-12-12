@@ -355,7 +355,21 @@ pub fn short(id: &str) -> String {
 
 /// A day's line for one conversation: when, its id, how many requests, the tokens, the question it began with.
 pub fn day_line(c: &Conversation) -> String {
-    let when = if hm(&c.first) == hm(&c.last) { hm(&c.first) } else { format!("{}–{}", hm(&c.first), hm(&c.last)) };
+    day_line_with(c, hm)
+}
+
+/// `day_line`, with its times of day in the zone `offset` seconds from UTC (TorqOS Settings shows local time;
+/// the record and torqcli's own output keep UTC).
+pub fn day_line_at(c: &Conversation, offset: i64) -> String {
+    let clock = crate::history::Clock { now: 0, offset };
+    day_line_with(c, |t| {
+        let local = crate::history::local_stamp(t, &clock);
+        local.get(11..16).map(str::to_string).unwrap_or_else(|| hm(t))
+    })
+}
+
+fn day_line_with(c: &Conversation, at: impl Fn(&str) -> String) -> String {
+    let when = if at(&c.first) == at(&c.last) { at(&c.first) } else { format!("{}–{}", at(&c.first), at(&c.last)) };
     let id = c.id.as_deref().map(short).unwrap_or_else(|| "(none)".into());
     let mut line = format!("{when:<11}  {id:<8}  {} request{}", c.requests, if c.requests == 1 { "" } else { "s" });
     if c.rewritten > 0 {

@@ -1768,6 +1768,7 @@ impl Settings {
         }
         let mut page = widget::column::with_capacity(days.len() + 1).spacing(spacing.space_l);
         page = page.push(widget::text::body("Every change this machine has been through. Choose one to see exactly what it did."));
+        page = page.push(widget::text::caption("Times are local; the ledger's own times are UTC."));
         for (day, list) in days {
             let mut section = settings::section().title(day);
             for r in list {
@@ -2112,9 +2113,10 @@ impl Settings {
         if self.github.is_some() && self.gh_repo.is_some() && self.gh_repo == connected {
             page = page.push(settings::section().title("One step left").add(settings::item::builder("Give the repository this machine's key").description("TorqOS Settings adds it for you: only this machine, and only this repository").control(widget::button::suggested("Finish").on_press(Message::GhFinish))));
         }
-        // The command's own lines, as it prints them: never wrapped (a wrapped indent reads as prose).
-        let blob = widget::scrollable::horizontal(widget::text::monotext(status.trim_end().to_string()));
+        // The command's own lines, as it prints them, with the one time in them in local time (UTC stays in parentheses): never wrapped (a wrapped indent reads as prose).
+        let blob = widget::scrollable::horizontal(widget::text::monotext(remote_local(status)));
         page = page.push(settings::section().title("This machine's repository").add(settings::item_row(vec![blob.into()])));
+        page = page.push(widget::text::caption("Times are local; the command's own output is UTC, which is in parentheses."));
         let mut key = settings::section().title("This machine's key");
         key = key.add(settings::item::builder("Lets this machine, and only it, write to this one repository").control(widget::button::standard("Show key").on_press(Message::ShowKey)));
         key = key.add(settings::item_row(vec![cli_caption("request system remote key")]));
@@ -2483,6 +2485,24 @@ fn note(text: &str, is_failure: bool) -> Element<'static, Message> {
 /// Text torqcli wrote for a terminal: its backticks mark code there, and a window draws no such mark.
 fn plain(text: &str) -> String {
     text.replace('`', "")
+}
+
+/// `show system remote`, with its `Last push` time in local time (and the command's own UTC time beside it).
+fn remote_local(status: &str) -> String {
+    let clock = torq::history::Clock::system();
+    status
+        .lines()
+        .map(|l| {
+            let Some(rest) = l.strip_prefix("  Last push: ") else { return l.to_string() };
+            match rest.split_once(", ") {
+                Some((ts, tail)) if ts.ends_with('Z') && ts.contains('T') => {
+                    format!("  Last push: {} local ({ts}), {tail}", torq::history::local_stamp(ts, &clock))
+                }
+                _ => l.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn waiting() -> Element<'static, Message> {

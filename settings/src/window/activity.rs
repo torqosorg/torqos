@@ -101,6 +101,7 @@ impl Settings {
                         end -= 1;
                     }
                     page = page.push(widget::text::monotext(text[..end].trim_end().to_string()).width(Length::Fill));
+                    page = page.push(widget::text::caption("The command's own output: its times are UTC."));
                     if cut {
                         page = page.push(widget::text::body("This is its beginning: the rest is longer than this page draws. In a terminal, the command above shows all of it."));
                     }
@@ -109,8 +110,9 @@ impl Settings {
             };
         }
         page = page.push(widget::text::body(
-            "What your agent asked its model, what it read (the output of each tool it used) and which sites it asked for, from the record TorqOS keeps of it. Only you can read your agent's record, and an administrator acting as root; your agent cannot read or change it. It holds what your agent read, so it is as private as your files. Times are in UTC.",
+            "What your agent asked its model, what it read (the output of each tool it used) and which sites it asked for, from the record TorqOS keeps of it. Only you can read your agent's record, and an administrator acting as root; your agent cannot read or change it. It holds what your agent read, so it is as private as your files. Times of day are yours (local); the record's days and the command's own output are UTC.",
         ));
+        let clock = torq::history::Clock::system();
         let (me, days) = match &s.days {
             None | Some(Loaded::Waiting) => return page.push(waiting()).into(),
             Some(Loaded::Failed(why)) => return page.push(failed(why)).into(),
@@ -126,7 +128,7 @@ impl Settings {
             let mut section = settings::section().title(day.day.clone());
             for c in &day.conversations {
                 let open = c.id.clone().map(|id| widget::button::standard("Open").on_press(Message::Activity(Msg::Open(id))));
-                let line = widget::text::body(activity::day_line(c)).width(Length::Fill);
+                let line = widget::text::body(activity::day_line_at(c, clock.offset)).width(Length::Fill);
                 section = section.add(match open {
                     Some(b) => settings::item_row(vec![line.into(), b.into()]),
                     None => settings::item_row(vec![line.into()]),
