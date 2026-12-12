@@ -414,8 +414,8 @@ impl cosmic::Application for Settings {
             sys_tabs.activate(backup);
         }
         let mut diff_tabs = SingleSelectModel::default();
-        diff_tabs.insert().text("What changed").data(DiffTab::Plain).activate();
-        diff_tabs.insert().text("Exact files").data(DiffTab::Files);
+        diff_tabs.insert().text("Settings").data(DiffTab::Plain).activate();
+        diff_tabs.insert().text("Files").data(DiffTab::Files);
         let mut app_tabs = SingleSelectModel::default();
         app_tabs.insert().text("Apps").data(AppTab::Apps).activate();
         app_tabs.insert().text("Command-line tools").data(AppTab::Tools);
@@ -1801,7 +1801,7 @@ impl Settings {
             Loaded::Got(got) => got,
         };
         if rows.is_empty() {
-            return widget::text::body("Nothing has changed yet.").into();
+            return widget::text::body("No changes yet.").into();
         }
         let spacing = cosmic::theme::spacing();
         // Newest first, a section per day; each change as `show system ledger` says it.
@@ -1813,8 +1813,8 @@ impl Settings {
             }
         }
         let mut page = widget::column::with_capacity(days.len() + 1).spacing(spacing.space_l);
-        page = page.push(widget::text::caption("Every change this machine has been through. Choose one to see exactly what it did."));
-        page = page.push(widget::text::caption("Times are local; the ledger's own times are UTC."));
+        page = page.push(widget::text::caption("The ledger. Every change this machine has been through. Choose one to see its diff."));
+        page = page.push(widget::text::caption("Times: local. The ledger's own output: UTC."));
         for (day, list) in days {
             let mut section = settings::section().title(day);
             for r in list {
@@ -1840,7 +1840,7 @@ impl Settings {
             _ => None,
         };
         let mut page = widget::column::with_capacity(5).spacing(spacing.space_m);
-        page = page.push(widget::button::text("‹ History").on_press(Message::Back));
+        page = page.push(widget::button::text("‹ Ledger").on_press(Message::Back));
         let Some(r) = row else { return page.push(waiting()).into() };
         page = page.push(widget::text::title3(r.text.clone()));
         let mut detail = format!("#{} · {} {}", r.seq, r.day, r.time);
@@ -1852,18 +1852,18 @@ impl Settings {
         }
         page = page.push(widget::text::caption(detail));
         if r.undoable {
-            page = page.push(widget::button::standard("Undo this change…").on_press(Message::Act(At::Read, format!("request system revert {}", r.seq))));
+            page = page.push(widget::button::standard("Revert change…").on_press(Message::Act(At::Read, format!("request system revert {}", r.seq))));
             page = page.push(cli_caption(&format!("request system revert {}", r.seq)));
         }
         let Some((older, newer)) = self.change_configurations() else {
-            return page.push(widget::text::body("This entry made no new configuration: there is nothing to compare.")).into();
+            return page.push(widget::text::body("This entry made no new generation, so there is no diff.")).into();
         };
         let plain = format!("show system rollback {older} compare {newer}");
         let tab = self.diff_tabs.active_data::<DiffTab>().copied().unwrap_or(DiffTab::Plain);
         page = page.push(widget::tab_bar::horizontal(&self.diff_tabs).on_activate(Message::DiffTab));
         page.push(match tab {
             DiffTab::Plain => match self.outputs.get(&plain) {
-                Some(Loaded::Got(t)) if t.starts_with("No differences") => Element::from(widget::text::body("No settings changed: this change moved the software (TorqOS or NixOS). Exact files shows how.")),
+                Some(Loaded::Got(t)) if t.starts_with("No differences") => Element::from(widget::text::body("No setting changed: this commit moved the software. Files shows how.")),
                 _ => self.diff(&plain),
             },
             DiffTab::Files => self.diff(&format!("{plain} | display diff")),
@@ -1877,7 +1877,9 @@ impl Settings {
         match &self.proposals {
             Loaded::Waiting => page = page.push(waiting()),
             Loaded::Failed(why) => page = page.push(failed(why, "show system proposals", Message::Refresh)),
-            Loaded::Got(list) if list.is_empty() => page = page.push(widget::text::body("No proposals are waiting. When the agent proposes a change, you review it here.")),
+            Loaded::Got(list) if list.is_empty() => {
+                page = page.push(widget::text::body("No proposals waiting.")).push(cli_caption("show system proposals"));
+            }
             Loaded::Got(list) => {
                 let mut section = settings::section().title("Waiting for you");
                 for p in list {
@@ -1948,7 +1950,7 @@ impl Settings {
         if let Some(line) = decline {
             page = page.push(cli_caption(&line));
         }
-        page = page.push(widget::text::heading("What it does"));
+        page = page.push(widget::text::heading("Diff"));
         page.push(self.diff(&format!("proposal {seq}"))).into()
     }
 
