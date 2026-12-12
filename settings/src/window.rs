@@ -2326,6 +2326,7 @@ fn change(r: &Row) -> Element<'_, Message> {
         "⚠" => ("dialog-warning-symbolic", Colour::Warn),
         "↶" => ("edit-undo-symbolic", Colour::Plain),
         "↺" => ("view-refresh-symbolic", Colour::Plain),
+        "⚿" => ("dialog-password-symbolic", Colour::Plain),
         _ => ("media-record-symbolic", Colour::Plain),
     };
     let mut detail = r.time.clone();
