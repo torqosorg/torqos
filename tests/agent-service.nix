@@ -289,12 +289,40 @@ pkgs.testers.runNixOSTest {
     def prop(name):
         return machine.succeed(f"systemctl show -P {name} {unit}").strip()
 
-    def sent():
-        """Every request the model's service was sent."""
-        return [json.loads(l) for l in internet.succeed("cat /tmp/model-requests 2>/dev/null || true").splitlines()]
+    def _log_bytes():
+        """The model's log's size on `internet`: the console carries a line, not the file."""
+        return int(internet.succeed("cat /tmp/model-requests 2>/dev/null | wc -c || true").strip() or 0)
+
+    def sent_count():
+        """How many requests the model's service was sent. Only the count crosses the console."""
+        return int(internet.succeed("cat /tmp/model-requests 2>/dev/null | wc -l || true").strip() or 0)
+
+    def sent_last():
+        """The last request the model's service was sent, whole. The console has dropped part of a large file
+        under load, so what came back is checked against the record's length, and a short read is tried again."""
+        text = ""
+        for _ in range(5):
+            size = int(internet.succeed("tail -n 1 /tmp/model-requests 2>/dev/null | wc -c || true").strip() or 0)
+            text = internet.succeed("tail -n 1 /tmp/model-requests 2>/dev/null || true")
+            if len(text.encode()) == size:
+                try:
+                    return json.loads(text)
+                except ValueError:
+                    pass
+            time.sleep(1)
+        raise AssertionError(f"the model's last request could not be read whole ({size} bytes): {text!r}")
 
     def sent_text():
-        return internet.succeed("cat /tmp/model-requests 2>/dev/null || true")
+        """Everything the model's service was sent, whole, for the words no request may carry. The file stays
+        on `internet` and grows to hundreds of KB; its length is checked, and a short read tried again."""
+        text = ""
+        for _ in range(5):
+            size = _log_bytes()
+            text = internet.succeed("cat /tmp/model-requests 2>/dev/null || true")
+            if len(text.encode()) == size:
+                return text
+            time.sleep(1)
+        raise AssertionError(f"the model's log came back short: {len(text.encode())} of {size} bytes")
 
     def records(who):
         return [json.loads(l) for l in machine.succeed(f"cat {record}/{who}/*.jsonl 2>/dev/null || true").splitlines()]
@@ -381,7 +409,7 @@ pkgs.testers.runNixOSTest {
         out, err = ask("hello", ok=False)
         assert "request system secret set anthropic user alice" in err, err
         assert "Hello" not in out, out
-        assert sent() == [], "the model's service was sent nothing"
+        assert sent_count() == 0, "the model's service was sent nothing"
         last = lines("alice")[-1]
         assert last["outcome"] == "no-key" and last["agent"] == "torq-agent-alice" and re.fullmatch(r"torq-[0-9]+-1", last["session"]), last
         machine.wait_until_succeeds(f"systemctl is-active {unit}")
@@ -398,7 +426,7 @@ pkgs.testers.runNixOSTest {
     with subtest("torq ask: alice's agent answers her through the proxy, which adds the key; the agent never sees it"):
         out, _ = ask("hello")
         assert out.strip() == "Hello alice.", out
-        got = sent()[-1]
+        got = sent_last()
         assert got["path"] == "/v1/messages" and got["keys"] == [key] and got["authorization"] is None and got["version"] == "2023-06-01", got
         assert re.fullmatch(r"torq-[0-9]+-1", got["session"]), got
         body = got["body"]
@@ -428,18 +456,18 @@ pkgs.testers.runNixOSTest {
         assert out.strip() == "You said hello.", out
         assert machine.succeed(f"stat -c %a:%U {mem} {mem}/history.json").split() == ["700:torq-agent-alice", "600:torq-agent-alice"]
         kept = json.loads(machine.succeed(f"cat {mem}/history.json"))
-        assert kept["questions"] == 5 and kept["session_id"] == sent()[-1]["session"], kept
+        assert kept["questions"] == 5 and kept["session_id"] == sent_last()["session"], kept
         # A program run as the agent (torq agent run) does not see it.
         as_user("alice", f"torq agent run -- cat {mem}/history.json", ok=False)
         assert as_user("alice", "torq agent run -- ls -A /var/lib/torq-agent-memory").strip() == ""
         assert raw("alice", {"type": "status"}) == status(False, 5, 1)
-        first = sent()[-1]["session"]
+        first = sent_last()["session"]
         out = as_user("alice", "torq ask --forget")
         assert out.strip() == "The conversation is deleted. Your next question starts a new one.", out
         machine.fail(f"test -e {mem}/history.json")
         answers("remember?", "I remember nothing.")
-        assert sent()[-1]["body"]["messages"] == [{"role": "user", "content": "remember?"}], "nothing of the old conversation is sent"
-        assert sent()[-1]["session"] != first and sent()[-1]["session"].endswith("-2"), sent()[-1]["session"]
+        assert sent_last()["body"]["messages"] == [{"role": "user", "content": "remember?"}], "nothing of the old conversation is sent"
+        assert sent_last()["session"] != first and sent_last()["session"].endswith("-2"), sent_last()["session"]
         assert raw("alice", {"type": "status"}) == status(False, 1, 2)
         assert machine.succeed(f"cat {mem}/generation").strip() == "2"
         ask("hello")
@@ -594,8 +622,8 @@ pkgs.testers.runNixOSTest {
         machine.succeed("su - alice -c 'tmux send-keys -t yes y Enter'")
         pane_says("yes", "exit=0")
         assert "Read: NOTES-SECRET-4711" in pane("yes"), pane("yes")
-        results = [b for b in sent()[-1]["body"]["messages"][-1]["content"] if b.get("type") == "tool_result"]
-        assert results and "NOTES-SECRET-4711" in results[-1]["content"], sent()[-1]
+        results = [b for b in sent_last()["body"]["messages"][-1]["content"] if b.get("type") == "tool_result"]
+        assert results and "NOTES-SECRET-4711" in results[-1]["content"], sent_last()
         # An edit, with her yes: made by her own program, as her.
         in_tmux("edit", "edit: ~/notes.txt | NOTES-SECRET | EDITED-NOTES")
         pane_says("edit", "Allow? [y/N]")
@@ -692,7 +720,7 @@ pkgs.testers.runNixOSTest {
         # bob's own agent is his, and runs as his agent account.
         answers("hello", "Hello bob.", user="bob")
         assert machine.succeed("ps -o user= -p $(systemctl show -P MainPID torq-agent@bob.service)").strip() == "torq-agent-bob"
-        assert lines("bob")[-1]["agent"] == "torq-agent-bob" and sent()[-1]["keys"] == [key]
+        assert lines("bob")[-1]["agent"] == "torq-agent-bob" and sent_last()["keys"] == [key]
         machine.succeed("systemctl stop torq-agent@bob.service")
 
     with subtest("Ctrl-C stops the answer: all of it, a program in a session of its own and one out of sight; the service stays, and the conversation"):
@@ -758,7 +786,7 @@ pkgs.testers.runNixOSTest {
         out = as_user("alice", "torq agent instructions")
         assert f"Instructions for your agent: {instr}" in out and "None yet. `torq agent instructions edit`" in out, out
         answers("instructions?", "No instructions.")
-        assert "[Standing instructions" not in sent()[-1]["body"]["system"]
+        assert "[Standing instructions" not in sent_last()["body"]["system"]
         # She writes some. The file is hers, in a hidden folder of her home: her agent cannot write it, from its
         # account, from inside its sandbox, or through its service.
         as_user("alice", f"mkdir -p ~/.config/torq && printf 'Always answer in German.\\n' > {instr}")
@@ -770,7 +798,7 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed(f"cat {instr}") == "Always answer in German.\n"
         # The next question brings them: in the system prompt, under the line that says whose words they are.
         answers("instructions?", "Told: Always answer in German.")
-        assert sent()[-1]["body"]["system"].endswith("\n\n[Standing instructions from the person this agent works for]\nAlways answer in German."), sent()[-1]["body"]["system"]
+        assert sent_last()["body"]["system"].endswith("\n\n[Standing instructions from the person this agent works for]\nAlways answer in German."), sent_last()["body"]["system"]
         # On no command line of any process of the machine, nor in the journal.
         lines_ = machine.succeed("for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null || true; echo; done")
         assert "answer in German" not in lines_
@@ -865,9 +893,9 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"systemctl stop {unit}")
         machine.succeed("nft delete table inet torq_agents")
         machine.succeed("systemctl is-active torq-agent-network.service")
-        before = len(sent())
+        before = sent_count()
         ask("hello", ok=False)
-        assert len(sent()) == before, "nothing asked of the model"
+        assert sent_count() == before, "nothing asked of the model"
         assert prop("ActiveState") != "active"
         assert "not in place" in machine.succeed(f"journalctl -u {unit} --no-pager"), "the reason, said in its journal"
         machine.succeed("systemctl reload torq-agent-network.service")
