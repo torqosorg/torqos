@@ -97,6 +97,18 @@
     ],
     [
       "systemd",
+      "user",
+      "services",
+      "torq-*"
+    ],
+    [
+      "systemd",
+      "user",
+      "sockets",
+      "torq-*"
+    ],
+    [
+      "systemd",
       "sockets",
       "torq-*"
     ],
