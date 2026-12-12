@@ -79,6 +79,9 @@
         ];
         torq.desktop.cosmicNixpkgs = nixpkgs-cosmic;
         torq.agent.microvmModule = microvm.nixosModules.microvm;
+        # The project VMs' guest (modules/agent-guest.nix): nixpkgs' own evaluator, from this flake's nixpkgs, so the
+        # guest is the host's and nothing here reaches nixpkgs' tree by `pkgs.path` (ADR-039, the `free` check).
+        torq.agent.nixosSystem = lib.mkDefault nixpkgs.lib.nixosSystem;
         torq.desktop.settingsPackage = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.torq-settings;
         torq.broker.package =
           lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.torq-broker;

@@ -91,7 +91,9 @@ let
     environment.systemPackages = with pkgs; [ git coreutils bashInteractive socat ];
     documentation.enable = false;
   };
-  guest = import (pkgs.path + "/nixos/lib/eval-config.nix") { system = null; modules = [ guestModule ] ++ cfg.guestModules; };
+  # The guest's own NixOS, from the evaluator the flake hands over (its nixpkgs, the host's), so that this module
+  # reaches no nixpkgs of its own: what the `free` check would miss (ADR-039).
+  guest = cfg.nixosSystem { modules = [ guestModule ] ++ cfg.guestModules; };
   g = guest.config;
 in
 {
@@ -99,6 +101,12 @@ in
     type = lib.types.deferredModule;
     internal = true;
     description = "microvm.nix's guest module (set by the TorqOS flake).";
+  };
+
+  options.torq.agent.nixosSystem = lib.mkOption {
+    type = lib.types.functionTo lib.types.raw;
+    internal = true;
+    description = "How a project VM's guest system is evaluated (set by the TorqOS flake): the host's nixpkgs, not a second one (ADR-039).";
   };
 
   options.torq.agent.guestModules = lib.mkOption {
