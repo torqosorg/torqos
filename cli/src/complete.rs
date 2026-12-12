@@ -508,7 +508,7 @@ mod tests {
         assert_eq!(tab(&op("request system secret", "de")).len(), 2, "delete and deny");
         // No word of help here asks a person to reason about what the agent's program is: why they are asked is
         // said once, where the choice is made, and the choices say what they do.
-        assert!(help("request system secret", "approve").contains("TorqOS cannot see what your agent has read (a web page or a log line can carry instructions meant for it)"));
+        assert!(help("request system secret", "approve").contains("Your agent reads text from elsewhere"));
         for (line, word) in [("request system secret", "approve"), ("request system secret", "allow"), ("request system secret approve gh", "each-use"), ("request system secret approve gh", "without-asking"), ("request system secret allow gh", "for")] {
             let h = help(line, word);
             assert!(!h.contains("taint") && !h.contains("untrusted text") && !h.contains("session"), "{word}: {h}");

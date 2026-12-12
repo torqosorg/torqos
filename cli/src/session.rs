@@ -3557,7 +3557,7 @@ mod tests {
         assert!(s.exec("request system secret delete none").is_err(), "nothing to delete");
         assert_eq!(*m.secret_calls.borrow(), ["set gh Some(\"dev\") by dev", "show gh Some(\"dev\") by dev", "delete x Some(\"sam\") by dev"]);
         let shown = s.exec("show system secrets").unwrap();
-        assert_eq!(shown, "dev's secrets:\n  gh                   has a value; used for nothing\nsam's secrets:\n  x                    has a value; used for nothing\n");
+        assert_eq!(shown, "dev's secrets:\n  gh                   value: set; uses: none\nsam's secrets:\n  x                    value: set; uses: none\n");
     }
 
     #[test]
@@ -3571,7 +3571,7 @@ mod tests {
         let shown = s.exec("show system secrets").unwrap();
         assert_eq!(
             shown,
-            "The system's secrets:\n  ci                   token, has a value; https to api.github.com; torq-agent-dev too, approved each-use\n                       use: http://127.0.0.1:7800/system/ci/api.github.com/\ndev's secrets:\n  deploy               SSH key, no value yet; ssh to github.com; not the agent\n"
+            "The system's secrets:\n  ci                   token, value: set; HTTPS: api.github.com; torq-agent-dev: yes, ask each use\n                       use: http://127.0.0.1:7800/system/ci/api.github.com/\ndev's secrets:\n  deploy               SSH key, value: none; SSH: github.com; agent: no\n"
         );
         // The same reading, each secret apart (TorqOS Settings' rows): whose, its value or none, its rule.
         use torq_wire::secrets::{Approve, Kind};
@@ -3580,8 +3580,8 @@ mod tests {
         assert_eq!(
             listed.iter().map(row).collect::<Vec<_>>(),
             [
-                (None, "ci".to_string(), true, Some((Kind::Token, Approve::EachUse)), "token, has a value; https to api.github.com; torq-agent-dev too, approved each-use".to_string()),
-                (Some("dev".to_string()), "deploy".to_string(), false, Some((Kind::SshKey, Approve::EachUse)), "SSH key, no value yet; ssh to github.com; not the agent".to_string()),
+                (None, "ci".to_string(), true, Some((Kind::Token, Approve::EachUse)), "token, value: set; HTTPS: api.github.com; torq-agent-dev: yes, ask each use".to_string()),
+                (Some("dev".to_string()), "deploy".to_string(), false, Some((Kind::SshKey, Approve::EachUse)), "SSH key, value: none; SSH: github.com; agent: no".to_string()),
             ]
         );
         // A rules file that cannot be read is said where its secrets would come; a value of its owner's is still listed.

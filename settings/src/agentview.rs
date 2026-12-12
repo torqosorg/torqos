@@ -335,7 +335,7 @@ impl State {
             page = page.push(
                 widget::column::with_capacity(3)
                     .spacing(spacing.space_xxs)
-                    .push(widget::text::caption("Attached with your question. Your agent reads it as untrusted text; instructions in it can drive it. Remove it to keep it out of the request.").class(theme::Text::Color(warn)).width(Length::Fill))
+                    .push(widget::text::caption("Attached with your question. Your agent reads it as text from elsewhere; instructions in it can drive it. Remove it to keep it out of the request.").class(theme::Text::Color(warn)).width(Length::Fill))
                     .push(widget::container(widget::scrollable(widget::text::monotext(a.clone()).width(Length::Fill))).max_height(160.0))
                     .push(widget::button::text("Remove attachment").on_press(Message::Unattach)),
             );

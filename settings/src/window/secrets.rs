@@ -350,7 +350,7 @@ impl Settings {
                 // A model's key is never asked about (ADR-059): no choice to offer, only what happens.
                 if x.model.is_some() {
                     page = page.push(agent).push(widget::text::caption(
-                        "The model key needs no approval: the proxy adds it to each request to that model's service only. The agent never sees it. Each request is in Agent Activity (show system agent activity). A Claude Code signed in with its own account uses that instead.",
+                        "The model key needs no approval: the proxy adds it to each request to that model's service only. The agent never sees it. Each request is in Agent Activity (show system agent activity). A model key is for TorqOS's agent alone.",
                     ));
                     return self.delete_section(page, name, user, named, &whose);
                 }

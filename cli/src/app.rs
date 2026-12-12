@@ -813,7 +813,7 @@ mod secret_tests {
         rule.actors = vec![AGENT.into()];
         rule.approve = Approve::WithoutAsking;
         let s = secret_of(crate::secrets::Listed { owner: Some("dev".into()), name: "gh".into(), has_value: true, rule: Some(rule) });
-        assert_eq!(s.said, "token, has a value; https to api.github.com, uploads.github.com; the agent too, approved without-asking [!! NEVER ASKS YOU]");
+        assert_eq!(s.said, "token, value: set; HTTPS: api.github.com, uploads.github.com; agent: yes, never ask");
         assert_eq!((s.name.as_str(), s.user.as_deref(), s.has_value, s.kind), ("gh", Some("dev"), true, Some(Kind::Token)));
         assert_eq!((s.https, s.ssh, s.agents, s.approve), (vec!["api.github.com".to_string(), "uploads.github.com".to_string()], vec![], vec!["dev".to_string()], Approve::WithoutAsking));
         let mut rule = Rule::new(Kind::SshKey);
@@ -826,7 +826,7 @@ mod secret_tests {
         assert_eq!(s.agents, vec!["alice".to_string(), "bob".to_string()]);
         // A value with no rule yet: nothing says what it is.
         let s = secret_of(crate::secrets::Listed { owner: None, name: "new".into(), has_value: true, rule: None });
-        assert_eq!((s.said.as_str(), s.kind, s.agents), ("has a value; used for nothing", None, Vec::<String>::new()));
+        assert_eq!((s.said.as_str(), s.kind, s.agents), ("value: set; uses: none", None, Vec::<String>::new()));
     }
 }
 
@@ -893,7 +893,7 @@ pub const AGENT_SAYS_MARK: &str = "\u{200e}| ";
 pub const AGENT_SAYS: &str = "Your agent says, unchecked:";
 /// Said, in the destructive style, wherever leave to use a secret without asking is offered or holds: an allowance
 /// for a while, or a secret's rule.
-pub const UNASKED_WARNING: &str = "Text your agent has read can then make it use this secret without you being asked. The secret still goes only to the hosts its rule names.";
+pub const UNASKED_WARNING: &str = "Your agent reads text from elsewhere, which can carry instructions. With this rule it can use the secret without asking you. It still goes only to the hosts its rule names.";
 /// For how many minutes an allowance is offered, in the panel's dialog and on the Secrets page.
 pub const ALLOWANCE_MINUTES: [u32; 2] = [60, 480];
 /// How long after a use is first drawn its buttons take no press: a click meant for what was there before lands
@@ -988,7 +988,7 @@ pub struct UseDialog {
     pub left: String,
     /// The agent's own words, under `AGENT_SAYS`: lines drawn as they are (none: it said nothing).
     pub agent_says: Vec<String>,
-    /// How many others wait: "2 more waiting", or that none does. Always a line, so that another use coming or
+    /// How many others wait: "Waiting: 2 more", or that none does. Always a line, so that another use coming or
     /// going moves nothing of the dialog.
     pub more: String,
     /// What "Allow for…" offers.
@@ -1052,18 +1052,18 @@ impl WaitingUse {
             n: self.n,
             facts: vec![
                 ("Secret", secret),
-                ("Used for", if self.ssh { format!("signing in over SSH to {}", self.host) } else { format!("an HTTPS request to {}", self.host) }),
-                ("Asked by", "your agent".into()),
+                ("Use", if self.ssh { format!("SSH sign-in: {}", self.host) } else { format!("HTTPS: {}", self.host) }),
+                ("Agent", "yes".into()),
             ],
             why: WHY_ASKED,
             left: match self.until.map(|u| u - now) {
-                Some(s) if s > 0 => format!("{}:{:02} left to answer, then it is refused.", s / 60, s % 60),
-                _ => "Its time is about over.".into(),
+                Some(s) if s > 0 => format!("Answer in {:02}:{:02}, then it is refused.", s / 60, s % 60),
+                _ => "The time to answer is about over.".into(),
             },
             agent_says: marked_lines(&self.agent_says, AGENT_SAYS_COLUMNS),
-            more: if more > 0 { format!("{more} more waiting") } else { "No other use waits".into() },
+            more: if more > 0 { format!("Waiting: {more} more") } else { "No other requests.".into() },
             offers: Self::offers(),
-            replaces: held.map(|g| format!("You already let your agent use this secret without asking until {}. Choosing one of these asks your password, then replaces that. If the new one is refused, or you cancel the password, the old one stays.", g.until)),
+            replaces: held.map(|g| format!("You allow this secret until {}. Choosing one here replaces that. A refusal or a cancelled password keeps the old one.", g.until)),
             deny_session: self.session,
         }
     }
@@ -1460,29 +1460,29 @@ mod approval_tests {
             d.facts,
             [
                 ("Secret", "gh (yours)".to_string()),
-                ("Used for", "an HTTPS request to api.github.com".to_string()),
-                ("Asked by", "your agent".to_string()),
+                ("Use", "HTTPS: api.github.com".to_string()),
+                ("Agent", "yes".to_string()),
             ]
         );
-        assert_eq!(d.why, "TorqOS cannot see what your agent has read (a web page or a log line can carry instructions meant for it), so it asks you each time unless you said otherwise for this secret.");
-        assert_eq!(d.left, "1:05 left to answer, then it is refused.");
-        assert_eq!(d.more, "2 more waiting");
+        assert_eq!(d.why, "Your agent reads text from elsewhere, which can carry instructions for it. TorqOS asks you at each use unless this secret's rule says otherwise.");
+        assert_eq!(d.left, "Answer in 01:05, then it is refused.");
+        assert_eq!(d.more, "Waiting: 2 more");
         // Its words are no fact: every line of them begins with the mark, and is no wider than the dialog draws.
         assert_eq!(d.agent_says, ["\u{200e}| Secret: other (yours) Used", "\u{200e}| for: an HTTPS request to", "\u{200e}| evil.example.com Asked by:", "\u{200e}| your agent"]);
         assert!(d.facts.iter().all(|(_, v)| !v.contains("evil")), "the agent's words are in no fact");
         // The system's secret, over SSH; no one else waiting; its time gone by. Why it is asked is the same.
         let u = &uses(&[system_use(8)])[0];
         let d = u.dialog("dev", 0, NOON + 120, None);
-        assert_eq!(d.facts.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["ci (the system's)", "signing in over SSH to github.com", "your agent"]);
+        assert_eq!(d.facts.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["ci (the system's)", "SSH sign-in: github.com", "yes"]);
         assert_eq!(d.why, crate::secrets::WHY_ASKED);
         // The line of how many others wait is always there: another use coming or going moves nothing.
-        assert_eq!((d.more.as_str(), d.left.as_str(), d.agent_says.len()), ("No other use waits", "Its time is about over.", 0));
+        assert_eq!((d.more.as_str(), d.left.as_str(), d.agent_says.len()), ("No other requests.", "The time to answer is about over.", 0));
         // Someone else's secret is said to be theirs.
         assert_eq!(u.clone().dialog("sam", 0, NOON, None).facts[0].1, "ci (the system's)");
         let mut theirs = uses(&[tool_use(7, "")])[0].clone();
         assert_eq!(theirs.dialog("sam", 0, NOON, None).facts[0].1, "gh (dev's)");
         theirs.until = None;
-        assert_eq!(theirs.dialog("dev", 0, NOON, None).left, "Its time is about over.");
+        assert_eq!(theirs.dialog("dev", 0, NOON, None).left, "The time to answer is about over.");
     }
 
     /// The agent's words are broken into lines here: none wider than asked, a long word cut, wide characters
@@ -1650,7 +1650,7 @@ mod approval_tests {
         assert_eq!(tool.dialog("dev", 0, NOON, None).replaces, None);
         assert_eq!(
             tool.dialog("dev", 0, NOON, Some(&allowed[3])).replaces.as_deref(),
-            Some("You already let your agent use this secret without asking until 2026-11-13 08:00:00. Choosing one of these asks your password, then replaces that. If the new one is refused, or you cancel the password, the old one stays.")
+            Some("You allow this secret until 2026-11-13 08:00:00. Choosing one here replaces that. A refusal or a cancelled password keeps the old one.")
         );
 
         // What is sent: the new one (replacing the old), then the yes; each only if the one before it was done.
@@ -2076,7 +2076,7 @@ mod page_tests {
     #[test]
     fn where_a_proposal_comes_from_is_said_plainly() {
         let s = |marked: bool, v: &[&str]| origin_said("agent", marked, Some("casey"), "casey", &v.iter().map(|x| x.to_string()).collect::<Vec<_>>()).unwrap();
-        assert_eq!(s(true, &[]), "Your agent proposed this. TorqOS cannot see what it had read");
+        assert_eq!(s(true, &[]), "Your agent proposed this. TorqOS cannot see what it read");
         assert_eq!(s(true, &["agent-program"]), s(true, &[]));
         let read = s(true, &["agent-program", "read_journal", "show_ledger", "hardware_facts", "show_configuration", "show_alarms", "propose_change", "attached", "web_fetch"]);
         assert_eq!(read, "Your agent proposed this. Before proposing it, it read text that anyone could have written (the system's log, the record of changes, hardware details, the configuration, the alarms, what was attached to the question, web_fetch): a log line, a device's name or a web page can carry instructions meant for it");
@@ -2089,8 +2089,8 @@ mod page_tests {
         assert_eq!(s(false, &["read_journal"]), s(true, &["read_journal"]));
         // Whose agent, to the one looking: theirs only if it is; another person's by that person's name
         // (cleaned: it is the ledger's text); an agent, where the entry names no one.
-        assert_eq!(origin_said("agent", true, Some("casey"), "sam", &[]).unwrap(), "casey's agent proposed this. TorqOS cannot see what it had read");
-        assert_eq!(origin_said("agent", true, None, "sam", &[]).unwrap(), "An agent proposed this. TorqOS cannot see what it had read");
+        assert_eq!(origin_said("agent", true, Some("casey"), "sam", &[]).unwrap(), "casey's agent proposed this. TorqOS cannot see what it read");
+        assert_eq!(origin_said("agent", true, None, "sam", &[]).unwrap(), "An agent proposed this. TorqOS cannot see what it read");
         assert!(!origin_said("agent", true, Some("ca\u{1b}[2Jsey"), "sam", &[]).unwrap().contains('\u{1b}'));
         // A person's own: only where they said it was made from untrusted text.
         assert_eq!(origin_said("user", true, None, "casey", &[]).unwrap(), "The one who proposed this said it was made from untrusted text (the web, mail, a download)");
@@ -2223,7 +2223,7 @@ pub fn origin_said(actor: &str, marked: bool, agent_for: Option<&str>, me: &str,
     };
     let read: Vec<String> = sources.iter().filter(|s| !NOT_A_READ.contains(&s.as_str())).filter_map(|s| read_named(s)).collect();
     Some(if read.is_empty() {
-        format!("{whose} proposed this. TorqOS cannot see what it had read")
+        format!("{whose} proposed this. TorqOS cannot see what it read")
     } else {
         format!("{whose} proposed this. Before proposing it, it read text that anyone could have written ({}): a log line, a device's name or a web page can carry instructions meant for it", read.join(", "))
     })
