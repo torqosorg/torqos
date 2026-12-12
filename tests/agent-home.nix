@@ -207,7 +207,7 @@ pkgs.testers.runNixOSTest {
         out = as_user("alice", "torq agent run -- dd if=/dev/zero of=big bs=1M count=150", ok=False)
         assert "Disk quota exceeded" in out, out
         machine.succeed("sync")
-        assert "Space:      Full: " in show()
+        assert "Space:        Full: " in show()
         out = as_user("alice", "torq ask hello", ok=False)
         assert "Your agent's home is full: it holds all its limit allows, 100 MB (`torq agent home limit`), so TorqOS Agent cannot write down what it does, and nothing was asked." in out, out
         assert "torq ask --forget" in out and "set torq agent home limit 20G" in out and "untouched for 7 days" in out, out
