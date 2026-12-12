@@ -17,6 +17,7 @@
 use anyhow::{bail, Context, Result};
 use ron::ser::PrettyConfig;
 use std::collections::BTreeSet;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// COSMIC's component and key: the panel's applets, the start wing and the end wing.
@@ -25,6 +26,9 @@ const COMPONENT: &str = "com.system76.CosmicPanel.Panel/v1/plugins_wings";
 const OURS: &str = "org.torqos.";
 /// The most bytes read of either file: COSMIC's is a few hundred.
 const MAX: u64 = 64 * 1024;
+/// How long a running panel is given to start watching the key's folder, in 100 ms steps. A panel that cannot
+/// do it in this long, or has gone, leaves the change for the next login, which reads the file at startup.
+const WATCH_STEPS: u32 = 600;
 /// COSMIC's watchers skip temporary files with this prefix (cosmic-config's `watch`).
 const TEMP: &str = ".atomicwrite-torq-defaults";
 
@@ -167,14 +171,19 @@ fn write(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// What a run does after a write, once a running panel can see it: a line to say, if anything.
+type Seen<'a> = &'a mut dyn FnMut(&Path, &str, &[String]) -> Option<String>;
+
 /// What one run did: the lines for the journal.
 pub fn run(places: &Places) -> Result<Vec<String>> {
-    run_with(places, &mut || ())
+    let mut seen = |file: &Path, text: &str, added: &[String]| seen_by_panel(places, file, text, added);
+    run_with(places, &mut || (), &mut seen)
 }
 
 /// `run`, with something done between reading the person's file and checking it is still what was read (a test
-/// plays COSMIC writing it just then).
-fn run_with(places: &Places, between: &mut dyn FnMut()) -> Result<Vec<String>> {
+/// plays COSMIC writing it just then), and with what is done after the write once a running panel can see it
+/// (`seen`: `seen_by_panel`; the tests' writes nothing).
+fn run_with(places: &Places, between: &mut dyn FnMut(), seen: Seen) -> Result<Vec<String>> {
     let default = places
         .data_dirs
         .iter()
@@ -197,9 +206,106 @@ fn run_with(places: &Places, between: &mut dyn FnMut()) -> Result<Vec<String>> {
         if m.offered != offered {
             write(&places.state, &offered_text(&m.offered))?;
         }
-        return Ok(m.added.iter().map(|id| format!("added {id} to your panel")).collect());
+        let mut said: Vec<String> = m.added.iter().map(|id| format!("added {id} to your panel")).collect();
+        if let Some(text) = m.write.as_deref() {
+            if let Some(line) = seen(&file, text, &m.added) {
+                said.push(line);
+            }
+        }
+        return Ok(said);
     }
     bail!("your panel's file kept changing while it was read: tried again at the next login")
+}
+
+/// After this run wrote the key: the panel may have read it before the write and not yet started watching the
+/// key's folder (cosmic-panel builds the panel and only then does its `watch_config` watch the folder), so that
+/// write is never seen and the applet is missing until the next login. Once the panel watches the folder, write
+/// the same text again, which its watcher sees; a panel that already has the same list skips it (`update_space`:
+/// "config unchanged, skipping"). Nothing is written if the file no longer holds exactly what this run wrote
+/// (the person changed it) or if every applet added is already running.
+fn seen_by_panel(places: &Places, file: &Path, text: &str, added: &[String]) -> Option<String> {
+    let dir = file.parent()?;
+    if added.iter().all(|id| applet_running(places, id) == Some(true)) {
+        return None;
+    }
+    if !panel_watching(dir) {
+        return None;
+    }
+    if read(file).ok().flatten().as_deref() != Some(text) {
+        return None;
+    }
+    write(file, text).ok()?;
+    Some("the running panel had not seen your panel yet: wrote it again".to_string())
+}
+
+/// Wait (60 s at most) until a `cosmic-panel` of this person watches `dir`. False at once if none is running:
+/// one started later reads the file as it is, and needs no telling.
+fn panel_watching(dir: &Path) -> bool {
+    let Ok(ino) = std::fs::metadata(dir).map(|m| m.ino()) else { return false };
+    let uid = rustix::process::getuid().as_raw();
+    for _ in 0..WATCH_STEPS {
+        let panels = panel_pids(uid);
+        if panels.is_empty() {
+            return false;
+        }
+        if panels.iter().any(|pid| watches_inode(*pid, ino)) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
+}
+
+/// The `cosmic-panel` processes of this person, by `/proc`.
+fn panel_pids(uid: u32) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|m| m.uid() == uid))
+        .filter(|pid| process_name(*pid).as_deref() == Some("cosmic-panel"))
+        .collect()
+}
+
+/// Whether `pid`'s `inotify` instances watch `ino`. The kernel prints an inotify watch's inode in hex.
+fn watches_inode(pid: u32, ino: u64) -> bool {
+    let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fdinfo")) else { return false };
+    entries.flatten().any(|e| {
+        let Ok(info) = std::fs::read_to_string(e.path()) else { return false };
+        info.lines().any(|l| {
+            l.strip_prefix("inotify wd:").is_some_and(|rest| {
+                rest.split_whitespace()
+                    .any(|f| f.strip_prefix("ino:").and_then(|v| u64::from_str_radix(v, 16).ok()) == Some(ino))
+            })
+        })
+    })
+}
+
+/// A process's name: the file name of the first word of its command line.
+fn process_name(pid: u32) -> Option<String> {
+    let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let first = cmd.split(|b| *b == 0).next()?;
+    let name = Path::new(std::str::from_utf8(first).ok()?).file_name()?.to_str()?;
+    Some(name.to_string())
+}
+
+/// Whether the panel's program for this applet (its desktop item's `Exec`, the last word) is running as this
+/// person; None if its desktop item cannot be read.
+fn applet_running(places: &Places, id: &str) -> Option<bool> {
+    let exec = places.data_dirs.iter().find_map(|dir| {
+        let entry = std::fs::read_to_string(dir.join("applications").join(format!("{id}.desktop"))).ok()?;
+        Some(entry.lines().find_map(|l| l.strip_prefix("Exec="))?.split_whitespace().last()?.to_string())
+    })?;
+    let name = Path::new(&exec).file_name()?.to_str()?.to_string();
+    let uid = rustix::process::getuid().as_raw();
+    let entries = std::fs::read_dir("/proc").ok()?;
+    Some(
+        entries
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+            .filter(|pid| std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|m| m.uid() == uid))
+            .any(|pid| process_name(pid).as_deref() == Some(name.as_str())),
+    )
 }
 
 #[cfg(test)]
@@ -320,6 +426,10 @@ mod tests {
     fn system(d: &Path) {
         put(&d.join("sys/cosmic").join(COMPONENT), DEFAULT);
     }
+    /// `run` without its wait for a running panel: the tests have none, and their folders are not its key's.
+    fn runs(p: &Places) -> Result<Vec<String>> {
+        run_with(p, &mut || (), &mut |_, _, _| None)
+    }
 
     #[test]
     fn a_run_adds_once_and_a_person_who_takes_it_out_keeps_it_out() {
@@ -328,14 +438,14 @@ mod tests {
         system(d.path());
         let file = p.cosmic.join(COMPONENT);
         put(&file, LAPTOP);
-        assert_eq!(run(&p).unwrap(), vec!["added org.torqos.Agent to your panel"]);
+        assert_eq!(runs(&p).unwrap(), vec!["added org.torqos.Agent to your panel"]);
         assert!(wings(&std::fs::read_to_string(&file).unwrap()).1.contains(&"org.torqos.Agent".to_string()));
         assert!(!d.path().join("home/cosmic/com.system76.CosmicPanel.Panel/v1").join(TEMP).exists());
         // Again: nothing.
-        assert!(run(&p).unwrap().is_empty());
+        assert!(runs(&p).unwrap().is_empty());
         // The person takes it out; the next login leaves it out.
         put(&file, LAPTOP);
-        assert!(run(&p).unwrap().is_empty());
+        assert!(runs(&p).unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), LAPTOP);
     }
 
@@ -344,11 +454,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = places(d.path());
         system(d.path());
-        assert!(run(&p).unwrap().is_empty());
+        assert!(runs(&p).unwrap().is_empty());
         assert!(!p.cosmic.join(COMPONENT).exists());
         // They change the panel later and drop the agent: it is not offered again.
         put(&p.cosmic.join(COMPONENT), LAPTOP);
-        assert!(run(&p).unwrap().is_empty());
+        assert!(runs(&p).unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(p.cosmic.join(COMPONENT)).unwrap(), LAPTOP);
     }
 
@@ -358,7 +468,7 @@ mod tests {
         let p = places(d.path());
         system(d.path());
         put(&p.cosmic.join(COMPONENT), "Some((oops");
-        assert!(run(&p).is_err());
+        assert!(runs(&p).is_err());
         assert_eq!(std::fs::read_to_string(p.cosmic.join(COMPONENT)).unwrap(), "Some((oops");
         assert!(!p.state.exists());
     }
@@ -372,7 +482,7 @@ mod tests {
         let file = p.cosmic.join(COMPONENT);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(d.path().join("elsewhere"), &file).unwrap();
-        assert!(run(&p).is_err());
+        assert!(runs(&p).is_err());
         assert_eq!(std::fs::read_to_string(d.path().join("elsewhere")).unwrap(), LAPTOP);
         assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
     }
@@ -391,7 +501,7 @@ mod tests {
             if times == 1 {
                 put(&file, newer);
             }
-        })
+        }, &mut |_, _, _| None)
         .unwrap();
         assert_eq!(said, vec!["added org.torqos.Agent to your panel"]);
         assert_eq!(wings(&std::fs::read_to_string(&file).unwrap()).1, strs(&["org.torqos.Applet", "org.torqos.Agent", "mine"]));
@@ -402,7 +512,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = places(d.path());
         put(&p.cosmic.join(COMPONENT), LAPTOP);
-        assert_eq!(run(&p).unwrap().len(), 1);
+        assert_eq!(runs(&p).unwrap().len(), 1);
         assert_eq!(std::fs::read_to_string(p.cosmic.join(COMPONENT)).unwrap(), LAPTOP);
         assert!(!p.state.exists());
     }
@@ -415,6 +525,6 @@ mod tests {
         put(&d.path().join("first/cosmic").join(COMPONENT), r#"Some((["a"],["org.torqos.Only"]))"#);
         p.data_dirs.insert(0, d.path().join("first"));
         put(&p.cosmic.join(COMPONENT), LAPTOP);
-        assert_eq!(run(&p).unwrap(), vec!["added org.torqos.Only to your panel"]);
+        assert_eq!(runs(&p).unwrap(), vec!["added org.torqos.Only to your panel"]);
     }
 }
