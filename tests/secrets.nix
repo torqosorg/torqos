@@ -191,7 +191,7 @@ pkgs.testers.runNixOSTest {
         session = s["session"]
         n = len(requests())
         begin("torq-agent-dev", "/user/dev/gh/api.example.test/echo", "-H", f"X-Torq-Session: {session}", "-H", "X-Torq-Reason: listing the repositories")
-        machine.wait_until_succeeds("su - dev -c 'torqcli show system secrets waiting' | grep -q 'why you are asked: TorqOS cannot see what your agent has read'", timeout=30)
+        machine.wait_until_succeeds("su - dev -c 'torqcli show system secrets waiting' | grep -q 'why you are asked: Your agent reads text from elsewhere'", timeout=30)
         shown = machine.succeed("su - dev -c 'torqcli show system secrets waiting'")
         assert "taint" not in shown.lower() and "untrusted" not in shown.lower(), shown
         w = waiting("dev")
@@ -473,7 +473,7 @@ pkgs.testers.runNixOSTest {
         asks_and_is_denied("-n1")
         asks_and_is_denied("-n2")
         shown = machine.succeed("su - dev -c 'torqcli show system secrets'")
-        assert "approved each-use" in shown and "NEVER ASKS" not in shown, shown
+        assert "ask each use" in shown and "NEVER ASKS" not in shown, shown
 
     with subtest("with no answer in two minutes the use is refused, and recorded as timed out, with why it was asked"):
         code, _ = ask("torq-agent-dev", {"args": ["--json", "session-taint", session, "--source", "web"]})
