@@ -5061,6 +5061,7 @@ version = "0.3.2"
 dependencies = [
  "anyhow",
  "libcosmic",
+ "serde",
  "torq",
  "zbus",
 ]

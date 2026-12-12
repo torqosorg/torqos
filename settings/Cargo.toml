@@ -12,6 +12,8 @@ anyhow = "1"
 torq = { path = "../cli" }
 # COSMIC's notifications, from the panel's applet (ADR-049 4).
 zbus = "5"
+# COSMIC's dock settings are RON in cosmic-config; these are their shapes (the dock reads them live).
+serde = { version = "1", features = ["derive"] }
 
 # COSMIC's toolkit, at the revision COSMIC's own Settings 1.11.0 uses (the desktop's, ADR-045 amended).
 [dependencies.libcosmic]
@@ -52,6 +54,11 @@ path = "src/agent_ui.rs"
 [[bin]]
 name = "torq-crash-watch"
 path = "src/crash_watch.rs"
+
+# The person's agent on the screen's edge (ADR-065, step 1): one layer-shell surface, no window.
+[[bin]]
+name = "torq-agent-dock"
+path = "src/dock.rs"
 
 # How the panel starts the applets above: it runs one as a child and turns a death by a signal into an exit with a
 # code, which is what the panel starts an applet again after.

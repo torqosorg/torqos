@@ -86,6 +86,9 @@ let
     nixos-fence-build = c: c.system.build.nixos-rebuild;
     nixos-fence-nix = c: c.nix.package.outPath;
     nixos-fence-units = c: c.systemd.units."torq-broker-init.service".text;
+    # What runs as a person at login (ADR-065): a user unit or socket is not the tree's.
+    nixos-fence-user-unit = c: c.systemd.user.services.torq-agent-dock.serviceConfig.ExecStart;
+    nixos-fence-user-socket = c: c.systemd.user.sockets.torq-agent-dock.socketConfig.SocketMode;
     # The broker's door and its password gate: its socket, and the PAM stacks (the audit of M3, L3).
     nixos-fence-socket = c: c.systemd.sockets.torq-broker.socketConfig.SocketMode;
     nixos-fence-pam = c: c.security.pam.services.torq-approve.text;

@@ -1,0 +1,1 @@
+{ "user": { "sockets": { "torq-agent-dock": { "socketConfig": { "SocketMode": "0666" } } } } }
