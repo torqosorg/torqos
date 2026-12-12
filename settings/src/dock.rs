@@ -28,7 +28,7 @@ use cosmic::surface::action::{app_layer_shell, LiveSettings};
 use cosmic::widget;
 use serde::Deserialize;
 use std::time::{Duration, Instant};
-use torq::agent::client::Client;
+use torq::agent::client::{Client, Unreachable};
 use torq::agent::conversation;
 use torq::agent::setup;
 
@@ -94,6 +94,11 @@ fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--check") {
         return check();
+    }
+    // No agent account: nothing to show. Exit 0, so the user unit's Restart=on-failure does not loop.
+    if let Err(Unreachable::NoAgent(agent)) = Client::mine() {
+        eprintln!("torq-agent-dock: no agent account on this machine ({agent})");
+        return std::process::ExitCode::SUCCESS;
     }
     // Hidden by default; a tree that wants it shown starts it with this (plan commit 5 passes it).
     let auto_hide = !args.iter().any(|a| a == "--no-auto-hide");
