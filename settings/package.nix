@@ -21,8 +21,8 @@ rustPlatform.buildRustPackage {
 
   nativeBuildInputs = [ pkg-config libcosmicAppHook copyDesktopItems ];
 
-  # Its own code has no tests; torqcli's library, whose words it shows, is tested in torqcli's package.
-  doCheck = false;
+  # Its own code's tests; torqcli's library, whose words it shows, is tested in torqcli's package.
+  doCheck = true;
 
   # TorqOS in COSMIC's panel by default (ADR-049 2). The panel reads its whole default configuration or none,
   # so all of it, COSMIC's own at this version, with our applets first among the status ones. A default: a

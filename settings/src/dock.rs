@@ -28,6 +28,9 @@ const NAMESPACE: &str = "torq-agent-dock";
 /// The rail's width, in logical pixels.
 const RAIL: u32 = 48;
 
+/// The drawer's width, in logical pixels (the agent's window's smallest width).
+const DRAWER: u32 = 420;
+
 #[derive(Clone, Debug)]
 enum Message {}
 
@@ -75,16 +78,48 @@ fn rail(_: &Dock) -> Element<'_, cosmic::Action<Message>> {
     widget::container(mark).padding(8).center_x(Length::Fill).center_y(Length::Fill).into()
 }
 
-/// The rail's surface: the left edge from top to bottom, `RAIL` wide, reserving that width.
-fn layer() -> SctkLayerSurfaceSettings {
-    SctkLayerSurfaceSettings {
+/// The edge the dock is on. Only the left is built; the type widens when the right edge is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edge {
+    Left,
+}
+
+/// The surface's geometry, before the compositor's own settings: what the unit test compares, and the
+/// one conversion below turns into `SctkLayerSurfaceSettings`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Surface {
+    layer: Layer,
+    anchor: Anchor,
+    size: (u32, Option<u32>),
+    exclusive_zone: i32,
+    keyboard_interactivity: KeyboardInteractivity,
+}
+
+/// The rail closed, or the drawer open over it. `width` is the drawer's width. The rail's width stays
+/// reserved (nothing when auto-hide is on): the drawer overlays what the rail reserves.
+fn surface(edge: Edge, auto_hide: bool, open: bool, width: u32) -> Surface {
+    let size = if open { width } else { RAIL };
+    Surface {
         layer: Layer::Top,
-        keyboard_interactivity: KeyboardInteractivity::None,
-        anchor: Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM,
+        anchor: match edge {
+            Edge::Left => Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM,
+        },
+        size: (size, None),
+        exclusive_zone: if auto_hide { 0 } else { RAIL as i32 },
+        keyboard_interactivity: if open { KeyboardInteractivity::OnDemand } else { KeyboardInteractivity::None },
+    }
+}
+
+/// The one place the plain geometry becomes the compositor's settings.
+fn layer(s: Surface) -> SctkLayerSurfaceSettings {
+    SctkLayerSurfaceSettings {
+        layer: s.layer,
+        keyboard_interactivity: s.keyboard_interactivity,
+        anchor: s.anchor,
         output: IcedOutput::Active,
         namespace: NAMESPACE.into(),
-        size: Some((Some(RAIL), None)),
-        exclusive_zone: RAIL as i32,
+        size: Some((Some(s.size.0), s.size.1)),
+        exclusive_zone: s.exclusive_zone,
         ..Default::default()
     }
 }
@@ -104,8 +139,8 @@ impl cosmic::Application for Dock {
     }
 
     fn init(core: cosmic::Core, _flags: ()) -> (Self, Task<cosmic::Action<Message>>) {
-        let surface = app_layer_shell(|_: &Dock| LiveSettings::default(), |_: &mut Dock| layer(), Some(Box::new(rail)));
-        (Dock { core }, cosmic::task::message(cosmic::Action::Surface(surface)))
+        let shell = app_layer_shell(|_: &Dock| LiveSettings::default(), |_: &mut Dock| layer(surface(Edge::Left, false, false, DRAWER)), Some(Box::new(rail)));
+        (Dock { core }, cosmic::task::message(cosmic::Action::Surface(shell)))
     }
 
     fn update(&mut self, _message: Message) -> Task<cosmic::Action<Message>> {
@@ -115,5 +150,37 @@ impl cosmic::Application for Dock {
     /// No main window: this is never drawn. The surface's view is `rail`.
     fn view(&self) -> Element<'_, Message> {
         widget::column::with_capacity(0).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rail_is_the_left_edge_and_reserves_its_width() {
+        let s = surface(Edge::Left, false, false, DRAWER);
+        assert_eq!(s.layer, Layer::Top);
+        assert_eq!(s.anchor, Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM);
+        assert_eq!(s.size, (RAIL, None));
+        assert_eq!(s.exclusive_zone, RAIL as i32);
+        assert_eq!(s.keyboard_interactivity, KeyboardInteractivity::None);
+    }
+
+    #[test]
+    fn the_drawer_opens_over_the_rail_and_takes_the_keyboard_on_demand() {
+        let s = surface(Edge::Left, false, true, DRAWER);
+        assert_eq!(s.anchor, Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM);
+        assert_eq!(s.size, (DRAWER, None));
+        assert_eq!(s.exclusive_zone, RAIL as i32);
+        assert_eq!(s.keyboard_interactivity, KeyboardInteractivity::OnDemand);
+    }
+
+    #[test]
+    fn auto_hide_reserves_nothing() {
+        let s = surface(Edge::Left, true, false, DRAWER);
+        assert_eq!(s.size, (RAIL, None));
+        assert_eq!(s.exclusive_zone, 0);
+        assert_eq!(s.keyboard_interactivity, KeyboardInteractivity::None);
     }
 }
