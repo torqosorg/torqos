@@ -107,7 +107,9 @@ pkgs.testers.runNixOSTest {
         assert order == ["com.system76.CosmicPanelAppButton", "com.system76.CosmicAppletWorkspaces",
                          "org.torqos.Tunnels", "org.torqos.Applet", "org.torqos.Agent",
                          "com.system76.CosmicAppletStatusArea"], got
-        assert "added org.torqos.Agent to your panel" in journal(), journal()
+        # The unit writes the key, and once the panel watches it, writes it again so a panel that had not yet
+        # started watching sees it: its "added" line comes at the end of that. Wait for the line.
+        machine.wait_until_succeeds(f"journalctl --no-pager _SYSTEMD_USER_UNIT={unit} | grep -q 'added org.torqos.Agent to your panel'", timeout=120)
         # Remembered, per person, in her own state.
         assert "org.torqos.Agent" in as_alice("cat ~/.local/state/torq/desktop-defaults")
         # The running panel takes the change and starts the applet: no new login.
