@@ -612,7 +612,8 @@ impl cosmic::Application for Settings {
             Page::Agent => self.agent_page(),
             Page::Activity => self.activity_page(),
         };
-        let mut content = widget::column::with_capacity(3).spacing(spacing.space_m).max_width(960);
+        let mut content = widget::column::with_capacity(4).spacing(spacing.space_m).max_width(960);
+        content = content.push(widget::text::title2(self.page_title()));
         if let Some(what) = &self.busy {
             content = content.push(widget::text::body(format!("Working: {what}…")));
         }
@@ -1235,6 +1236,23 @@ impl Settings {
         self.nav.active_data::<Page>().copied().unwrap_or(Page::Overview)
     }
 
+    /// The page's name, at the top of the content column as COSMIC Settings has it.
+    fn page_title(&self) -> &'static str {
+        match self.page() {
+            Page::Overview => "Overview",
+            Page::Configuration => "Configuration",
+            Page::History => "History",
+            Page::Proposals => "Proposals",
+            Page::Apps => "Apps",
+            Page::Desktop => "Desktop",
+            Page::Secrets => "Secrets",
+            Page::Agent => "Agent",
+            Page::Activity => "Agent Activity",
+            Page::System => "System",
+            Page::Commands => "Command Line",
+        }
+    }
+
     fn go(&mut self, page: Page) {
         let id = self.nav.iter().find(|&i| self.nav.data::<Page>(i) == Some(&page));
         if let Some(id) = id {
@@ -1739,7 +1757,7 @@ impl Settings {
     fn earlier_tab(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
         let mut page = widget::column::with_capacity(3).spacing(spacing.space_l);
-        page = page.push(widget::text::body("Every configuration this machine has had. Loading one puts it in your draft: you review it and commit it like any change."));
+        page = page.push(widget::text::caption("Every configuration this machine has had. Loading one puts it in your draft: you review it and commit it like any change."));
         if let Some(n) = self.comparing {
             page = page.push(widget::text::heading(format!("Configuration {n}, against the one in effect")));
             page = page.push(self.diff(&format!("show system rollback {n} compare 0")));
@@ -1792,7 +1810,7 @@ impl Settings {
             }
         }
         let mut page = widget::column::with_capacity(days.len() + 1).spacing(spacing.space_l);
-        page = page.push(widget::text::body("Every change this machine has been through. Choose one to see exactly what it did."));
+        page = page.push(widget::text::caption("Every change this machine has been through. Choose one to see exactly what it did."));
         page = page.push(widget::text::caption("Times are local; the ledger's own times are UTC."));
         for (day, list) in days {
             let mut section = settings::section().title(day);
@@ -1934,7 +1952,7 @@ impl Settings {
     fn desktop_page(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
         let mut page = widget::column::with_capacity(4).spacing(spacing.space_m);
-        page = page.push(widget::text::body(
+        page = page.push(widget::text::caption(
             "Your desktop's look and feel (theme, panel, dock, wallpaper, shortcuts) kept in your own configuration: a machine rebuilt from it comes back looking the same, and each save is in the history, undoable. It is yours: no password.",
         ));
         let s = match &self.desktop {
@@ -2048,7 +2066,7 @@ impl Settings {
         let path = vec!["users".to_string(), "users".to_string(), me, "packages".to_string()];
         let mine: Vec<String> = self.active.get(&path).cloned().unwrap_or_default();
         let mut page = widget::column::with_capacity(3).spacing(spacing.space_m);
-        page = page.push(widget::text::body("Programs you run in a terminal, like htop or git. They are built into your system, so adding one takes longer than an app."));
+        page = page.push(widget::text::caption("Programs you run in a terminal, like htop or git. They are built into your system, so adding one takes longer than an app."));
         page = page.push(
             widget::row::with_capacity(2)
                 .spacing(spacing.space_xs)
@@ -2097,7 +2115,7 @@ impl Settings {
             page = page.push(widget::text::caption("This machine builds TorqOS from a folder on its own disk. Your configuration is backed up, but restoring it elsewhere needs a machine that takes TorqOS from its releases."));
         }
         if status.starts_with("No remote") {
-            page = page.push(widget::text::body("Keep a copy of this machine's configuration and its history in a private repository. If the machine is ever lost, a new install can rebuild it from there. Passwords and secrets are never in it."));
+            page = page.push(widget::text::caption("Keep a copy of this machine's configuration and its history in a private repository. If the machine is ever lost, a new install can rebuild it from there. Passwords and secrets are never in it."));
             // GitHub, the easy way.
             let mut github = settings::section().title("GitHub");
             match (&self.gh_code, &self.github) {
@@ -2183,7 +2201,7 @@ impl Settings {
     fn agent_page(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
         let mut page = widget::column::with_capacity(6).spacing(spacing.space_m);
-        page = page.push(widget::text::body(
+        page = page.push(widget::text::caption(
             "Your agent: an account of its own, not yours, that reads, explains and proposes. What it proposes waits for you; nothing it does changes the system by itself.",
         ));
         let look = match &self.agent {
@@ -2282,7 +2300,7 @@ impl Settings {
         let spacing = cosmic::theme::spacing();
         let prompt = app::command_prompt(self.typed_cf, &self.edit);
         let mut page = widget::column::with_capacity(4).spacing(spacing.space_m);
-        page = page.push(widget::text::body("Anything torqcli can do. Choose what comes next, or type it."));
+        page = page.push(widget::text::caption("Anything torqcli can do. Choose what comes next, or type it."));
         page = page.push(
             widget::row::with_capacity(3)
                 .push(widget::text::monotext(prompt))

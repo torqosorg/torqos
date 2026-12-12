@@ -109,7 +109,7 @@ impl Settings {
                 }
             };
         }
-        page = page.push(widget::text::body(
+        page = page.push(widget::text::caption(
             "What your agent asked its model, what it read (the output of each tool it used) and which sites it asked for, from the record TorqOS keeps of it. Only you can read your agent's record, and an administrator acting as root; your agent cannot read or change it. It holds what your agent read, so it is as private as your files. Times of day are yours (local); the record's days and the command's own output are UTC.",
         ));
         let clock = torq::history::Clock::system();

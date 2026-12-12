@@ -190,7 +190,7 @@ impl Settings {
     pub(super) fn secrets_page(&self) -> Element<'_, Message> {
         let s = &self.secrets;
         let spacing = cosmic::theme::spacing();
-        let mut page = widget::column::with_capacity(10).spacing(spacing.space_m).push(widget::text::body(
+        let mut page = widget::column::with_capacity(10).spacing(spacing.space_m).push(widget::text::caption(
             "Tokens and SSH keys that a program, or the agent, uses through TorqOS and never reads. Not a password manager: everyday passwords belong in an app made for them.",
         ));
 
