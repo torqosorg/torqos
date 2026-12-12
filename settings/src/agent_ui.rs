@@ -14,13 +14,14 @@
 #![forbid(dead_code)]
 
 mod agentkit;
+mod agentview;
 
 use cosmic::iced::{Alignment, Length, Subscription};
 use cosmic::prelude::*;
 use cosmic::widget;
 use std::time::Duration;
 use torq::agent::client::{Client, Status, Unreachable};
-use torq::agent::conversation::{self, Conversation, Ended, Fate, Turn};
+use torq::agent::conversation::{self, Conversation, Ended, Fate};
 use torq::agent::handoff;
 use torq::agent::setup::{self, Engine};
 use torq::agent::Event;
@@ -85,9 +86,6 @@ fn check() -> std::process::ExitCode {
         }
     }
 }
-
-/// How many of the latest turns are shown in full.
-const FULL: usize = 8;
 
 /// How often the agent's state is looked at, while the window is open (its service asked only while it runs).
 const EVERY: Duration = Duration::from_secs(5);
@@ -169,41 +167,6 @@ impl Window {
             Err(e) => self.note = Some((torq::app::said(&e), true)),
         }
         Task::none()
-    }
-
-    /// A turn: its question; then, said first where it proposed something, that its proposals wait; its answer (only the
-    /// question and its end for an older turn, `full` false, so a long sitting stays light to lay out); each
-    /// proposal with its fate, and Review where it waits.
-    fn turn<'a>(&self, t: &'a Turn, full: bool) -> Element<'a, Message> {
-        let spacing = cosmic::theme::spacing();
-        let theme = cosmic::theme::active();
-        let warn: cosmic::iced::Color = theme.cosmic().warning_color().into();
-        let mut col = widget::column::with_capacity(6).spacing(spacing.space_xxs);
-        col = col.push(widget::text::heading(t.question.clone()).width(Length::Fill));
-        if let Some(waits) = t.always_asked() {
-            col = col.push(widget::text::body(waits).class(cosmic::theme::Text::Color(warn)).width(Length::Fill));
-        }
-        if full {
-            if !t.answer.is_empty() {
-                // The agent's words, framed and named as its own: they are not the rows TorqOS draws below them, which
-                // they could otherwise imitate ("Proposed #57: applied").
-                let words = widget::column::with_capacity(2).spacing(spacing.space_xxxs).push(widget::text::caption(crate::agentkit::AGENTS_WORDS)).push(widget::text::body(t.answer.clone()).width(Length::Fill));
-                col = col.push(widget::container(words).padding(spacing.space_xs).class(cosmic::theme::Container::Secondary).width(Length::Fill));
-            }
-            for e in &t.errors {
-                col = col.push(widget::text::body(e.clone()).width(Length::Fill));
-            }
-        }
-        for row in t.proposal_rows(&self.fates) {
-            let mut line = widget::row::with_capacity(2).align_y(Alignment::Center).spacing(spacing.space_xs).push(widget::text::body(row.text).width(Length::Fill));
-            if row.review {
-                line = line.push(widget::button::standard("Review").on_press(Message::Review));
-                line = line.push(widget::button::destructive("Decline…").on_press_maybe((!self.declining.busy()).then_some(Message::Decline(row.seq))));
-            }
-            col = col.push(line);
-        }
-        col = col.push(widget::text::caption(if full { t.state() } else { format!("{} · an earlier question: its answer is not shown here any more", t.state()) }));
-        widget::container(col).padding(spacing.space_s).class(cosmic::theme::Container::Card).width(Length::Fill).into()
     }
 }
 
@@ -442,7 +405,7 @@ impl cosmic::Application for Window {
         // The last turns in full; earlier ones folded (50 answers of 64 000 characters would be slow to lay out).
         let count = self.talk.turns().count();
         for (i, t) in self.talk.turns().enumerate() {
-            talk = talk.push(self.turn(t, i + FULL >= count));
+            talk = talk.push(agentview::turn(t, &self.fates, i + agentview::FULL >= count, self.declining.busy(), Message::Review, Message::Decline));
         }
         page = page.push(widget::scrollable(talk).height(Length::Fill));
         let proposals = self.talk.proposals();
@@ -470,15 +433,7 @@ impl cosmic::Application for Window {
                     .push(widget::button::text("Remove it").on_press(Message::Unattach)),
             );
         }
-        let working = self.working();
-        let mut ask = widget::row::with_capacity(4).spacing(spacing.space_xs).align_y(Alignment::Center);
-        ask = ask.push(widget::text_input("Ask your agent…", &self.question).on_input(Message::Question).on_submit_maybe((!working).then_some(|_| Message::Ask)).width(Length::Fill));
-        ask = ask.push(widget::button::suggested("Ask").on_press_maybe((!working).then_some(Message::Ask)));
-        if working {
-            ask = ask.push(widget::button::destructive("Stop").on_press(Message::Stop));
-        }
-        ask = ask.push(widget::button::standard("Forget…").on_press_maybe((!working).then_some(Message::Forget)));
-        page = page.push(ask);
+        page = page.push(agentview::ask_box(&self.question, self.working(), Message::Question, Message::Ask, Message::Stop, Message::Forget));
         if self.talk.last().is_some_and(|t| t.ended == Ended::Working) {
             page = page.push(widget::text::caption("Answering. Stop ends the answer and everything it started; so does closing this window."));
         }
