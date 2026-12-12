@@ -383,12 +383,12 @@ impl cosmic::Application for Settings {
             ("Apps", Page::Apps, "system-software-install-symbolic"),
             ("Desktop", Page::Desktop, "preferences-desktop-wallpaper-symbolic"),
             ("Secrets", Page::Secrets, "dialog-password-symbolic"),
-            ("History", Page::History, "document-open-recent-symbolic"),
+            ("Ledger", Page::History, "document-open-recent-symbolic"),
             ("Proposals", Page::Proposals, "mail-message-new-symbolic"),
             ("Agent", Page::Agent, "system-users-symbolic"),
             ("Agent Activity", Page::Activity, "view-list-symbolic"),
             ("System", Page::System, "computer-symbolic"),
-            ("Command Line", Page::Commands, "utilities-terminal-symbolic"),
+            ("Console", Page::Commands, "utilities-terminal-symbolic"),
         ] {
             let item = nav.insert().text(name).data(page).icon(icon::from_name(glyph));
             if page == want_page {
@@ -396,7 +396,7 @@ impl cosmic::Application for Settings {
             }
         }
         let mut cfg_tabs = SingleSelectModel::default();
-        for (name, tab) in [("Settings", Tab::Settings), ("Your Changes", Tab::Changes), ("Earlier Versions", Tab::Earlier)] {
+        for (name, tab) in [("Tree", Tab::Settings), ("Candidate", Tab::Changes), ("Generations", Tab::Earlier)] {
             let item = cfg_tabs.insert().text(name).data(tab);
             if (tab == Tab::Changes) == (start == "changes") && (tab == Tab::Settings || start == "changes") {
                 item.activate();
@@ -516,7 +516,7 @@ impl cosmic::Application for Settings {
                 end.push(widget::button::suggested("Confirm").on_press(Message::Confirm).into());
             }
         }
-        end.push(widget::button::icon(icon::from_name("view-refresh-symbolic")).tooltip("Ask the broker again").on_press(Message::Refresh).into());
+        end.push(widget::button::icon(icon::from_name("view-refresh-symbolic")).tooltip("Refresh from the broker").on_press(Message::Refresh).into());
         end
     }
 
@@ -1244,7 +1244,7 @@ impl Settings {
         match self.page() {
             Page::Overview => "Overview",
             Page::Configuration => "Configuration",
-            Page::History => "History",
+            Page::History => "Ledger",
             Page::Proposals => "Proposals",
             Page::Apps => "Apps",
             Page::Desktop => "Desktop",
@@ -1252,7 +1252,7 @@ impl Settings {
             Page::Agent => "Agent",
             Page::Activity => "Agent Activity",
             Page::System => "System",
-            Page::Commands => "Command Line",
+            Page::Commands => "Console",
         }
     }
 
@@ -1593,7 +1593,7 @@ impl Settings {
             page = page.push(widget::text::body(n));
         }
         // `show system alarms`, line by line, as it prints them.
-        let mut alarms = settings::section().title("Status");
+        let mut alarms = settings::section().title("Alarms");
         match &self.machine {
             Loaded::Got(m) => {
                 for (l, askable) in app::alarm_rows(&m.alarms, m.well, headline) {
