@@ -363,6 +363,12 @@ pkgs.testers.runNixOSTest {
         assert "user:alice:r-x" in rule and "mask::r--" in rule and "group::---" in rule and "other::---" in rule, rule
         assert "bob" not in machine.succeed(f"getfacl -p {record}/alice {record}/alice/{day}")
         assert machine.succeed(f"stat -c '%U %G %a' {record} {record}/alice {record}/alice/{day}").split("\n")[:3] == ["torq-model-proxy torq-model-proxy 711", "torq-model-proxy torq-model-proxy 750", "torq-model-proxy torq-model-proxy 640"], machine.succeed(f"stat -c '%U %G %a' {record} {record}/alice {record}/alice/{day}")
+        # The folder's mode carries the rule's limit: its access mask is r-x, so a later boot's tmpfiles run
+        # (which writes the mode again) cannot mask the person's own entry to nothing, and the person reads.
+        assert "mask::r-x" in machine.succeed(f"getfacl -p {record}/alice")
+        machine.succeed("systemd-tmpfiles --create 2>/dev/null || true")
+        assert "mask::r-x" in machine.succeed(f"getfacl -p {record}/alice"), machine.succeed(f"getfacl -p {record}/alice")
+        assert "a question from alice" in person("alice", f"cat {record}/alice/{day}")
         assert machine.succeed("id -Gn torq-model-proxy").split() == ["torq-model-proxy"] and machine.succeed("getent group torq-model-proxy").strip().endswith(":")
 
     with subtest("show system agent activity: a person's own record, by day and by conversation, and no one else's"):

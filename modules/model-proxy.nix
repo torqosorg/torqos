@@ -212,11 +212,13 @@ in
 
     # The record: a folder for each person, the proxy's own. The person reads it by an access rule for them
     # alone (their own group is everyone's, `users`); files made in it inherit the rule. No one else but root:
-    # not another person, not any agent's account. The top folder can be passed through, not listed.
+    # not another person, not any agent's account. The top folder can be passed through, not listed. The
+    # folder's mode carries the rule's limit (an ACL's mask is its group class), so it is 0750: the group,
+    # which has no members, gets r-x there, and the person's own r-x entry is not masked to nothing.
     systemd.tmpfiles.settings."10-torq-model-proxy" = {
       ${record}.d = { mode = "0711"; user = account; group = account; };
     } // lib.mapAttrs' (_: person: lib.nameValuePair "${record}/${person}" {
-      d = { mode = "0700"; user = account; group = account; };
+      d = { mode = "0750"; user = account; group = account; };
       # The person, here and in every file made here; the rule for new files said whole, so that the folder's
       # group (which no one is in) is given nothing by it.
       "a+".argument = "u:${person}:r-x,d:u::rwx,d:g::---,d:o::---,d:u:${person}:r-x";
