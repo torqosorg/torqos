@@ -500,7 +500,7 @@ pkgs.testers.runNixOSTest {
         assert rules["deploy"]["ssh"]["hosts"] == ["git.example.test"] and rules["deploy"]["ssh"]["known"][0].startswith("git.example.test ssh-ed25519 "), rules
         assert machine.succeed("stat -c %a /var/lib/torq/secrets/store/users/dev/deploy.pub").strip() == "644"
         shown = machine.succeed("su - dev -c 'torq show system secrets'")
-        assert "deploy" in shown and "SSH key, has a value; ssh to git.example.test" in shown, shown
+        assert "deploy" in shown and "SSH key, value: set; SSH: git.example.test" in shown, shown
 
     with subtest("dev's agent account gets its own agent socket, its key listed, and each signature waits for dev"):
         code, s = ask("torq-agent-dev", {"args": ["--json", "session-start"]})
