@@ -1,7 +1,8 @@
-//! `torq-agent-dock`: the person's agent as a rail on the screen's left edge (ADR-065, step 1). One
-//! layer-shell surface, no window of its own: a static rail for now, the drawer and the conversation come
-//! after this spike. `torq-agent-dock --check` asks the agent's status through the same client and prints
-//! it, without a desktop.
+//! `torq-agent-dock`: the person's agent as a floating pill on the screen's left edge (ADR-065), shaped
+//! and timed like COSMIC's own dock: its size, padding, corner radius, gap and opacity are read from
+//! COSMIC's dock config, and it follows that config while it runs. It auto-hides by default, leaving a
+//! handle at the edge; `--no-auto-hide` keeps it shown. `torq-agent-dock --check` asks the agent's
+//! status through the same client and prints it, without a desktop.
 //!
 //! The person's own program: it talks only to their own agent's socket, through torqcli's client, runs
 //! nothing as root and holds no secret.
@@ -11,36 +12,53 @@
 #![forbid(unsafe_code)]
 #![forbid(dead_code)]
 
+use cosmic::cosmic_config::{self, Config, ConfigGet, ConfigSet, CosmicConfigEntry};
 use cosmic::iced::platform_specific::runtime::wayland::layer_surface::{IcedOutput, SctkLayerSurfaceSettings};
-use cosmic::iced::platform_specific::shell::wayland::commands::layer_surface::{Anchor, KeyboardInteractivity, Layer};
-use cosmic::iced::Length;
+use cosmic::iced::platform_specific::shell::wayland::commands::layer_surface::{
+    Anchor, KeyboardInteractivity, Layer, set_exclusive_zone, set_keyboard_interactivity, set_layer, set_margin, set_size,
+};
+use cosmic::iced::window::Id;
+use cosmic::iced::{Alignment, Length, Subscription};
 use cosmic::prelude::*;
 use cosmic::surface::action::{app_layer_shell, LiveSettings};
 use cosmic::widget;
+use serde::Deserialize;
+use std::time::{Duration, Instant};
 use torq::agent::client::Client;
 use torq::agent::conversation;
 use torq::agent::setup;
 
-/// What the compositor knows this surface by, and what a person's own settings name.
+/// What the compositor knows this surface by.
 const APP_ID: &str = "org.torqos.AgentDock";
 const NAMESPACE: &str = "torq-agent-dock";
 
-/// The rail's width, in logical pixels.
-const RAIL: u32 = 48;
+/// COSMIC's own dock, which this one is shaped after: its id and version in cosmic-config.
+const DOCK_CONFIG: &str = "com.system76.CosmicPanel.Dock";
+const DOCK_VERSION: u64 = 1;
 
-/// The drawer's width, in logical pixels (the agent's window's smallest width).
-const DRAWER: u32 = 420;
+/// How often the auto-hide state is advanced while it runs: a frame's step, so the pill's resize is smooth.
+const TICK: Duration = Duration::from_millis(16);
 
 #[derive(Clone, Debug)]
-enum Message {}
+enum Message {
+    /// The pointer is on the surface, or has left it: auto-hide's own input.
+    Entered,
+    Left,
+    /// A frame of the auto-hide wait or transition.
+    Tick,
+    /// COSMIC's dock settings, watched while this runs.
+    Configured(DockConfig),
+}
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--check") {
         return check();
     }
+    // Hidden by default; a tree that wants it shown starts it with this (plan commit 5 passes it).
+    let auto_hide = !args.iter().any(|a| a == "--no-auto-hide");
     let settings = cosmic::app::Settings::default().no_main_window(true);
-    match cosmic::app::run::<Dock>(settings, ()) {
+    match cosmic::app::run::<Dock>(settings, auto_hide) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("torq-agent-dock: {e}");
@@ -67,15 +85,297 @@ fn check() -> std::process::ExitCode {
     }
 }
 
-struct Dock {
-    core: cosmic::Core,
+/// A panel size, as COSMIC writes it; the icon sizes are COSMIC's (`PanelSize::get_applet_icon_size`,
+/// cosmic-panel 3ce6ce1 cosmic-panel-config/src/panel_config.rs:145-169).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+enum PanelSize {
+    XS,
+    S,
+    M,
+    L,
+    XL,
+    Custom(u32),
 }
 
-/// The rail: the agent's mark in a button, on the layer surface the compositor gave us. Pressing it opens
-/// the drawer; there is nothing to open yet.
-fn rail(_: &Dock) -> Element<'_, cosmic::Action<Message>> {
-    let mark = widget::button::icon(widget::icon::from_name("torqos"));
-    widget::container(mark).padding(8).center_x(Length::Fill).center_y(Length::Fill).into()
+impl Default for PanelSize {
+    fn default() -> Self {
+        Self::M
+    }
+}
+
+impl PanelSize {
+    /// The app icon's size in pixels, for a colour icon (what ours is), exactly as COSMIC's dock sizes
+    /// its applets. `Custom` follows COSMIC's `s.max(16) / 4 * 4 * 7 / 10`.
+    fn icon(self) -> u32 {
+        match self {
+            Self::XS => 24,
+            Self::S => 32,
+            Self::M => 40,
+            Self::L => 48,
+            Self::XL => 56,
+            Self::Custom(s) => (s.max(16) / 4 * 4) * 7 / 10,
+        }
+    }
+}
+
+/// Layer as COSMIC's dock config spells it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+enum LayerSetting {
+    Background,
+    Bottom,
+    #[default]
+    Top,
+    Overlay,
+}
+
+impl From<LayerSetting> for Layer {
+    fn from(value: LayerSetting) -> Self {
+        match value {
+            LayerSetting::Background => Self::Background,
+            LayerSetting::Bottom => Self::Bottom,
+            LayerSetting::Top => Self::Top,
+            LayerSetting::Overlay => Self::Overlay,
+        }
+    }
+}
+
+/// Keyboard interactivity as COSMIC's dock config spells it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+enum KeyboardSetting {
+    #[default]
+    None,
+    Exclusive,
+    OnDemand,
+}
+
+impl From<KeyboardSetting> for KeyboardInteractivity {
+    fn from(value: KeyboardSetting) -> Self {
+        match value {
+            KeyboardSetting::None => Self::None,
+            KeyboardSetting::Exclusive => Self::Exclusive,
+            KeyboardSetting::OnDemand => Self::OnDemand,
+        }
+    }
+}
+
+/// COSMIC's auto-hide timings, as its dock writes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+struct AutoHideBehavior {
+    #[serde(default = "AutoHideBehavior::wait")]
+    wait_time: u32,
+    #[serde(default = "AutoHideBehavior::transition")]
+    transition_time: u32,
+    #[serde(default = "AutoHideBehavior::handle")]
+    handle_size: u32,
+}
+
+impl AutoHideBehavior {
+    const fn wait() -> u32 {
+        1000
+    }
+    const fn transition() -> u32 {
+        200
+    }
+    const fn handle() -> u32 {
+        4
+    }
+}
+
+impl Default for AutoHideBehavior {
+    fn default() -> Self {
+        Self { wait_time: Self::wait(), transition_time: Self::transition(), handle_size: Self::handle() }
+    }
+}
+
+/// The parts of COSMIC's dock config this program follows. Each key is read on its own, so one that is
+/// missing or unparsable keeps COSMIC's default (cosmic-panel 3ce6ce1 cosmic-panel-config/src/panel_config.rs:503-531)
+/// and the rest still apply.
+#[derive(Clone, Debug, PartialEq)]
+struct DockConfig {
+    anchor_gap: bool,
+    autohide_behavior: AutoHideBehavior,
+    autohover_delay_ms: Option<u32>,
+    border_radius: u32,
+    border_width: f32,
+    keyboard_interactivity: KeyboardSetting,
+    layer: LayerSetting,
+    margin: u16,
+    opacity: f32,
+    padding: u32,
+    size: PanelSize,
+}
+
+fn read<T: serde::de::DeserializeOwned>(config: &Config, key: &'static str, errors: &mut Vec<cosmic_config::Error>, into: &mut T) {
+    match config.get::<T>(key) {
+        Ok(value) => *into = value,
+        Err(why) => {
+            if why.is_err() {
+                errors.push(why);
+            }
+        }
+    }
+}
+
+fn reread<T: serde::de::DeserializeOwned + PartialEq>(config: &Config, key: &'static str, errors: &mut Vec<cosmic_config::Error>, keys: &mut Vec<&'static str>, into: &mut T) {
+    match config.get::<T>(key) {
+        Ok(value) => {
+            if *into != value {
+                keys.push(key);
+            }
+            *into = value;
+        }
+        Err(why) => {
+            if why.is_err() {
+                errors.push(why);
+            }
+        }
+    }
+}
+
+impl CosmicConfigEntry for DockConfig {
+    const VERSION: u64 = DOCK_VERSION;
+
+    fn write_entry(&self, config: &Config) -> Result<(), cosmic_config::Error> {
+        config.set("anchor_gap", self.anchor_gap)?;
+        config.set("autohide_behavior", self.autohide_behavior)?;
+        config.set("autohover_delay_ms", self.autohover_delay_ms)?;
+        config.set("border_radius", self.border_radius)?;
+        config.set("border_width", self.border_width)?;
+        config.set("keyboard_interactivity", self.keyboard_interactivity)?;
+        config.set("layer", self.layer)?;
+        config.set("margin", self.margin)?;
+        config.set("opacity", self.opacity)?;
+        config.set("padding", self.padding)?;
+        config.set("size", self.size)?;
+        Ok(())
+    }
+
+    fn get_entry(config: &Config) -> Result<Self, (Vec<cosmic_config::Error>, Self)> {
+        let mut out = Self::default();
+        let mut errors = Vec::new();
+        read(config, "anchor_gap", &mut errors, &mut out.anchor_gap);
+        read(config, "autohide_behavior", &mut errors, &mut out.autohide_behavior);
+        read(config, "autohover_delay_ms", &mut errors, &mut out.autohover_delay_ms);
+        read(config, "border_radius", &mut errors, &mut out.border_radius);
+        read(config, "border_width", &mut errors, &mut out.border_width);
+        read(config, "keyboard_interactivity", &mut errors, &mut out.keyboard_interactivity);
+        read(config, "layer", &mut errors, &mut out.layer);
+        read(config, "margin", &mut errors, &mut out.margin);
+        read(config, "opacity", &mut errors, &mut out.opacity);
+        read(config, "padding", &mut errors, &mut out.padding);
+        read(config, "size", &mut errors, &mut out.size);
+        if errors.is_empty() { Ok(out) } else { Err((errors, out)) }
+    }
+
+    fn update_keys<T: AsRef<str>>(&mut self, config: &Config, changed: &[T]) -> (Vec<cosmic_config::Error>, Vec<&'static str>) {
+        let mut errors = Vec::new();
+        let mut keys = Vec::new();
+        for key in changed {
+            match key.as_ref() {
+                "anchor_gap" => reread(config, "anchor_gap", &mut errors, &mut keys, &mut self.anchor_gap),
+                "autohide_behavior" => reread(config, "autohide_behavior", &mut errors, &mut keys, &mut self.autohide_behavior),
+                "autohover_delay_ms" => reread(config, "autohover_delay_ms", &mut errors, &mut keys, &mut self.autohover_delay_ms),
+                "border_radius" => reread(config, "border_radius", &mut errors, &mut keys, &mut self.border_radius),
+                "border_width" => reread(config, "border_width", &mut errors, &mut keys, &mut self.border_width),
+                "keyboard_interactivity" => reread(config, "keyboard_interactivity", &mut errors, &mut keys, &mut self.keyboard_interactivity),
+                "layer" => reread(config, "layer", &mut errors, &mut keys, &mut self.layer),
+                "margin" => reread(config, "margin", &mut errors, &mut keys, &mut self.margin),
+                "opacity" => reread(config, "opacity", &mut errors, &mut keys, &mut self.opacity),
+                "padding" => reread(config, "padding", &mut errors, &mut keys, &mut self.padding),
+                "size" => reread(config, "size", &mut errors, &mut keys, &mut self.size),
+                _ => (),
+            }
+        }
+        (errors, keys)
+    }
+}
+
+impl DockConfig {
+    /// COSMIC's dock config as it is now; a missing or unreadable one is COSMIC's defaults.
+    fn read() -> Self {
+        let config = match Config::new(DOCK_CONFIG, DOCK_VERSION) {
+            Ok(config) => config,
+            Err(e) => {
+                eprintln!("torq-agent-dock: COSMIC's dock config: {e}");
+                return Self::default();
+            }
+        };
+        match DockConfig::get_entry(&config) {
+            Ok(config) => config,
+            Err((errors, fallback)) => {
+                for e in errors {
+                    eprintln!("torq-agent-dock: COSMIC's dock config: {e}");
+                }
+                fallback
+            }
+        }
+    }
+}
+
+impl Default for DockConfig {
+    fn default() -> Self {
+        // COSMIC's defaults, cosmic-panel-config/src/panel_config.rs:503-531.
+        Self {
+            anchor_gap: false,
+            autohide_behavior: AutoHideBehavior::default(),
+            autohover_delay_ms: Some(500),
+            border_radius: 8,
+            border_width: 0.0,
+            keyboard_interactivity: KeyboardSetting::None,
+            layer: LayerSetting::Top,
+            margin: 4,
+            opacity: 0.8,
+            padding: 4,
+            size: PanelSize::M,
+        }
+    }
+}
+
+/// The dock's look, worked out from COSMIC's dock config.
+#[derive(Clone, Debug)]
+struct Look {
+    icon: u32,
+    width: u32,
+    margin: i32,
+    radius: u32,
+    border_width: f32,
+    opacity: f32,
+    padding: u16,
+    keyboard: KeyboardInteractivity,
+    layer: Layer,
+    wait: Duration,
+    transition: Duration,
+    handle: u32,
+    hover: Duration,
+}
+
+impl Look {
+    fn new(config: DockConfig) -> Self {
+        let icon = config.size.icon();
+        let width = icon + 2 * config.padding;
+        // COSMIC's dock does not let the radius exceed a circle (its own compositor clamps too, but a
+        // 160 radius on a 48 px pill is what the owner saw asked for).
+        let radius = config.border_radius.min(width / 2);
+        Self {
+            icon,
+            width,
+            margin: if config.anchor_gap { config.margin as i32 } else { 0 },
+            radius,
+            border_width: config.border_width,
+            opacity: config.opacity.clamp(0.0, 1.0),
+            padding: config.padding.min(u16::MAX as u32) as u16,
+            keyboard: config.keyboard_interactivity.into(),
+            layer: config.layer.into(),
+            wait: Duration::from_millis(config.autohide_behavior.wait_time.into()),
+            transition: Duration::from_millis(config.autohide_behavior.transition_time.into()),
+            handle: config.autohide_behavior.handle_size.max(1),
+            hover: Duration::from_millis(config.autohover_delay_ms.unwrap_or(0).into()),
+        }
+    }
+
+    fn height(&self) -> u32 {
+        self.width
+    }
 }
 
 /// The edge the dock is on. Only the left is built; the type widens when the right edge is.
@@ -85,48 +385,130 @@ enum Edge {
 }
 
 /// The surface's geometry, before the compositor's own settings: what the unit test compares, and the
-/// one conversion below turns into `SctkLayerSurfaceSettings`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// one conversion below turns into `SctkLayerSurfaceSettings`. It is an overlay: `exclusive_zone` is 0,
+/// so no work area is reserved.
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Surface {
     layer: Layer,
     anchor: Anchor,
     size: (u32, Option<u32>),
     exclusive_zone: i32,
     keyboard_interactivity: KeyboardInteractivity,
+    margin: (i32, i32, i32, i32),
 }
 
-/// The rail closed, or the drawer open over it. `width` is the drawer's width. The rail's width stays
-/// reserved (nothing when auto-hide is on): the drawer overlays what the rail reserves.
-fn surface(edge: Edge, auto_hide: bool, open: bool, width: u32) -> Surface {
-    let size = if open { width } else { RAIL };
+/// The pill's surface at one moment of its show/hide transition. Shown, it is the icon plus padding,
+/// vertically centred and `margin` from the edge when COSMIC's dock has `anchor_gap`; hidden, it is the
+/// handle at the edge. No edge on the vertical axis is anchored, so the compositor centres it.
+fn surface_at(edge: Edge, look: &Look, width: u32, margin: i32) -> Surface {
     Surface {
-        layer: Layer::Top,
+        layer: look.layer,
         anchor: match edge {
-            Edge::Left => Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM,
+            Edge::Left => Anchor::LEFT,
         },
-        size: (size, None),
-        exclusive_zone: if auto_hide { 0 } else { RAIL as i32 },
-        keyboard_interactivity: if open { KeyboardInteractivity::OnDemand } else { KeyboardInteractivity::None },
+        size: (width, Some(look.height())),
+        exclusive_zone: 0,
+        keyboard_interactivity: look.keyboard,
+        margin: (0, 0, 0, margin),
+    }
+}
+
+fn surface(edge: Edge, look: &Look, shown: bool) -> Surface {
+    if shown {
+        surface_at(edge, look, look.width, look.margin)
+    } else {
+        surface_at(edge, look, look.handle, 0)
     }
 }
 
 /// The one place the plain geometry becomes the compositor's settings.
-fn layer(s: Surface) -> SctkLayerSurfaceSettings {
+fn layer(id: Id, s: Surface) -> SctkLayerSurfaceSettings {
     SctkLayerSurfaceSettings {
+        id,
         layer: s.layer,
         keyboard_interactivity: s.keyboard_interactivity,
         anchor: s.anchor,
         output: IcedOutput::Active,
         namespace: NAMESPACE.into(),
+        margin: cosmic::iced::platform_specific::runtime::wayland::layer_surface::IcedMargin {
+            top: s.margin.0,
+            right: s.margin.1,
+            bottom: s.margin.2,
+            left: s.margin.3,
+        },
         size: Some((Some(s.size.0), s.size.1)),
         exclusive_zone: s.exclusive_zone,
         ..Default::default()
     }
 }
 
+struct Dock {
+    core: cosmic::Core,
+    id: Id,
+    look: Look,
+    auto_hide: bool,
+    shown: bool,
+    /// The width as the transition has it now (the full pill or the handle between).
+    width: u32,
+    /// The margin from the edge as the transition has it now.
+    margin: i32,
+    /// A show or hide under way, and when it started.
+    animating: Option<(bool, Instant)>,
+    /// When the pointer has been on a hidden handle long enough to show it.
+    show_at: Option<Instant>,
+    /// When the pointer left a shown pill long enough ago to hide it.
+    hide_at: Option<Instant>,
+    /// Whether the pointer is on the surface now (it may leave while a transition runs).
+    hovering: bool,
+}
+
+/// The pill: the TorqOS mark in a button, on the theme's panel background at COSMIC's dock opacity.
+fn rail(app: &Dock) -> Element<'_, cosmic::Action<Message>> {
+    let look = &app.look;
+    let icon: Element<'_, cosmic::Action<Message>> = widget::icon::from_name("torqos").size(look.icon as u16).into();
+    let button = widget::button::custom(icon).padding(0).width(Length::Fill).height(Length::Fill);
+    let radius = [look.radius as f32; 4].into();
+    let (opacity, border_width) = (look.opacity, look.border_width);
+    widget::container(button)
+        .padding(look.padding)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .class(cosmic::theme::Container::custom(move |theme| {
+            let cosmic = theme.cosmic();
+            let bg = cosmic.bg_color();
+            cosmic::widget::container::Style {
+                text_color: Some(cosmic.on_bg_color().into()),
+                icon_color: Some(cosmic.on_bg_color().into()),
+                background: Some(cosmic::iced::Color::from_rgba(bg.red, bg.green, bg.blue, opacity).into()),
+                border: cosmic::iced::Border { radius, width: border_width, color: cosmic.bg_divider().into() },
+                ..Default::default()
+            }
+        }))
+        .into()
+}
+
+/// A frame of the pill: its size and its gap from the edge. No reservations either way.
+fn apply_geometry(id: Id, s: Surface) -> Task<cosmic::Action<Message>> {
+    Task::batch([
+        set_size::<cosmic::Action<Message>>(id, Some(s.size.0), s.size.1),
+        set_margin::<cosmic::Action<Message>>(id, s.margin.0, s.margin.1, s.margin.2, s.margin.3),
+    ])
+}
+
+/// The parts of the look that only a config change moves: layer, keyboard, and the overlay's zone.
+fn apply_look(id: Id, look: &Look) -> Task<cosmic::Action<Message>> {
+    Task::batch([
+        set_keyboard_interactivity::<cosmic::Action<Message>>(id, look.keyboard),
+        set_exclusive_zone::<cosmic::Action<Message>>(id, 0),
+        set_layer::<cosmic::Action<Message>>(id, look.layer),
+    ])
+}
+
 impl cosmic::Application for Dock {
     type Executor = cosmic::executor::Default;
-    type Flags = ();
+    type Flags = bool;
     type Message = Message;
     const APP_ID: &'static str = APP_ID;
 
@@ -138,12 +520,112 @@ impl cosmic::Application for Dock {
         &mut self.core
     }
 
-    fn init(core: cosmic::Core, _flags: ()) -> (Self, Task<cosmic::Action<Message>>) {
-        let shell = app_layer_shell(|_: &Dock| LiveSettings::default(), |_: &mut Dock| layer(surface(Edge::Left, false, false, DRAWER)), Some(Box::new(rail)));
-        (Dock { core }, cosmic::task::message(cosmic::Action::Surface(shell)))
+    fn init(core: cosmic::Core, auto_hide: bool) -> (Self, Task<cosmic::Action<Message>>) {
+        let look = Look::new(DockConfig::read());
+        let shown = !auto_hide;
+        let app = Dock {
+            core,
+            id: Id::unique(),
+            width: if shown { look.width } else { look.handle },
+            margin: if shown { look.margin } else { 0 },
+            look,
+            auto_hide,
+            shown,
+            animating: None,
+            show_at: None,
+            hide_at: None,
+            hovering: false,
+        };
+        let shell = app_layer_shell(|_: &Dock| LiveSettings::default(), |app: &mut Dock| layer(app.id, surface(Edge::Left, &app.look, app.shown)), Some(Box::new(rail)));
+        (app, cosmic::task::message(cosmic::Action::Surface(shell)))
     }
 
-    fn update(&mut self, _message: Message) -> Task<cosmic::Action<Message>> {
+    fn subscription(&self) -> Subscription<Message> {
+        let config = self.watch_config::<DockConfig>(DOCK_CONFIG).map(|update| Message::Configured(update.config));
+        let pointer = cosmic::iced::event::listen_with(|event, _, _| match event {
+            cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::CursorEntered) => Some(Message::Entered),
+            cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::CursorLeft) => Some(Message::Left),
+            _ => None,
+        });
+        if self.auto_hide {
+            Subscription::batch([config, pointer, cosmic::iced::time::every(TICK).map(|_| Message::Tick)])
+        } else {
+            Subscription::batch([config, pointer])
+        }
+    }
+
+    fn update(&mut self, message: Message) -> Task<cosmic::Action<Message>> {
+        match message {
+            Message::Configured(config) => {
+                self.look = Look::new(config);
+                if self.animating.is_none() {
+                    let (width, margin) = if self.shown { (self.look.width, self.look.margin) } else { (self.look.handle, 0) };
+                    self.width = width;
+                    self.margin = margin;
+                }
+                return Task::batch([apply_look(self.id, &self.look), apply_geometry(self.id, surface_at(Edge::Left, &self.look, self.width, self.margin))]);
+            }
+            Message::Entered => {
+                if !self.auto_hide {
+                    return Task::none();
+                }
+                self.hovering = true;
+                self.hide_at = None;
+                if !self.shown && self.animating.is_none() {
+                    self.show_at = Some(Instant::now() + self.look.hover);
+                }
+            }
+            Message::Left => {
+                if !self.auto_hide {
+                    return Task::none();
+                }
+                self.hovering = false;
+                self.show_at = None;
+                if self.shown && self.animating.is_none() {
+                    self.hide_at = Some(Instant::now());
+                }
+            }
+            Message::Tick => {
+                let now = Instant::now();
+                if let Some((to_shown, start)) = self.animating {
+                    let total = self.look.transition.as_secs_f32();
+                    let done = total <= f32::EPSILON;
+                    let p = if done { 1.0 } else { (now.saturating_duration_since(start).as_secs_f32() / total).min(1.0) };
+                    let from = if to_shown { self.look.handle } else { self.look.width };
+                    let to = if to_shown { self.look.width } else { self.look.handle };
+                    let from_margin = if to_shown { 0 } else { self.look.margin };
+                    let to_margin = if to_shown { self.look.margin } else { 0 };
+                    self.width = lerp_u32(from, to, p);
+                    self.margin = lerp_i32(from_margin, to_margin, p);
+                    let s = surface_at(Edge::Left, &self.look, self.width, self.margin);
+                    if p >= 1.0 || done {
+                        self.shown = to_shown;
+                        self.animating = None;
+                        self.width = if to_shown { self.look.width } else { self.look.handle };
+                        self.margin = if to_shown { self.look.margin } else { 0 };
+                        // The pointer may have left while the pill grew (or entered while it shrank).
+                        if to_shown && !self.hovering {
+                            self.hide_at = Some(now);
+                        } else if !to_shown && self.hovering {
+                            self.show_at = Some(now + self.look.hover);
+                        } else {
+                            self.hide_at = None;
+                        }
+                        return apply_geometry(self.id, surface(Edge::Left, &self.look, self.shown));
+                    }
+                    return apply_geometry(self.id, s);
+                }
+                if !self.shown {
+                    if self.show_at.is_some_and(|at| now >= at) {
+                        self.show_at = None;
+                        self.animating = Some((true, now));
+                    }
+                } else if self.hide_at.is_some_and(|at| now.saturating_duration_since(at) >= self.look.wait) {
+                    self.hide_at = None;
+                    self.animating = Some((false, now));
+                }
+            }
+        }
         Task::none()
     }
 
@@ -153,34 +635,57 @@ impl cosmic::Application for Dock {
     }
 }
 
+fn lerp_u32(from: u32, to: u32, p: f32) -> u32 {
+    (from as f32 + (to as f32 - from as f32) * p).round() as u32
+}
+
+fn lerp_i32(from: i32, to: i32, p: f32) -> i32 {
+    (from as f32 + (to as f32 - from as f32) * p).round() as i32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_rail_is_the_left_edge_and_reserves_its_width() {
-        let s = surface(Edge::Left, false, false, DRAWER);
-        assert_eq!(s.layer, Layer::Top);
-        assert_eq!(s.anchor, Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM);
-        assert_eq!(s.size, (RAIL, None));
-        assert_eq!(s.exclusive_zone, RAIL as i32);
-        assert_eq!(s.keyboard_interactivity, KeyboardInteractivity::None);
+    fn look() -> Look {
+        Look::new(DockConfig { anchor_gap: true, size: PanelSize::L, keyboard_interactivity: KeyboardSetting::OnDemand, ..Default::default() })
     }
 
     #[test]
-    fn the_drawer_opens_over_the_rail_and_takes_the_keyboard_on_demand() {
-        let s = surface(Edge::Left, false, true, DRAWER);
-        assert_eq!(s.anchor, Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM);
-        assert_eq!(s.size, (DRAWER, None));
-        assert_eq!(s.exclusive_zone, RAIL as i32);
+    fn cosmic_sizes_give_these_icon_sizes() {
+        assert_eq!([PanelSize::XS, PanelSize::S, PanelSize::M, PanelSize::L, PanelSize::XL].map(PanelSize::icon), [24, 32, 40, 48, 56]);
+        assert_eq!(PanelSize::Custom(32).icon(), 22);
+    }
+
+    #[test]
+    fn shown_it_is_a_floating_pill_centred_on_the_left_edge() {
+        let s = surface(Edge::Left, &look(), true);
+        assert_eq!(s.layer, Layer::Top);
+        assert_eq!(s.anchor, Anchor::LEFT);
+        assert_eq!(s.size, (56, Some(56)));
+        assert_eq!(s.margin, (0, 0, 0, 4));
         assert_eq!(s.keyboard_interactivity, KeyboardInteractivity::OnDemand);
     }
 
     #[test]
-    fn auto_hide_reserves_nothing() {
-        let s = surface(Edge::Left, true, false, DRAWER);
-        assert_eq!(s.size, (RAIL, None));
-        assert_eq!(s.exclusive_zone, 0);
-        assert_eq!(s.keyboard_interactivity, KeyboardInteractivity::None);
+    fn without_an_anchor_gap_it_sits_on_the_edge() {
+        let mut l = look();
+        l.margin = 0;
+        let s = surface(Edge::Left, &l, true);
+        assert_eq!(s.margin, (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn hidden_it_is_the_handle_at_the_edge() {
+        let s = surface(Edge::Left, &look(), false);
+        assert_eq!(s.size, (4, Some(56)));
+        assert_eq!(s.margin, (0, 0, 0, 0));
+        assert_eq!(s.anchor, Anchor::LEFT);
+    }
+
+    #[test]
+    fn overlay_reserves_no_work_area_shown_or_hidden() {
+        assert_eq!(surface(Edge::Left, &look(), true).exclusive_zone, 0);
+        assert_eq!(surface(Edge::Left, &look(), false).exclusive_zone, 0);
     }
 }

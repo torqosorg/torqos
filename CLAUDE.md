@@ -240,7 +240,7 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
 - **Tests.** Unit tests are `#[test]` functions: torqcli 526, wire 41, agent 39 (lib 22, service 16, scope 1),
   torq-model-proxy 75 (+1 ignored, by hand) (all run 2026-12-11 on `work/adr-064-internal-agent`); broker 339 (across
   its test binaries) and secrets 15 (2026-11-30, on `work/phase4`). The
-  `settings/` crate's own unit tests are 3 (the dock's surface geometry; run 2026-12-12); it is checked with
+  `settings/` crate's own unit tests are 5 (the dock's surface geometry and sizes; run 2026-12-12); it is checked with
   `nix develop .#torq-settings`.
   VM tests are `checks` in `flake.nix`, one file each in `tests/`. CI's `test` workflow runs on pull
   requests, by hand and inside each release, **not on pushes to `main`**, and GitHub does not run the

@@ -12,6 +12,8 @@ anyhow = "1"
 torq = { path = "../cli" }
 # COSMIC's notifications, from the panel's applet (ADR-049 4).
 zbus = "5"
+# COSMIC's dock settings are RON in cosmic-config; these are their shapes (the dock reads them live).
+serde = { version = "1", features = ["derive"] }
 
 # COSMIC's toolkit, at the revision COSMIC's own Settings 1.11.0 uses (the desktop's, ADR-045 amended).
 [dependencies.libcosmic]
