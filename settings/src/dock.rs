@@ -235,6 +235,7 @@ fn reread<T: serde::de::DeserializeOwned + PartialEq>(config: &Config, key: &'st
 impl CosmicConfigEntry for DockConfig {
     const VERSION: u64 = DOCK_VERSION;
 
+    /// Required by the trait; never called: the dock only reads COSMIC's dock settings, it never writes them.
     fn write_entry(&self, config: &Config) -> Result<(), cosmic_config::Error> {
         config.set("anchor_gap", self.anchor_gap)?;
         config.set("autohide_behavior", self.autohide_behavior)?;
@@ -547,7 +548,8 @@ impl cosmic::Application for Dock {
             cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::CursorLeft) => Some(Message::Left),
             _ => None,
         });
-        if self.auto_hide {
+        // Frames only while something is due: a wait or a transition. At rest the dock wakes for nothing (a laptop's battery).
+        if self.auto_hide && (self.show_at.is_some() || self.hide_at.is_some() || self.animating.is_some()) {
             Subscription::batch([config, pointer, cosmic::iced::time::every(TICK).map(|_| Message::Tick)])
         } else {
             Subscription::batch([config, pointer])
