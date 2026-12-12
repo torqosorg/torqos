@@ -19,6 +19,11 @@ pub const EVERY: Duration = Duration::from_secs(5);
 /// characters would be slow to lay out).
 pub const FULL: usize = 8;
 
+#[path = "markdown.rs"]
+mod markdown;
+
+use markdown::{answer, MarkdownCache};
+
 /// Everything one client of the agent's socket keeps: what the person has asked, what the agent said,
 /// and the steps it took. The window and the dock's drawer each own one.
 pub struct State {
@@ -30,6 +35,8 @@ pub struct State {
     remembered: Option<conversation::Seen>,
     looking: bool,
     talk: Conversation,
+    /// Each answer parsed for drawing, re-parsed only when its text changes.
+    markdown: MarkdownCache,
     /// What is typed in the ask box; the window's handover puts a question here too.
     pub(crate) question: String,
     /// Forget, asked first.
@@ -70,6 +77,8 @@ pub enum Message {
     FileAsked(crate::agentkit::FileAsk),
     FileAnswer(bool),
     Declined(u64, Result<String, String>),
+    /// A link in an answer: opened in the person's browser.
+    Link(String),
     /// The mark was pressed: the dock closes its drawer. The window has no drawer, so it does nothing.
     Toggle,
 }
@@ -84,6 +93,7 @@ impl Default for State {
             remembered: None,
             looking: false,
             talk: Conversation::default(),
+            markdown: MarkdownCache::default(),
             question: String::new(),
             forgetting: false,
             note: None,
@@ -104,6 +114,12 @@ impl State {
         if let Err(e) = r {
             self.note = Some((torq::app::said(&e), true));
         }
+    }
+
+    /// Bring the parsed answers up to date with the conversation (called when it changes, never per frame).
+    fn sync_markdown(&mut self) {
+        let turns: Vec<(usize, String)> = self.talk.turns().enumerate().map(|(i, t)| (i, t.answer.clone())).collect();
+        self.markdown.sync(turns.iter().map(|(i, t)| (*i, t.as_str())));
     }
 
     fn working(&self) -> bool {
@@ -133,6 +149,7 @@ impl State {
                 self.reach = l.reach;
                 self.engine = l.engine;
                 self.fates = l.fates;
+                self.sync_markdown();
             }
             Message::Question(s) => self.question = s,
             Message::Ask => {
@@ -158,6 +175,7 @@ impl State {
             Message::Heard(e) => {
                 let over = matches!(e, Event::Done { .. });
                 self.talk.heard(e);
+                self.sync_markdown();
                 if over {
                     return self.update(Message::Look);
                 }
@@ -165,6 +183,7 @@ impl State {
             Message::Noted(text) => self.note = Some((text, false)),
             Message::Lost(why) => {
                 self.talk.lost(&why);
+                self.sync_markdown();
                 return self.update(Message::Look);
             }
             Message::Stop => {
@@ -188,6 +207,7 @@ impl State {
                 self.note = Some(match r {
                     Ok(()) => {
                         self.talk.clear();
+                        self.sync_markdown();
                         self.remembered = Some(conversation::Seen::empty());
                         (torq::agent::FORGOTTEN.into(), false)
                     }
@@ -220,6 +240,7 @@ impl State {
                 return self.update(Message::Look);
             }
             Message::Settings => self.said_if_not(torq::app::open_settings("agent")),
+            Message::Link(url) => self.said_if_not(torq::app::open_url(&url)),
             Message::Toggle => (),
         }
         Task::none()
@@ -312,7 +333,7 @@ impl State {
         // The last turns in full; earlier ones folded (50 answers of 64 000 characters would be slow to lay out).
         let count = self.talk.turns().count();
         for (i, t) in self.talk.turns().enumerate() {
-            talk = talk.push(turn(t, &self.fates, i + FULL >= count, self.declining.busy(), Message::Review, Message::Decline));
+            talk = talk.push(turn(t, &self.fates, i + FULL >= count, self.declining.busy(), self.markdown.items(i), Message::Link, Message::Review, Message::Decline));
         }
         page = page.push(widget::scrollable(talk).height(Length::Fill));
         let proposals = self.talk.proposals();
@@ -357,6 +378,8 @@ pub fn turn<'a, M: Clone + 'static>(
     fates: &[(u64, Fate)],
     full: bool,
     declining: bool,
+    answer_md: Option<&'a [markdown::Item]>,
+    link: impl Fn(String) -> M + 'a,
     review: M,
     decline: impl Fn(u64) -> M + 'a,
 ) -> Element<'a, M> {
@@ -372,7 +395,11 @@ pub fn turn<'a, M: Clone + 'static>(
         if !t.answer.is_empty() {
             // The agent's words, framed and named as its own: they are not the rows TorqOS draws below
             // them, which they could otherwise imitate ("Proposed #57: applied").
-            let words = widget::column::with_capacity(2).spacing(spacing.space_xxxs).push(widget::text::caption(crate::agentkit::AGENTS_WORDS)).push(widget::text::body(t.answer.clone()).width(Length::Fill));
+            let drawn: Element<'a, M> = match answer_md {
+                Some(items) if !items.is_empty() => answer(items).map(link).into(),
+                _ => widget::text::body(t.answer.clone()).width(Length::Fill).into(),
+            };
+            let words = widget::column::with_capacity(2).spacing(spacing.space_xxxs).push(widget::text::caption(crate::agentkit::AGENTS_WORDS)).push(drawn);
             col = col.push(widget::container(words).padding(spacing.space_xs).class(theme::Container::Secondary).width(Length::Fill));
         }
         for e in &t.errors {
