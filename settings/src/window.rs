@@ -1110,7 +1110,7 @@ impl Settings {
             }
             Message::DesktopLoaded(r) => self.desktop = Some(r.into()),
             Message::DesktopSave => {
-                self.busy = Some("Saving your desktop".into());
+                self.busy = Some("Capturing your desktop".into());
                 self.note = None;
                 return cosmic::task::future(async { Message::DesktopSaved(blocking(|| app::sync_desktop(true)).await) });
             }
@@ -1119,8 +1119,8 @@ impl Settings {
                 self.note = Some(match r {
                     Ok(s) => {
                         let mut said = match s.saved {
-                            Some(seq) => format!("Saved your desktop (change #{seq})."),
-                            None => "Your desktop was saved already: nothing had changed.".to_string(),
+                            Some(seq) => format!("Desktop captured (commit #{seq})."),
+                            None => "Desktop already captured: nothing changed.".to_string(),
                         };
                         if s.applied > 0 {
                             said.push_str(&format!(" {} settings from your configuration were put on this desktop.", s.applied));
@@ -1132,7 +1132,7 @@ impl Settings {
                 return self.load();
             }
             Message::DesktopSaving(how) => {
-                self.busy = Some("Changing when your desktop is saved".into());
+                self.busy = Some("Changing when the desktop is captured".into());
                 self.note = None;
                 return cosmic::task::future(async move { Message::DesktopSavingDone(blocking(move || app::desktop_saving(how)).await) });
             }
@@ -1247,7 +1247,7 @@ impl Settings {
             Page::History => "Ledger",
             Page::Proposals => "Proposals",
             Page::Apps => "Apps",
-            Page::Desktop => "Desktop",
+            Page::Desktop => "Desktop capture",
             Page::Secrets => "Secrets",
             Page::Agent => "Agent",
             Page::Activity => "Agent Activity",
@@ -1958,7 +1958,7 @@ impl Settings {
         let spacing = cosmic::theme::spacing();
         let mut page = widget::column::with_capacity(4).spacing(spacing.space_m);
         page = page.push(widget::text::caption(
-            "Your desktop's look and feel (theme, panel, dock, wallpaper, shortcuts) kept in your own configuration: a machine rebuilt from it comes back looking the same, and each save is in the history, undoable. It is yours: no password.",
+            "COSMIC's theme, panel, dock, wallpaper and shortcuts, kept in your user tier. Each capture is a commit in the ledger.",
         ));
         let s = match &self.desktop {
             Some(Loaded::Got(s)) => s,
@@ -1968,14 +1968,14 @@ impl Settings {
         let automatic = s.saving == app::Saving::Automatic;
         let toggle = widget::toggler(automatic).on_toggle(|on| Message::DesktopSaving(if on { app::Saving::Automatic } else { app::Saving::Manual }));
         let state = app::desktop_state(&s.unsaved, &s.waiting, s.saved);
-        let mut save = widget::button::suggested("Save now");
+        let mut save = widget::button::suggested("Commit now");
         if self.busy.is_none() {
             save = save.on_press(Message::DesktopSave);
         }
         page = page.push(
             settings::section()
-                .title("Saving")
-                .add(settings::item::builder("Save automatically").description("Your changes are saved by themselves, within 15 minutes. Off: only when you press Save now.").control(toggle))
+                .title("Capture")
+                .add(settings::item::builder("Capture automatically").description("Commits COSMIC's settings to your user tier within 15 minutes.").control(toggle))
                 .add(settings::item_row(vec![cli_caption(if automatic { "request system desktop saving manual" } else { "request system desktop saving automatic" })]))
                 .add(settings::item_row(vec![widget::column::with_capacity(2)
                     .push(widget::text::body(state))
@@ -1990,9 +1990,9 @@ impl Settings {
             page = page.push(widget::text::caption(w));
         }
         if let Some(t) = app::desktop_taking_out(&s.to_take_out) {
-            page = page.push(widget::text::caption(format!("{t} Save now does it now.")));
+            page = page.push(widget::text::caption(format!("{t} Commit now does it now.")));
         }
-        page.push(widget::text::caption("Left out: other programs' settings (only COSMIC's own are kept), and what is this machine's rather than yours: which display the panel and dock are on, and when the machine sleeps.")).into()
+        page.push(widget::text::caption("Captured: COSMIC theme, panel, dock, wallpaper, shortcuts. Not captured: other apps' settings. Machine tier: display assignment and sleep.")).into()
     }
 
     fn apps_page(&self) -> Element<'_, Message> {
@@ -2018,7 +2018,7 @@ impl Settings {
             widget::row::with_capacity(2)
                 .spacing(spacing.space_xs)
                 .align_y(Alignment::Center)
-                .push(widget::search_input("Find an app to install", &self.app_search).on_input(Message::AppSearch).on_clear(Message::AppSearch(String::new())).on_submit(|_| Message::FindApp).width(Length::Fill))
+                .push(widget::search_input("Search apps", &self.app_search).on_input(Message::AppSearch).on_clear(Message::AppSearch(String::new())).on_submit(|_| Message::FindApp).width(Length::Fill))
                 .push(widget::button::standard("Search").on_press(Message::FindApp)),
         );
         let installed: Vec<&App> = match &self.apps {
@@ -2047,7 +2047,7 @@ impl Settings {
         match &self.apps {
             Loaded::Waiting => page = page.push(waiting()),
             Loaded::Failed(why) => page = page.push(failed(why, "show packages available", Message::Refresh)),
-            Loaded::Got(list) if list.is_empty() => page = page.push(widget::text::body("No apps yet. Search above to find one: it installs just for you, with no password.")),
+            Loaded::Got(list) if list.is_empty() => page = page.push(widget::text::body("No apps installed. Search to install one in your profile. No password.")),
             Loaded::Got(list) => {
                 let mut section = settings::section().title("Your apps");
                 for a in list {
@@ -2058,7 +2058,7 @@ impl Settings {
                     section = section.add(app_row(a, app::app_icon(&a.id), action.into()));
                 }
                 page = page.push(section);
-                page = page.push(widget::text::caption("Your apps are remembered in your configuration, so they come back on a rebuilt machine. What they saved stays in your home folder when you remove them."));
+                page = page.push(widget::text::caption("Apps are in your configuration, so they return on a rebuild. Removing one leaves its data in your home."));
             }
         }
         page.into()
@@ -2071,12 +2071,12 @@ impl Settings {
         let path = vec!["users".to_string(), "users".to_string(), me, "packages".to_string()];
         let mine: Vec<String> = self.active.get(&path).cloned().unwrap_or_default();
         let mut page = widget::column::with_capacity(3).spacing(spacing.space_m);
-        page = page.push(widget::text::caption("Programs you run in a terminal, like htop or git. They are built into your system, so adding one takes longer than an app."));
+        page = page.push(widget::text::caption("Command-line tools from nixpkgs, built into your system. Adding one rebuilds and takes longer than an app."));
         page = page.push(
             widget::row::with_capacity(2)
                 .spacing(spacing.space_xs)
                 .align_y(Alignment::Center)
-                .push(widget::search_input("Find a tool", &self.tool_search).on_input(Message::ToolSearch).on_clear(Message::ToolSearch(String::new())).on_submit(|_| Message::FindTool).width(Length::Fill))
+                .push(widget::search_input("Search tools", &self.tool_search).on_input(Message::ToolSearch).on_clear(Message::ToolSearch(String::new())).on_submit(|_| Message::FindTool).width(Length::Fill))
                 .push(widget::button::standard("Search").on_press(Message::FindTool)),
         );
         if let Some(found) = &self.tool_results {
@@ -2098,9 +2098,9 @@ impl Settings {
             return page.push(section).into();
         }
         if mine.is_empty() {
-            return page.push(widget::text::body("No tools of your own yet.")).into();
+            return page.push(widget::text::body("No command-line tools yet.")).into();
         }
-        let mut section = settings::section().title("Your tools");
+        let mut section = settings::section().title("Command-line tools");
         for name in mine {
             section = section.add(settings::item::builder(name.clone()).control(widget::button::standard("Remove").on_press_maybe(idle.then(|| Message::RemoveTool(name.clone())))));
         }
