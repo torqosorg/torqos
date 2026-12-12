@@ -93,7 +93,7 @@ impl Settings {
             );
             return match shown {
                 Loaded::Waiting => page.push(waiting()).into(),
-                Loaded::Failed(why) => page.push(failed(why)).into(),
+                Loaded::Failed(why) => page.push(failed(why, "show system agent activity", Message::Refresh)).into(),
                 Loaded::Got(text) => {
                     let cut = text.len() > CONVERSATION_SHOWN;
                     let mut end = text.len().min(CONVERSATION_SHOWN);
@@ -115,7 +115,7 @@ impl Settings {
         let clock = torq::history::Clock::system();
         let (me, days) = match &s.days {
             None | Some(Loaded::Waiting) => return page.push(waiting()).into(),
-            Some(Loaded::Failed(why)) => return page.push(failed(why)).into(),
+            Some(Loaded::Failed(why)) => return page.push(failed(why, "show system agent activity", Message::Refresh)).into(),
             Some(Loaded::Got(got)) => got,
         };
         let Some(days) = days else {

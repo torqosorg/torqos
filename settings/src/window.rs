@@ -223,6 +223,8 @@ fn asker(ui: Sender<Message>) -> impl Fn(String) -> bool + Send {
 pub enum Message {
     Refresh,
     Tick,
+    /// Run a command again after it failed.
+    Retry(String),
     Glance(Result<Glance, String>),
     Machine(Result<Machine, String>),
     History(Result<(Vec<Row>, usize), String>),
@@ -652,6 +654,7 @@ impl Settings {
         match message {
             Message::Refresh => return self.load(),
             Message::Tick => {}
+            Message::Retry(command) => return self.read(At::Read, command),
             Message::Glance(r) => self.glance = r.into(),
             Message::Machine(r) => self.machine = r.into(),
             Message::History(r) => self.history = r.into(),
@@ -1431,7 +1434,7 @@ impl Settings {
     fn output(&self, command: &str) -> Element<'_, Message> {
         match self.outputs.get(command) {
             None | Some(Loaded::Waiting) => waiting(),
-            Some(Loaded::Failed(why)) => failed(why),
+            Some(Loaded::Failed(why)) => failed(why, command, Message::Retry(command.to_string())),
             Some(Loaded::Got(text)) => widget::text::monotext(text.trim_end().to_string()).width(Length::Fill).into(),
         }
     }
@@ -1439,7 +1442,7 @@ impl Settings {
     fn diff(&self, command: &str) -> Element<'_, Message> {
         match self.outputs.get(command) {
             None | Some(Loaded::Waiting) => waiting(),
-            Some(Loaded::Failed(why)) => failed(why),
+            Some(Loaded::Failed(why)) => failed(why, command, Message::Retry(command.to_string())),
             Some(Loaded::Got(text)) => diff_view(text),
         }
     }
@@ -1557,7 +1560,7 @@ impl Settings {
         let spacing = cosmic::theme::spacing();
         let g = match &self.glance {
             Loaded::Waiting => return waiting(),
-            Loaded::Failed(why) => return failed(why),
+            Loaded::Failed(why) => return failed(why, "show system alarms", Message::Refresh),
             Loaded::Got(g) => g,
         };
         let headline = app::overview_headline(g.well);
@@ -1602,7 +1605,7 @@ impl Settings {
                     alarms = alarms.add(settings::item_row(row).align_y(Alignment::Center));
                 }
             }
-            Loaded::Failed(why) => alarms = alarms.add(failed(why)),
+            Loaded::Failed(why) => alarms = alarms.add(failed(why, "show system alarms", Message::Refresh)),
             Loaded::Waiting => alarms = alarms.add(waiting()),
         }
         page.push(alarms).into()
@@ -1785,7 +1788,7 @@ impl Settings {
                     .into()]));
                 }
             }
-            Some(Loaded::Failed(why)) => earlier = earlier.add(failed(why)),
+            Some(Loaded::Failed(why)) => earlier = earlier.add(failed(why, "show system commit", Message::Refresh)),
             _ => earlier = earlier.add(waiting()),
         }
         page.push(earlier).into()
@@ -1794,7 +1797,7 @@ impl Settings {
     fn history(&self) -> Element<'_, Message> {
         let (rows, total) = match &self.history {
             Loaded::Waiting => return waiting(),
-            Loaded::Failed(why) => return failed(why),
+            Loaded::Failed(why) => return failed(why, "show system ledger", Message::Refresh),
             Loaded::Got(got) => got,
         };
         if rows.is_empty() {
@@ -1873,7 +1876,7 @@ impl Settings {
         let mut page = widget::column::with_capacity(3).spacing(spacing.space_l);
         match &self.proposals {
             Loaded::Waiting => page = page.push(waiting()),
-            Loaded::Failed(why) => page = page.push(failed(why)),
+            Loaded::Failed(why) => page = page.push(failed(why, "show system proposals", Message::Refresh)),
             Loaded::Got(list) if list.is_empty() => page = page.push(widget::text::body("No proposals are waiting. When the agent proposes a change, you review it here.")),
             Loaded::Got(list) => {
                 let mut section = settings::section().title("Waiting for you");
@@ -1957,7 +1960,7 @@ impl Settings {
         ));
         let s = match &self.desktop {
             Some(Loaded::Got(s)) => s,
-            Some(Loaded::Failed(why)) => return failed(why),
+            Some(Loaded::Failed(why)) => return failed(why, "request system desktop save", Message::Refresh),
             _ => return waiting(),
         };
         let automatic = s.saving == app::Saving::Automatic;
@@ -2024,7 +2027,7 @@ impl Settings {
             let mut section = settings::section().title("Results");
             match found {
                 Loaded::Waiting => section = section.add(waiting()),
-                Loaded::Failed(why) => section = section.add(failed(why)),
+                Loaded::Failed(why) => section = section.add(failed(why, "show packages available", Message::Refresh)),
                 Loaded::Got(list) if list.is_empty() => section = section.add(widget::text::body("Nothing found.")),
                 Loaded::Got(list) => {
                     for a in list {
@@ -2041,7 +2044,7 @@ impl Settings {
         }
         match &self.apps {
             Loaded::Waiting => page = page.push(waiting()),
-            Loaded::Failed(why) => page = page.push(failed(why)),
+            Loaded::Failed(why) => page = page.push(failed(why, "show packages available", Message::Refresh)),
             Loaded::Got(list) if list.is_empty() => page = page.push(widget::text::body("No apps yet. Search above to find one: it installs just for you, with no password.")),
             Loaded::Got(list) => {
                 let mut section = settings::section().title("Your apps");
@@ -2078,7 +2081,7 @@ impl Settings {
             let mut section = settings::section().title("Results");
             match found {
                 Loaded::Waiting => section = section.add(waiting()),
-                Loaded::Failed(why) => section = section.add(failed(why)),
+                Loaded::Failed(why) => section = section.add(failed(why, "show packages available", Message::Refresh)),
                 Loaded::Got(list) if list.is_empty() => section = section.add(widget::text::body("Nothing found.")),
                 Loaded::Got(list) => {
                     for t in list.iter().take(app::TOOLS_LISTED) {
@@ -2107,7 +2110,7 @@ impl Settings {
         let mut page = widget::column::with_capacity(5).spacing(spacing.space_m);
         let status = match self.outputs.get(REMOTE) {
             Some(Loaded::Got(t)) => t,
-            Some(Loaded::Failed(why)) => return failed(why),
+            Some(Loaded::Failed(why)) => return failed(why, "show system remote", Message::Refresh),
             _ => return waiting(),
         };
         let source = vec!["system".to_string(), "software".to_string(), "torq".to_string(), "source".to_string()];
@@ -2174,7 +2177,7 @@ impl Settings {
                 key = key.add(settings::item_row(vec![widget::text::monotext(public).width(Length::Fill).into()]));
                 key = key.add(settings::item::builder("Add it as a deploy key, with write access").control(buttons));
             }
-            Some(Err(e)) => key = key.add(failed(e)),
+            Some(Err(e)) => key = key.add(failed(e, "request system remote key", Message::ShowKey)),
             None => {}
         }
         page.push(key).push(actions(app::BACKUP)).into()
@@ -2206,7 +2209,7 @@ impl Settings {
         ));
         let look = match &self.agent {
             Loaded::Got(l) => l,
-            Loaded::Failed(why) => return failed(why),
+            Loaded::Failed(why) => return failed(why, "show system agent", Message::Refresh),
             Loaded::Waiting => return waiting(),
         };
         let s = &look.setup;
@@ -2549,14 +2552,22 @@ fn remote_local(status: &str) -> String {
 }
 
 fn waiting() -> Element<'static, Message> {
-    widget::text::body("Asking…").into()
+    widget::row::with_capacity(2)
+        .spacing(cosmic::theme::spacing().space_xs)
+        .align_y(Alignment::Center)
+        .push(icon::from_name("content-loading-symbolic").icon())
+        .push(widget::text::body("Asking…"))
+        .into()
 }
 
-fn failed(why: &str) -> Element<'_, Message> {
-    widget::column::with_capacity(2)
-        .push(widget::text::title4("That did not work"))
-        .push(widget::text::body(plain(why)))
+/// A command that failed: the line, what it said, and the way to run it again.
+fn failed(why: &str, command: &str, retry: Message) -> Element<'static, Message> {
+    widget::column::with_capacity(3)
         .spacing(cosmic::theme::spacing().space_xs)
+        .push(widget::text::title4(format!("Could not run {command}")))
+        .push(widget::text::monotext(format!("torqcli: {command}")))
+        .push(widget::text::body(plain(why)))
+        .push(widget::button::standard("Retry").on_press(retry))
         .into()
 }
 

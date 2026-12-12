@@ -222,7 +222,7 @@ impl Settings {
         let mut list = settings::section().title("The secrets");
         match &s.list {
             Loaded::Waiting => list = list.add(waiting()),
-            Loaded::Failed(why) => list = list.add(failed(why)),
+            Loaded::Failed(why) => list = list.add(failed(why, "show system secrets", Message::Refresh)),
             Loaded::Got((secrets, unread)) => {
                 for why in unread {
                     list = list.add(widget::text::caption(format!("Not read: {why}")));
