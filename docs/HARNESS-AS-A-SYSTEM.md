@@ -205,11 +205,14 @@ from normal NixOS user space (`claude`, `opencode`, Paseo) and opt-in Project mi
 - [x] **Internal agent tools:** (built with it; `torq ask` prompts y/N, the window and applet show a dialog.) OS tools (`agent/src/tools.rs`) + bounded sandbox shell (`run_command`) + file
       view/edit (`read_file`, `edit_file`: direct in agent home/tmp; person-asked `FileRequest`/`FileResponse` over
       `/run/torq-agent/<person>.sock` for `/home/<person>` files, keeping `ProtectHome=true` intact).
-- [ ] **Projects MVP (ADR-062 amended, ADR-063 dropped):** rebase `work/agent-projects`, strip plain `claude` /
-      `opencode` PATH hijacking, keep isolated per-project micro-VMs + project-tagged proxy + `.git/hooks`/`.envrc`
-      read-only fence + explicit `torq ai <harness> [project]`. Warn/recommend Projects as the safe way for AI
-      harnesses without blocking user space. Heavy ADR-062 bridges (git push gateway, desktop port/paste/watcher
-      bridges, virtio-mem) deferred until after Phase 5 (UX & Desktop).
+- [x] **Projects MVP (ADR-062 amended, ADR-063 dropped):** built on `work/agent-projects-mvp` (off post-ADR-064
+      `main`, 2026-12-11): isolated per-project micro-VMs (microvm.nix + cloud-hypervisor, guest system
+      `modules/agent-guest.nix`, host units and launcher `torq-project-vm`), the project-tagged model proxy socket
+      (the one way out; `proxy/src/project.rs` names a caller by its unit in the cgroup tree), the read-only fence
+      on what host programs execute from the folder, and explicit `torq ai <harness> [project]`. No PATH hijacking:
+      harnesses run in the projects' VMs only (`torq.agent.projects.harness`), enabled by an administrator; user
+      space stays free (ADR-063 dropped). Heavy ADR-062 bridges (git push gateway, desktop port/paste/watcher
+      bridges, virtio-mem) deferred until after Phase 5 (UX & Desktop). Not yet tried end to end on a real machine.
 - [x] One full check for ADR-064 (2026-12-11, cf97e1a): 40 of 42; `agent-run` passed after bf3f290; `desktop-defaults` failed as on `main` before (the bug sweep's).
 - [ ] One full check for the Projects MVP.
 

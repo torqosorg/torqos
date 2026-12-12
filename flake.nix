@@ -6,6 +6,14 @@
     # COSMIC alone, newer than the release's (ADR-045, amended): the desktop's packages, its NixOS modules
     # and Mesa come from here; the rest of the system from `nixpkgs`.
     nixpkgs-cosmic.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # Each project's micro-VM (ADR-062 2): microvm.nix's guest module only (its kernel, initrd and store
+    # overlay); TorqOS starts the VMs itself (agent/src/project). Its nixpkgs is TorqOS's; its `spectrum` (a
+    # graphics build TorqOS does not use) follows nothing.
+    microvm = {
+      url = "github:microvm-nix/microvm.nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.spectrum.follows = "";
+    };
     # TODO(M4): lanzaboote for owner-key Secure Boot + measured boot.
     # lanzaboote = {
     #   url = "github:nix-community/lanzaboote";
@@ -13,7 +21,7 @@
     # };
   };
 
-  outputs = { self, nixpkgs, nixpkgs-cosmic, ... }:
+  outputs = { self, nixpkgs, nixpkgs-cosmic, microvm, ... }:
     let
       lib = nixpkgs.lib;
       linuxSystems = [ "x86_64-linux" "aarch64-linux" ];
@@ -70,6 +78,10 @@
           ./modules
         ];
         torq.desktop.cosmicNixpkgs = nixpkgs-cosmic;
+        torq.agent.microvmModule = microvm.nixosModules.microvm;
+        # The project VMs' guest (modules/agent-guest.nix): nixpkgs' own evaluator, from this flake's nixpkgs, so the
+        # guest is the host's and nothing here reaches nixpkgs' tree by `pkgs.path` (ADR-039, the `free` check).
+        torq.agent.nixosSystem = lib.mkDefault nixpkgs.lib.nixosSystem;
         torq.desktop.settingsPackage = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.torq-settings;
         torq.broker.package =
           lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.torq-broker;
@@ -199,6 +211,10 @@
         agent-service = import ./tests/agent-service.nix { inherit pkgs self; };
         # What an agent keeps, bounded (ADR-060): its home a btrfs subvolume with its limit, how long a conversation is kept.
         agent-home = import ./tests/agent-home.nix { inherit pkgs self; };
+        # A project's micro-VM (ADR-062 2): the guest, started by torq-project-vm from a build, its folder at its own path.
+        agent-guest = import ./tests/agent-guest.nix { inherit pkgs self; };
+        # A project's VM on the host (ADR-062 2): its unit, root's part, what the VM's programs see; the hypervisor stands in.
+        agent-projects = import ./tests/agent-projects.nix { inherit pkgs self; };
         # torq-mcp and Claude Code as a tool (ADR-051 5 and 7): a stand-in client; its proposal waits for the person.
         agent-mcp = import ./tests/agent-mcp.nix { inherit pkgs self; };
         remote = import ./tests/remote.nix { inherit pkgs self; };
@@ -273,13 +289,13 @@
             # No second nixpkgs in TorqOS's own Nix (modules, hosts, its three packages): one imported
             # has settings of its own, out of the check above. So nixpkgs' tree is not reached at all
             # (`pkgs.path`, `<nixpkgs>`, NixOS's modules' parent), however it is spelled. And no
-            # licence set but TorqOS's own packages': a package relabelled free passes nixpkgs' check.
-            src="${./modules} ${./hosts} ${./broker/package.nix} ${./cli/package.nix} ${./agent/package.nix} ${./proxy/package.nix} ${./local-model}"
+            # licence set but TorqOS's own packages' (and opencode's, MIT as upstream says, ADR-058): a package relabelled free passes nixpkgs' check.
+            src="${./modules} ${./hosts} ${./broker/package.nix} ${./cli/package.nix} ${./agent/package.nix} ${./proxy/package.nix} ${./opencode} ${./local-model}"
             if grep -rnE 'pkgs\.path|<nixpkgs>|import[[:space:]]*\(?[[:space:]]*(inputs\.)?nixpkgs([[:space:]]|\))|modulesPath[[:space:]]*\+[[:space:]]*"/\.\.|NIXPKGS_ALLOW' $src; then
               echo "nixpkgs' tree is reached above: a nixpkgs of its own would be out of the check (ADR-039)."
               exit 1
             fi
-            if grep -rnE '(^|[^.[:alnum:]])license[[:space:]]*=' $src | grep -vE 'package\.nix:[0-9]+:[[:space:]]*license = lib\.licenses\.asl20;$'; then
+            if grep -rnE '(^|[^.[:alnum:]])license[[:space:]]*=' $src | grep -vE 'package\.nix:[0-9]+:[[:space:]]*license = lib\.licenses\.asl20;$' | grep -vE -- '-opencode/package\.nix:[0-9]+:[[:space:]]*license = lib\.licenses\.mit;$'; then
               echo "A licence is set above: a package relabelled is out of nixpkgs' check (ADR-039)."
               exit 1
             fi

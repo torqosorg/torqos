@@ -852,6 +852,55 @@
         ]
       },
       "help": "Subnet mask of the interface, as the number of bits in the prefix (24)."
+    },
+    {
+      "help": "The folders this person gives their agent (ADR-062), by names of theirs: their agent works there, and nowhere else of theirs. Kept in users/<name>/projects.json",
+      "loc": [
+        "users",
+        "users",
+        "<name>",
+        "agent",
+        "project"
+      ],
+      "type": {
+        "elem": {
+          "name": "submodule"
+        },
+        "name": "attrsOf"
+      }
+    },
+    {
+      "help": "Its folder: inside the person's home, not the home itself or a hidden folder of it, and not inside another project.",
+      "loc": [
+        "users",
+        "users",
+        "<name>",
+        "agent",
+        "project",
+        "<name>",
+        "folder"
+      ],
+      "type": {
+        "name": "str"
+      }
+    },
+    {
+      "help": "The harness its sessions run: one this machine has enabled (`set torq agent projects harness <name> enable true`).",
+      "loc": [
+        "users",
+        "users",
+        "<name>",
+        "agent",
+        "project",
+        "<name>",
+        "harness"
+      ],
+      "type": {
+        "elem": {
+          "name": "str"
+        },
+        "name": "nullOr"
+      }
     }
   ],
   "passwords": [

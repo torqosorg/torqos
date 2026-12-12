@@ -652,6 +652,38 @@
       "kind": "container",
       "tier": "user"
     },
+    "users <name> agent": {
+      "help": "Your agent: the folders you give it",
+      "kind": "container",
+      "tier": "user"
+    },
+    "users <name> agent project": {
+      "help": "A folder you give your agent, by a name of yours: it works there, and nowhere else of yours",
+      "kind": "list",
+      "tier": "user",
+      "type": "project"
+    },
+    "users <name> agent project <name>": {
+      "help": "One of your projects",
+      "kind": "container",
+      "tier": "user"
+    },
+    "users <name> agent project <name> folder": {
+      "file": "users/<name>/projects.json",
+      "help": "Its folder: inside your home, not the home itself or a hidden folder of it, and not inside another project",
+      "key": "folder",
+      "kind": "leaf",
+      "tier": "user",
+      "type": "folder"
+    },
+    "users <name> agent project <name> harness": {
+      "file": "users/<name>/projects.json",
+      "help": "The harness its sessions run (one this machine has enabled: set torq agent projects harness <name> enable true)",
+      "key": "harness",
+      "kind": "leaf",
+      "tier": "user",
+      "values": {}
+    },
     "users <name> flatpaks": {
       "file": "users/<name>/flatpaks.json",
       "help": "Apps installed for this person, from Flathub",

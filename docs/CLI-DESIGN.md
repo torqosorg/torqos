@@ -217,6 +217,7 @@ setting); the old names still work for setting them, and the tree shows the NixO
 | `time timeZone` | `system time-zone` | `system/host.json` |
 | `environment systemPackages` | `system packages` | `system/packages.json` |
 | `users users <name> packages` | `users <name> packages` | `users/<name>/packages.json` (user tier) |
+| `users users <name> agent project <project> folder` · `… harness` | `users <name> agent project <project> …` | `users/<name>/projects.json`, under `<project>.folder` and `<project>.harness` (user tier, the person's alone; ADR-062) |
 | `torq services enabled` | `services` (the old list) | `services.json` |
 
 Software is set and shown at NixOS's own places, with TorqOS's unfree checks and messages; a person
@@ -294,6 +295,7 @@ settings (more are added one schema entry at a time):
 | `system packages <name>` (now `environment systemPackages`) | `system/packages.json` | system |
 | `system host-name <name>` · `system time-zone <tz>` | `system/host.json` (done: `modules/host.nix`) | system |
 | `users <name> packages <pkg>` (now `users users <name> packages`) | `users/<name>/packages.json` | user |
+| `users <name> agent project <project> folder <path>` · `… harness <harness>` (ADR-062 1: the folders a person gives their agent; a list inside the person's entry, its leaves in the person's one file under `<project>.<setting>`; the broker checks each folder is inside their home, not the home itself or a hidden folder of it, nor inside another project; only the person changes it, an administrator included, no agent proposes it, and a change of it builds nothing) | `users/<name>/projects.json` | user |
 
 Validation (enforced by the NixOS modules' types, the authority — the shell's schema only gives early
 errors and help): host names are RFC 1123 labels of at most 63 characters; time zones must exist in

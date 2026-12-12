@@ -160,15 +160,49 @@ What the model proxy records of what your agent asked (below) is kept apart, wit
 
 Claude Code, opencode and other coding tools are yours to install and run in your own account; TorqOS does not take
 them over. When you want one to work on a project without reaching the rest of your files, your keys or the
-machine, give it a **project**: a folder of yours, run in a micro-VM of its own that sees only that folder:
+machine, give it a **project**: a folder of yours, run in a micro-VM of its own that sees only that folder.
+
+!!! warning "Experimental, and not tried end to end yet"
+    Each part is tested on its own (the guest system from a build, the host's side in a VM test with a stand-in
+    hypervisor); `torq ai` against a running VM has not been tried on a real machine. An administrator enables the
+    harnesses first (`set torq agent projects harness claude-code enable true`, or `opencode`; Claude Code is
+    unfree, so it also needs `set torq unfree packages claude-code`).
+
+A project is made by an administrator-shaped change to your own settings, yours alone — no one else changes it, and
+your agent cannot make one:
 
 ```text
 alice@torq# set users alice agent project myapp folder /home/alice/src/myapp
 alice@torq# commit
-alice@torq> torq ai claude-code myapp
+alice@torq> torq ai claude myapp        (or `torq ai claude` from inside the folder; `claude`, `claude-code`: either)
 ```
 
-(Projects are being built; this page says more as they land.)
+The first time from a folder that is no project, you are asked once whether to make it one; saying yes records
+that change as you. Then the VM starts (yours to start and stop: `systemctl --user`-free, an administrator's
+`systemctl stop torq-project-alice@myapp` stops it), your terminal attaches to the session inside it, and the
+harness runs there in tmux: closing your terminal leaves it running; typing `torq ai claude myapp` again
+attaches to the same session.
+
+What a project is:
+
+- **Its folder**, inside your home: never your home itself, a hidden folder of it, or a folder inside another
+  project. Inside the VM it appears at the same path. Your agent is root there: it installs what it needs
+  (compilers, packages, Docker images), and that stays the VM's, kept between sessions on a disk of the VM's
+  own, counted against what its agent keeps (`torq agent home limit`).
+- **Its way out**: the model proxy, and nothing else on the network. The harness asks its model through TorqOS's
+  proxy, which puts your API key (a TorqOS secret the VM never sees) in its place; every request and every site
+  the project reaches is written down, each line named with the project it came from (the raw record,
+  `show system agent activity`; the Agent Activity page shows the sites and questions). An administrator can close
+  the web to projects (`set torq agent projects web false`), leaving only the sites the agents may reach.
+- **Its fence**: what your own programs run from the folder — git's hooks and config, `.envrc`, VS Code's and
+  JetBrains' settings, Claude Code's settings there — is read-only inside the VM, so nothing the harness writes
+  there runs as you at your next `git commit`. A project whose one of those is a link is refused, and says why.
+- **Nothing else of yours**: your home outside the folder, your keys, other projects and the machine are not in
+  the VM. Changes to the machine stay proposals, as everywhere, and wait for you.
+
+Sign a harness in once inside each project's VM (Claude Code: `/login`; with no browser there it shows a link
+and asks for the code) — its sign-in stays on the VM's own disk. Or let it ask your model through TorqOS's proxy
+with your API key, which is what opencode in a project does out of the box.
 
 ## Instructions for your agent
 

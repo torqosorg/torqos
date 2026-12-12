@@ -1641,6 +1641,11 @@ fn run_shell(args: &[String]) -> Result<i32> {
     if args.first().map(String::as_str) == Some("agent") && args.get(1).map(String::as_str) == Some("instructions") {
         return crate::agent::instructions(&args[2..]);
     }
+    // A harness as the person's agent, in their project's VM (ADR-062): `torq ai <harness> [project]`, and no other
+    // way of starting one from TorqOS (since ADR-064 nothing of a coding tool is on anyone's PATH but their own).
+    if args.first().map(String::as_str) == Some("ai") {
+        return crate::agent::projects::ai(&args[1..]);
+    }
     // A program run as the agent's account (ADR-041): its own entry, not a command of the shell.
     if args.first().map(String::as_str) == Some("agent") {
         return crate::agent::run(&args[1..]);

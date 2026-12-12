@@ -74,7 +74,7 @@ const FORBIDDEN_PREFIXES: &[&str] = &[
 /// added only together with the typed module that reads it, and with its shape in `user_leaf_ok`:
 /// `packages.json` (modules/packages.nix). `desktop.json` is read by no module: it is the person's COSMIC
 /// settings, put on their desktop by their own session (cli/src/desktop.rs), never by root.
-pub const USER_LEAVES: &[&str] = &["packages.json", "flatpaks.json", "desktop.json", "secrets.json"];
+pub const USER_LEAVES: &[&str] = &["packages.json", "flatpaks.json", "desktop.json", "secrets.json", "projects.json"];
 
 /// The most packages one user's list may hold: a lightly-approved change must not be able to start
 /// hours of downloads and builds while holding the broker lock.
@@ -95,6 +95,9 @@ pub fn user_leaf_ok(leaf: &str, value: &serde_json::Value) -> bool {
         "desktop.json" => desktop_ok(value),
         // What the person's own secrets may be used for (ADR-052): the daemon reads it, no module does.
         "secrets.json" => serde_json::to_vec(value).is_ok_and(|b| torq_wire::secrets::parse_person(&b).is_ok()),
+        // The folders the person gives their agent (ADR-062 1), in their shape; inside the person's own home is
+        // checked where their home is known (`Broker::check_user_data`). The agent's sessions read it, no module.
+        "projects.json" => serde_json::to_vec(value).is_ok_and(|b| torq_wire::projects::parse(&b, None).is_ok()),
         _ => false,
     }
 }
@@ -150,10 +153,11 @@ fn package_name_ok(name: &str) -> bool {
 /// A file no module reads (a person's desktop, cli/src/desktop.rs): a change of only these leaves the system as
 /// it is, so it is committed and ledgered without a build and a switch. Saved every few minutes as a person
 /// changes their desktop, it must not rebuild the machine each time. The rules of the secrets (ADR-052) are
-/// read by their daemon, from the repository, at each use: no module reads them either.
+/// read by their daemon, from the repository, at each use: no module reads them either; nor a person's projects
+/// (ADR-062), which the agent's sessions read at their start.
 pub fn builds_nothing(p: &str) -> bool {
     p == torq_wire::secrets::SYSTEM_RULES
-        || p.strip_prefix("users/").and_then(|rest| rest.split_once('/')).is_some_and(|(name, leaf)| user_name_ok(name) && (leaf == "desktop.json" || leaf == torq_wire::secrets::PERSON_RULES))
+        || p.strip_prefix("users/").and_then(|rest| rest.split_once('/')).is_some_and(|(name, leaf)| user_name_ok(name) && (leaf == "desktop.json" || leaf == torq_wire::secrets::PERSON_RULES || leaf == torq_wire::projects::FILE))
 }
 
 pub fn is_user_data(p: &str) -> bool {
@@ -212,14 +216,22 @@ pub fn tier_for_paths<S: AsRef<str>>(paths: &[S]) -> Tier {
         .unwrap_or(Tier::Observe)
 }
 
-/// A person's secrets' rules are theirs alone (ADR-052): refused unless every `users/<p>/secrets.json` among
+/// The leaves of a person's folder that are theirs alone (`check_personal`): their secrets' rules (ADR-052) and their
+/// projects, the folders they give their agent (ADR-062 1), each with what it is, in words.
+pub const PERSONAL: &[(&str, &str)] = &[(torq_wire::secrets::PERSON_RULES, "secrets"), (torq_wire::projects::FILE, "projects (the folders they give their agent)")];
+
+/// Whose `file` is, if it is a leaf of a person's folder that is theirs alone (`PERSONAL`): the person, and what it is.
+pub fn personal(file: &str) -> Option<(&str, &'static str)> {
+    let (owner, leaf) = file.strip_prefix("users/")?.split_once('/')?;
+    PERSONAL.iter().find(|(l, _)| *l == leaf).map(|(_, what)| (owner, *what))
+}
+
+/// A person's secrets' rules and projects are theirs alone (ADR-052, ADR-062): refused unless every such file among
 /// `files` is `by`'s own. Checked where every way in passes (the socket, sudo, a schedule), as `check_allowed` is.
-pub fn check_secret_rules<'a>(files: impl IntoIterator<Item = &'a str>, by: &str) -> Result<()> {
+pub fn check_personal<'a>(files: impl IntoIterator<Item = &'a str>, by: &str) -> Result<()> {
     for f in files {
-        if let Some((owner, _)) = f.strip_prefix("users/").and_then(|r| r.split_once('/')).filter(|(_, leaf)| *leaf == torq_wire::secrets::PERSON_RULES) {
-            if owner != by {
-                bail!("refused: {f} is {owner}'s: a person's secrets are theirs alone to change, an administrator's password included");
-            }
+        if let Some((owner, what)) = personal(f).filter(|(owner, _)| *owner != by) {
+            bail!("refused: {f} is {owner}'s: a person's {what} are theirs alone to change, an administrator's password included");
         }
     }
     Ok(())
@@ -293,7 +305,7 @@ mod tests {
         for p in ["users/casey/packages.json", "users/_svc/packages.json", "users/a-b_9/packages.json"] {
             assert_eq!(tier_for_path(p), Tier::User, "{p}");
         }
-        assert_eq!(USER_LEAVES, ["packages.json", "flatpaks.json", "desktop.json", "secrets.json"]);
+        assert_eq!(USER_LEAVES, ["packages.json", "flatpaks.json", "desktop.json", "secrets.json", "projects.json"]);
         // The modules read the same list (modules/packages.nix): the two cannot drift apart.
         let shared: Vec<String> = serde_json::from_str(include_str!("../user-leaves.json")).unwrap();
         assert_eq!(USER_LEAVES, shared, "broker/user-leaves.json");
@@ -332,9 +344,15 @@ mod tests {
     /// system's, builds nothing.
     #[test]
     fn a_persons_secrets_rules_are_theirs_alone_wherever_the_change_comes_from() {
-        assert!(check_secret_rules(["users/sam/secrets.json", "users/viper/packages.json"], "sam").is_ok());
-        assert!(check_secret_rules(["users/sam/secrets.json"], "viper").is_err(), "an administrator's approval is not sam's");
-        assert!(check_secret_rules(["nixos/services.json", "secrets/system.json"], "viper").is_ok(), "the system's are an administrator's");
+        assert!(check_personal(["users/sam/secrets.json", "users/viper/packages.json"], "sam").is_ok());
+        assert!(check_personal(["users/sam/secrets.json"], "viper").is_err(), "an administrator's approval is not sam's");
+        assert!(check_personal(["nixos/services.json", "secrets/system.json"], "viper").is_ok(), "the system's are an administrator's");
+        // A person's projects too (ADR-062 1): the folders they give their agent are theirs to choose.
+        assert!(check_personal(["users/sam/projects.json"], "sam").is_ok());
+        let e = check_personal(["users/viper/packages.json", "users/sam/projects.json"], "viper").unwrap_err().to_string();
+        assert!(e.contains("users/sam/projects.json is sam's: a person's projects (the folders they give their agent) are theirs alone"), "{e}");
+        assert!(builds_nothing("users/sam/projects.json") && !builds_nothing("users/sam/packages.json"));
+        assert_eq!(tier_for_path("users/sam/projects.json"), Tier::User);
         // Named twice, or naming another person: no rules file of a person's.
         assert!(!user_leaf_ok("secrets.json", &serde_json::json!({"t": {"kind": "token", "actors": ["sam"]}})));
     }

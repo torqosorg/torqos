@@ -772,7 +772,7 @@ pkgs.testers.runNixOSTest {
         answers("instructions?", "Told: Always answer in German.")
         assert sent()[-1]["body"]["system"].endswith("\n\n[Standing instructions from the person this agent works for]\nAlways answer in German."), sent()[-1]["body"]["system"]
         # On no command line of any process of the machine, nor in the journal.
-        lines_ = machine.succeed("for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null; echo; done")
+        lines_ = machine.succeed("for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null || true; echo; done")
         assert "answer in German" not in lines_
         assert "answer in German" not in machine.succeed("journalctl --no-pager -o cat"), "in the journal"
         # Instructions that cannot be used (here too long): the question is asked without them, and that is said.

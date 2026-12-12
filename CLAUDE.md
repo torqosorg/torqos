@@ -56,6 +56,8 @@ modules/               the distribution, as NixOS modules (torq.* options)
   local-model.nix      a local model for the agents: torq-llm, llama.cpp with no network on a socket only the model proxy reaches, `torq.agent.local` (ADR-061)
   agent.nix            each person's agent account torq-agent-<person>, what it may propose, `torq agent run`, `torq agent provider`/`model`/`endpoint` and torq-agent@<person>, TorqOS's own agent, `torq agent journal` (ADR-041, ADR-051 3, ADR-064)
   agent-home.nix       what an agent keeps, bounded: `torq agent history days`, `torq agent home limit` (each agent's home a btrfs subvolume with a quota, made at boot; ADR-060)
+  agent-projects.nix   a person's projects, their folders for their agent (ADR-062): `users/<name>/projects.json`, the harnesses enabled for the projects' VMs (`torq agent projects harness …`), `torq.agent.projects.web`
+  agent-guest.nix      the projects' micro-VM guest (microvm.nix) and the host's units around it (ADR-062): one template per person, `torq-project-<person>@<project>.service`
 hosts/
   image/               the release image's own system (`.#image`, `.#image-vmdk`)
   installer/           the ISO installer's system and the image it carries (`.#iso`)
@@ -68,6 +70,7 @@ agent/                 Rust crate: torq-agent-service — each person's agent on
                        torq-mcp — TorqOS's tools for a coding tool, an MCP server (ADR-051 7)
 proxy/                 Rust crate: torq-model-proxy — the relay to the model, its record, the sites an agent may reach (ADR-057; modules/model-proxy.nix)
 local-model/           the local models TorqOS knows (catalogue.nix: each file by commit and sha256) and its llama.cpp build (ADR-061)
+opencode/              opencode, upstream's baseline release, pinned (ADR-058); since ADR-064 run in the projects' VMs alone (ADR-062 9), not as anyone's agent
 wire/                  Rust crate: torq-wire — the socket's types and the ledger's words, shared by the three (ADR-044); the record's words (`activity`, ADR-057)
 tests/                 NixOS VM tests
 release/               allowed_signers: the keys a machine trusts a release from
@@ -163,9 +166,10 @@ agent's home a btrfs subvolume with a simple-quota limit, `show system agent` sa
    the agent socket (keeping `ProtectHome=true`). Removes Claude Code/opencode subprocess bridges, opencode port
    fencing, and plain `claude` PATH hijacking so normal NixOS tools (`claude`, `opencode`, Paseo) run freely outside
    TorqOS.
-2. **ADR-062 MVP (Projects, `work/agent-projects`):** explicit opt-in isolated micro-VMs (`torq ai <harness> [project]`)
-   with read-only host-exec fence and project-tagged proxy, no PATH hijacking, ADR-063 dropped (recommend Projects
-   instead of blocking user space); heavier bridges deferred until after UX & Desktop.
+2. **ADR-062 MVP (Projects, `work/agent-projects-mvp`, built 2026-12-11 on post-ADR-064 `main`, pending its full
+   check):** explicit opt-in isolated micro-VMs (`torq ai <harness> [project]`) with read-only host-exec fence and
+   project-tagged proxy, no PATH hijacking, ADR-063 dropped (recommend Projects instead of blocking user space);
+   heavier bridges deferred until after UX & Desktop.
 3. **UX & Desktop (Phase 5 + M4 gaps)**, then a focused bug sweep.
 
 Milestones as built (`docs/ROADMAP.md`'s checkboxes are the most current record): M1, M1.5, M2 and M3

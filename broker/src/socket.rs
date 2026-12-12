@@ -154,11 +154,11 @@ pub fn gate(who: &Caller, cmd: &str, change: Option<&Change>, user: Option<&str>
     if !who.person {
         return Gate::Refused(format!("{} is not a person's account: only people, and the agent, propose changes", who.name));
     }
-    // A person's secrets' rules are theirs alone (ADR-052): an administrator's password applies, schedules or
+    // A person's secrets' rules and projects are theirs alone (ADR-052, ADR-062): an administrator's password applies, schedules or
     // undoes no change to anyone else's. What the agent may do with a secret is its owner's to say.
     if let (Some(c), "apply" | "apply-confirmed" | "revert" | "schedule") = (change, cmd) {
-        if let Some(f) = c.files.iter().find(|f| others_secret_rules(&who.name, f)) {
-            return Gate::Refused(format!("{f}: a person's secrets are theirs alone to change"));
+        if let Some((f, what)) = c.files.iter().find_map(|f| policy::personal(f).filter(|(owner, _)| *owner != who.name).map(|(_, what)| (f, what))) {
+            return Gate::Refused(format!("{f}: a person's {what} are theirs alone to change"));
         }
     }
     match cmd {
@@ -237,11 +237,6 @@ pub fn account(name: &str, passwd: &str, group: &str, agents: &crate::agent::Lim
         bail!("{name:?} shares its uid with {:?}: not one account", c.name);
     }
     Ok(c)
-}
-
-/// Whether `file` is someone other than `name`'s secrets' rules (`users/<other>/secrets.json`).
-fn others_secret_rules(name: &str, file: &str) -> bool {
-    file.strip_prefix("users/").and_then(|r| r.split_once('/')).is_some_and(|(n, leaf)| leaf == torq_wire::secrets::PERSON_RULES && n != name)
 }
 
 /// Whether `file` is in `name`'s own folder of the configuration.
