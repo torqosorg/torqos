@@ -2016,10 +2016,10 @@ pub static VIEWS: &[View] = &[
         icon: "software-update-available-symbolic",
         sections: &[("What this machine runs", "show version")],
         actions: &[
-            run("Load the newest TorqOS into the draft", "request system update"),
+            run("Load the newest TorqOS into the candidate", "request system update"),
             run("Load everything newer, nixpkgs too", "request system update all"),
-            op("Load an earlier configuration's software…", "request system software rollback "),
-            op("Search the software you can install…", "show packages "),
+            op("Roll software back…", "request system software rollback "),
+            op("Search installable software…", "show packages "),
             cf("Add a package for everyone…", "set environment systemPackages "),
             cf("Add a package for one person…", "set users users "),
             cf("Remove a package…", "delete environment systemPackages "),
@@ -2054,9 +2054,9 @@ pub static VIEWS: &[View] = &[
         actions: &[
             run("Change your password", "request system password"),
             op("Change someone's password…", "request system password "),
-            run("Return the machine to its history", "request system repair"),
-            run("Say no more of a ledger disagreement", "request system ledger acknowledge"),
-            run("Cancel the commit scheduled", "clear system commit"),
+            run("Repair: return to the recorded configuration", "request system repair"),
+            run("Acknowledge ledger disagreement", "request system ledger acknowledge"),
+            run("Cancel scheduled commit", "clear system commit"),
         ],
     },
 ];
@@ -2729,17 +2729,17 @@ pub const TOOLS_LISTED: usize = 40;
 /// automatic save holds anything back.
 pub fn desktop_state(unsaved: &[String], waiting: &[String], saved: usize) -> String {
     if !unsaved.is_empty() {
-        format!("Not saved yet: {}", desktop_words(unsaved))
+        format!("Not captured: {}", desktop_words(unsaved))
     } else if !waiting.is_empty() {
-        format!("Saved: {saved} settings")
+        format!("Captured: {saved} settings")
     } else {
-        format!("Saved: {saved} settings, nothing new since")
+        format!("Captured: {saved} settings; no changes since")
     }
 }
 
 /// The Desktop page's note on settings still to be put on this desktop (None: none).
 pub fn desktop_to_apply(n: usize) -> Option<String> {
-    (n > 0).then(|| format!("{n} settings from your configuration are still to be put on this desktop: at your next login, or now with Save now."))
+    (n > 0).then(|| format!("{n} settings to apply at the next login; Commit now does it now."))
 }
 
 /// The Agent page's line for its service.
@@ -3873,7 +3873,7 @@ pub fn restart_approval_agent() {
 // ── Backing the configuration up to a repository ─────────────────────────────────────────────────
 
 /// What the Backup tab offers once a repository is connected.
-pub const BACKUP: &[Action] = &[run("Load what waits on the repository into your draft", "request system pull"), run("Clear the repository's alarm, having looked into it", "request system remote clear")];
+pub const BACKUP: &[Action] = &[run("Pull remote changes into the candidate", "request system pull"), run("Acknowledge remote alarm", "request system remote clear")];
 
 /// A GitHub repository's owner and name, from its SSH address.
 pub fn github_repo(url: &str) -> Option<(String, String)> {
@@ -4506,11 +4506,11 @@ mod moved_decisions {
     #[test]
     fn the_desktop_and_commands_pages_words() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(desktop_state(&[], &[], 12), "Saved: 12 settings, nothing new since");
-        assert_eq!(desktop_state(&[], &s(&["com.system76.CosmicComp/v1/x"]), 12), "Saved: 12 settings");
-        assert!(desktop_state(&s(&["com.system76.CosmicComp/v1/x"]), &s(&["a"]), 12).starts_with("Not saved yet: "));
+        assert_eq!(desktop_state(&[], &[], 12), "Captured: 12 settings; no changes since");
+        assert_eq!(desktop_state(&[], &s(&["com.system76.CosmicComp/v1/x"]), 12), "Captured: 12 settings");
+        assert!(desktop_state(&s(&["com.system76.CosmicComp/v1/x"]), &s(&["a"]), 12).starts_with("Not captured: "));
         assert_eq!(desktop_to_apply(0), None);
-        assert!(desktop_to_apply(3).unwrap().starts_with("3 settings from your configuration"));
+        assert!(desktop_to_apply(3).unwrap().starts_with("3 settings to apply"));
         assert_eq!(command_prompt(false, &s(&["x"])), "torqcli>");
         assert_eq!(command_prompt(true, &[]), "torqcli#");
         assert_eq!(command_prompt(true, &s(&["system", "software"])), "[edit system software] torqcli#");
