@@ -64,17 +64,17 @@ fn main() -> ExitCode {
                 }
             };
             if let Some((_, why)) = file.wrong.iter().find(|(n, _)| n == name) {
-                eprintln!("This tunnel is not right: {why}");
+                eprintln!("Invalid tunnel: {why}");
                 return ExitCode::from(CONFIG);
             }
             let Some(t) = file.tunnels.iter().find(|t| t.name == *name) else {
-                eprintln!("There is no tunnel `{name}` in {}.", tunnels::file().map(|p| p.display().to_string()).unwrap_or_default());
+                eprintln!("No tunnel named {name} in {}.", tunnels::file().map(|p| p.display().to_string()).unwrap_or_default());
                 return ExitCode::from(CONFIG);
             };
             eprintln!("Connecting to {}", t.describe());
             // Becomes ssh: systemd watches ssh itself, and its words are the journal's.
             let e = Command::new("ssh").args(t.ssh_args()).exec();
-            eprintln!("cannot run ssh: {e}");
+            eprintln!("Could not run ssh: {e}");
             ExitCode::FAILURE
         }
         _ => {
