@@ -549,7 +549,7 @@ fn serve_loop(agent: Arc<Agent>, listener: UnixListener) -> Result<()> {
                 if matches!(e.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::ConnectionAborted)
                     || matches!(rustix::io::Errno::from_io_error(&e), Some(rustix::io::Errno::MFILE | rustix::io::Errno::NFILE)) =>
             {
-                if failing % 100 == 0 {
+                if failing.is_multiple_of(100) {
                     eprintln!("torq-agent-service: taking a connection: {e} (again, a moment later)");
                 }
                 failing = failing.wrapping_add(1);

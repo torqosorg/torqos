@@ -421,14 +421,10 @@ pub fn person_home_rel(person: &str, raw_path: &str) -> Result<Option<String>> {
     let prefix = format!("/home/{person}");
     let rel_raw = if let Some(r) = p.strip_prefix("~/") {
         Some(r)
-    } else if p == "~" {
+    } else if p == "~" || p == prefix {
         Some("")
-    } else if p == prefix {
-        Some("")
-    } else if let Some(r) = p.strip_prefix(&format!("{prefix}/")) {
-        Some(r)
     } else {
-        None
+        p.strip_prefix(&format!("{prefix}/"))
     };
     let Some(rel_raw) = rel_raw else {
         return Ok(None);
