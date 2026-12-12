@@ -454,7 +454,7 @@ pkgs.testers.runNixOSTest {
         assert grants() == []
         goes_through()
         shown = machine.succeed("su - dev -c 'torqcli show system secrets'")
-        assert "approved without-asking [!! NEVER ASKS YOU]" in shown, shown
+        assert "agent: yes, never ask" in shown, shown
         # A grant widens no rule, and neither does this: another host is still refused.
         status, body, _ = use("torq-agent-dev", "/user/dev/gh/other.example.test/echo", "-H", f"X-Torq-Session: {s3}")
         assert status == 403, (status, body)
