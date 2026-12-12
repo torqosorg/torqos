@@ -114,9 +114,7 @@ impl<'a> Server<'a> {
             return id.is_some().then(|| error(reply_to.clone(), INVALID_REQUEST, "Invalid Request: method is not a string"));
         };
         // A notification (`notifications/initialized`, `notifications/cancelled`, …): never answered.
-        if id.is_none() {
-            return None;
-        }
+        id.as_ref()?;
         if !id_ok {
             return Some(error(Value::Null, INVALID_REQUEST, "Invalid Request: an id is a string or a whole number"));
         }
