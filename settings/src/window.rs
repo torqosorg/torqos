@@ -111,7 +111,7 @@ pub struct Settings {
     console: Console,
     glance: Loaded<Glance>,
     machine: Loaded<Machine>,
-    history: Loaded<Vec<Row>>,
+    history: Loaded<(Vec<Row>, usize)>,
     proposals: Loaded<Vec<Proposal>>,
     /// Each command's output, by the command.
     outputs: HashMap<String, Loaded<String>>,
@@ -222,7 +222,7 @@ pub enum Message {
     Refresh,
     Glance(Result<Glance, String>),
     Machine(Result<Machine, String>),
-    History(Result<Vec<Row>, String>),
+    History(Result<(Vec<Row>, usize), String>),
     Proposals(Result<Vec<Proposal>, String>),
     Output(String, Result<String, String>),
     /// Do this command, here or in a terminal.
@@ -1215,7 +1215,7 @@ impl Settings {
         match self.page() {
             Page::Overview => tasks.push(cosmic::task::future(async { Message::Machine(blocking(app::machine).await) })),
             Page::History => {
-                tasks.push(cosmic::task::future(async { Message::History(blocking(|| app::history(HISTORY)).await) }));
+                tasks.push(cosmic::task::future(async { Message::History(blocking(|| app::history_page(HISTORY)).await) }));
                 tasks.push(self.read(At::Read, COMMITS.into()));
             }
             Page::Proposals => tasks.push(cosmic::task::future(async { Message::Proposals(blocking(app::proposals).await) })),
@@ -1673,7 +1673,9 @@ impl Settings {
         let mut earlier = settings::section();
         match self.outputs.get(COMMITS) {
             Some(Loaded::Got(t)) => {
-                for (n, text) in app::configurations(t).into_iter().skip(1).take(50) {
+                let configurations = app::configurations(t);
+                let total = configurations.len().saturating_sub(1);
+                for (n, text) in configurations.into_iter().skip(1).take(50) {
                     earlier = earlier.add(
                         settings::item_row(vec![
                             widget::text::body(text).width(Length::Fill).into(),
@@ -1683,6 +1685,13 @@ impl Settings {
                         .spacing(spacing.space_s),
                     );
                 }
+                if total > 50 {
+                    earlier = earlier.add(settings::item_row(vec![widget::text::caption(format!(
+                        "Showing the latest 50 of {total} configurations. In a terminal: show system commit lists them all."
+                    ))
+                    .width(Length::Fill)
+                    .into()]));
+                }
             }
             Some(Loaded::Failed(why)) => earlier = earlier.add(failed(why)),
             _ => earlier = earlier.add(waiting()),
@@ -1691,10 +1700,10 @@ impl Settings {
     }
 
     fn history(&self) -> Element<'_, Message> {
-        let rows = match &self.history {
+        let (rows, total) = match &self.history {
             Loaded::Waiting => return waiting(),
             Loaded::Failed(why) => return failed(why),
-            Loaded::Got(rows) => rows,
+            Loaded::Got(got) => got,
         };
         if rows.is_empty() {
             return widget::text::body("Nothing has changed yet.").into();
@@ -1717,6 +1726,13 @@ impl Settings {
             }
             page = page.push(section);
         }
+        if *total > rows.len() {
+            page = page.push(widget::text::caption(format!(
+                "Showing the latest {} of {} changes. In a terminal: show system ledger 10000 lists the latest 10000, and show system ledger <count> shows fewer.",
+                rows.len(),
+                total
+            )));
+        }
         page.into()
     }
 
@@ -1724,7 +1740,7 @@ impl Settings {
     fn change_page(&self, seq: u64) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
         let row = match &self.history {
-            Loaded::Got(rows) => rows.iter().find(|r| r.seq == seq),
+            Loaded::Got((rows, _)) => rows.iter().find(|r| r.seq == seq),
             _ => None,
         };
         let mut page = widget::column::with_capacity(5).spacing(spacing.space_m);

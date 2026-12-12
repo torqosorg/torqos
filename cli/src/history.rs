@@ -304,6 +304,11 @@ pub struct Row {
     pub text: String,
 }
 
+/// How many rows `rows` would make with no limit: the ledger's changes, a settled proposal counted once.
+pub fn count(entries: &[Entry]) -> usize {
+    entries.iter().filter(|e| !(e.kind == "proposal" && settled(entries, e.seq))).count()
+}
+
 /// The last `limit` changes, oldest first, in local time. A proposal that was applied (or failed) is
 /// folded into its result. Who made a change is said whenever it was not the user — the agent, say — and
 /// a change an agent proposed, or one made from untrusted text, is marked: the log is where a person audits
