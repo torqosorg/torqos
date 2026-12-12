@@ -2049,7 +2049,9 @@ impl Settings {
         if self.github.is_some() && self.gh_repo.is_some() && self.gh_repo == connected {
             page = page.push(settings::section().title("One step left").add(settings::item::builder("Give the repository this machine's key").description("TorqOS Settings adds it for you: only this machine, and only this repository").control(widget::button::suggested("Finish").on_press(Message::GhFinish))));
         }
-        page = page.push(settings::section().title("This machine's repository").add(settings::item_row(vec![widget::text::monotext(status.trim_end().to_string()).width(Length::Fill).into()])));
+        // The command's own lines, as it prints them: never wrapped (a wrapped indent reads as prose).
+        let blob = widget::scrollable::horizontal(widget::text::monotext(status.trim_end().to_string()));
+        page = page.push(settings::section().title("This machine's repository").add(settings::item_row(vec![blob.into()])));
         let mut key = settings::section().title("This machine's key");
         key = key.add(settings::item::builder("Lets this machine, and only it, write to this one repository").control(widget::button::standard("Show key").on_press(Message::ShowKey)));
         match &self.machine_key {
