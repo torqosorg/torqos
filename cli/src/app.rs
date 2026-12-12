@@ -2516,7 +2516,7 @@ impl<'a> Panel<'a> {
             Panel::Needs(n) => Some((match n { Needs::Restart(_) => "Restart needed".to_string(), _ => "Log out needed".to_string() }, n.line().unwrap_or_default(), "overview")),
             Panel::Alarm(a) => Some(("TorqOS needs a look".to_string(), a.to_string(), "overview")),
             Panel::Waiting(n) => Some((
-                if *n == 1 { "A proposal is waiting".to_string() } else { format!("{n} proposals are waiting") },
+                if *n == 1 { "1 proposal waiting".to_string() } else { format!("{n} proposals waiting") },
                 if *n == 1 { "Review it in TorqOS Settings.".to_string() } else { "Review them in TorqOS Settings.".to_string() },
                 "proposals",
             )),
@@ -2597,7 +2597,7 @@ pub fn panel_popup(glance: &Option<Result<Glance, String>>, now: i64) -> PanelPo
     match Panel::of(glance) {
         Panel::Confirm(c) => {
             let left = c.at.map(|at| (at - now).max(0)).map(|s| format!("{}:{:02} left. ", s / 60, s % 60)).unwrap_or_default();
-            p.text = format!("{left}Change #{} rolls back at {} unless you confirm it.", c.seq, c.deadline);
+            p.text = format!("{left}Commit #{} rolls back at {} unless confirmed.", c.seq, c.deadline);
             let restart_too = matches!(glance, Some(Ok(g)) if matches!(g.needs, Needs::Restart(_)));
             p.button = Some(PanelButton::Confirm { restart_too });
         }
@@ -2616,12 +2616,12 @@ pub fn panel_popup(glance: &Option<Result<Glance, String>>, now: i64) -> PanelPo
         }
         Panel::Draft => {
             p.open = "changes";
-            p.text = "You have changes not yet committed.".into();
+            p.text = "Candidate has uncommitted changes.".into();
         }
         Panel::Well => {
-            p.text = "This machine is exactly as its history says.".into();
+            p.text = "Running configuration matches the ledger.".into();
             if let Some(Ok(Glance { last: Some(last), .. })) = glance {
-                p.last = Some(format!("Last change: {last}"));
+                p.last = Some(format!("Last commit: {last}"));
             }
         }
         Panel::Unknown => {
@@ -2638,7 +2638,7 @@ pub fn panel_popup(glance: &Option<Result<Glance, String>>, now: i64) -> PanelPo
 
 /// The overview's headline, which the status lines are also compared with.
 pub fn overview_headline(well: bool) -> &'static str {
-    if well { "This machine is exactly as its history says" } else { "This machine needs a look" }
+    if well { "Running configuration matches the ledger" } else { "Running configuration differs from the ledger" }
 }
 
 /// The button of a row of the overview's "Waiting for you".
@@ -2661,7 +2661,8 @@ impl WaitButton {
             WaitButton::Confirm { restart_too: false } => "Confirm",
             WaitButton::Restart => "Restart…",
             WaitButton::LogOut => "Log out…",
-            WaitButton::ReviewDraft | WaitButton::ReviewProposals => "Review",
+            WaitButton::ReviewDraft => "Review candidate",
+            WaitButton::ReviewProposals => "Review proposals",
         }
     }
 }
@@ -2671,7 +2672,7 @@ impl WaitButton {
 pub fn overview_waiting(g: &Glance) -> Vec<(String, WaitButton)> {
     let mut rows = Vec::new();
     if let Some(c) = &g.confirm {
-        rows.push((format!("Change #{} rolls back at {} unless you confirm it.", c.seq, c.deadline), WaitButton::Confirm { restart_too: matches!(g.needs, Needs::Restart(_)) }));
+        rows.push((format!("Commit #{} rolls back at {} unless confirmed.", c.seq, c.deadline), WaitButton::Confirm { restart_too: matches!(g.needs, Needs::Restart(_)) }));
     }
     match (&g.needs, g.needs.line()) {
         (Needs::Restart(_), Some(l)) => rows.push((l, WaitButton::Restart)),
@@ -2679,10 +2680,10 @@ pub fn overview_waiting(g: &Glance) -> Vec<(String, WaitButton)> {
         _ => {}
     }
     if g.draft {
-        rows.push(("You have changes not yet committed.".to_string(), WaitButton::ReviewDraft));
+        rows.push(("Candidate has uncommitted changes.".to_string(), WaitButton::ReviewDraft));
     }
     if g.waiting > 0 {
-        let s = if g.waiting == 1 { "A proposal is waiting for you.".to_string() } else { format!("{} proposals are waiting for you.", g.waiting) };
+        let s = if g.waiting == 1 { "1 proposal waiting.".to_string() } else { format!("{} proposals waiting.", g.waiting) };
         rows.push((s, WaitButton::ReviewProposals));
     }
     rows
@@ -4367,9 +4368,9 @@ mod moved_decisions {
         g.needs = Needs::Nothing;
         g.alarm = None;
         let (summary, body, page) = Panel::of(&Some(Ok(g.clone()))).notice().unwrap();
-        assert_eq!((summary.as_str(), body.as_str(), page), ("2 proposals are waiting", "Review them in TorqOS Settings.", "proposals"));
+        assert_eq!((summary.as_str(), body.as_str(), page), ("2 proposals waiting", "Review them in TorqOS Settings.", "proposals"));
         g.waiting = 1;
-        assert_eq!(Panel::of(&Some(Ok(g.clone()))).notice().unwrap(), ("A proposal is waiting".to_string(), "Review it in TorqOS Settings.".to_string(), "proposals"));
+        assert_eq!(Panel::of(&Some(Ok(g.clone()))).notice().unwrap(), ("1 proposal waiting".to_string(), "Review it in TorqOS Settings.".to_string(), "proposals"));
         g.waiting = 0;
         assert_eq!(Panel::of(&Some(Ok(g))).notice(), None);
     }
@@ -4390,7 +4391,7 @@ mod moved_decisions {
         let badge = |g: Glance| Panel::of(&Some(Ok(g))).badge(false);
         // Well: said so, with the last change; no badge, no button.
         let p = pop(glance());
-        assert_eq!((p.text.as_str(), p.last.as_deref(), p.open, p.button.clone()), ("This machine is exactly as its history says.", Some("Last change: Added vim"), "overview", None));
+        assert_eq!((p.text.as_str(), p.last.as_deref(), p.open, p.button.clone()), ("Running configuration matches the ledger.", Some("Last commit: Added vim"), "overview", None));
         assert_eq!(badge(glance()), None);
         assert_eq!(panel_title(&Some(Ok(glance()))), "TorqOS 0.4.0");
         assert_eq!(panel_title(&None), "TorqOS");
@@ -4403,7 +4404,7 @@ mod moved_decisions {
         let mut g = glance();
         g.confirm = Some(confirm.clone());
         let p = pop(g.clone());
-        assert_eq!(p.text, "2:05 left. Change #7 rolls back at 12:30 unless you confirm it.");
+        assert_eq!(p.text, "2:05 left. Commit #7 rolls back at 12:30 unless confirmed.");
         assert_eq!(p.button, Some(PanelButton::Confirm { restart_too: false }));
         assert_eq!(badge(g.clone()), Some(Badge::Warning));
         g.needs = Needs::Restart(vec!["kernel"]);
@@ -4411,7 +4412,7 @@ mod moved_decisions {
         g.confirm = Some(Confirm { at: Some(5), ..confirm.clone() });
         assert!(pop(g.clone()).text.starts_with("0:00 left. "));
         g.confirm = Some(Confirm { at: None, ..confirm });
-        assert!(pop(g).text.starts_with("Change #7 rolls back"), "no deadline in seconds: no countdown");
+        assert!(pop(g).text.starts_with("Commit #7 rolls back"), "no deadline in seconds: no countdown");
         // Needs: restart is a warning, a log out is not; the button follows.
         let mut g = glance();
         g.needs = Needs::Restart(vec!["kernel"]);
@@ -4442,7 +4443,7 @@ mod moved_decisions {
         let mut g = glance();
         g.draft = true;
         let p = pop(g.clone());
-        assert_eq!((p.text.as_str(), p.open, badge(g)), ("You have changes not yet committed.", "changes", Some(Badge::Accent)));
+        assert_eq!((p.text.as_str(), p.open, badge(g)), ("Candidate has uncommitted changes.", "changes", Some(Badge::Accent)));
         // A use of a secret that waits comes first.
         assert_eq!(Panel::Well.badge(true), Some(Badge::Warning));
     }
@@ -4460,18 +4461,18 @@ mod moved_decisions {
         assert_eq!(buttons, vec![
             ("Confirm, then restart", WaitButton::Confirm { restart_too: true }),
             ("Restart…", WaitButton::Restart),
-            ("Review", WaitButton::ReviewDraft),
-            ("Review", WaitButton::ReviewProposals),
+            ("Review candidate", WaitButton::ReviewDraft),
+            ("Review proposals", WaitButton::ReviewProposals),
         ]);
-        assert_eq!(rows[0].0, "Change #3 rolls back at 09:00 unless you confirm it.");
-        assert_eq!(rows[2].0, "You have changes not yet committed.");
-        assert_eq!(rows[3].0, "2 proposals are waiting for you.");
+        assert_eq!(rows[0].0, "Commit #3 rolls back at 09:00 unless confirmed.");
+        assert_eq!(rows[2].0, "Candidate has uncommitted changes.");
+        assert_eq!(rows[3].0, "2 proposals waiting.");
         g.confirm = None;
         g.needs = Needs::LogOut(vec!["desktop"]);
         g.waiting = 1;
         let rows = overview_waiting(&g);
         assert_eq!((rows[0].1, rows[0].1.label()), (WaitButton::LogOut, "Log out…"));
-        assert_eq!(rows[2].0, "A proposal is waiting for you.");
+        assert_eq!(rows[2].0, "1 proposal waiting.");
         // Only for the next start: nothing to press.
         g.needs = Needs::NextStart(vec!["kernel"]);
         g.draft = false;
@@ -4479,8 +4480,8 @@ mod moved_decisions {
         assert!(overview_waiting(&g).is_empty());
         assert_eq!(WaitButton::Confirm { restart_too: false }.label(), "Confirm");
 
-        let text = "✓ This machine is exactly as its history says.\n\n  disk is full  \n✓ backups fresh\n";
-        assert_eq!(overview_headline(true), "This machine is exactly as its history says");
+        let text = "✓ Running configuration matches the ledger.\n\n  disk is full  \n✓ backups fresh\n";
+        assert_eq!(overview_headline(true), "Running configuration matches the ledger");
         // Well: the all-well line is the headline's; an alarm is asked about, an all-well line is not.
         assert_eq!(alarm_rows(text, true, overview_headline(true)), vec![("disk is full".to_string(), true), ("✓ backups fresh".to_string(), false)]);
         // Not well: every line stays.
