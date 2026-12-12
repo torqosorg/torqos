@@ -1970,7 +1970,7 @@ impl Settings {
                 .spacing(spacing.space_xs)
                 .align_y(Alignment::Center)
                 .push(widget::search_input("Find an app to install", &self.app_search).on_input(Message::AppSearch).on_clear(Message::AppSearch(String::new())).on_submit(|_| Message::FindApp).width(Length::Fill))
-                .push(widget::button::suggested("Search").on_press(Message::FindApp)),
+                .push(widget::button::standard("Search").on_press(Message::FindApp)),
         );
         let installed: Vec<&App> = match &self.apps {
             Loaded::Got(a) => a.iter().collect(),
@@ -2005,7 +2005,7 @@ impl Settings {
                     let action = widget::row::with_capacity(2)
                         .spacing(spacing.space_xs)
                         .push(widget::button::standard("Open").on_press(Message::OpenApp(a.id.clone())))
-                        .push(widget::button::destructive("Remove").on_press_maybe(idle.then(|| Message::Uninstall(a.id.clone()))));
+                        .push(widget::button::standard("Remove").on_press_maybe(idle.then(|| Message::Uninstall(a.id.clone()))));
                     section = section.add(app_row(a, app::app_icon(&a.id), action.into()));
                 }
                 page = page.push(section);
@@ -2028,7 +2028,7 @@ impl Settings {
                 .spacing(spacing.space_xs)
                 .align_y(Alignment::Center)
                 .push(widget::search_input("Find a tool", &self.tool_search).on_input(Message::ToolSearch).on_clear(Message::ToolSearch(String::new())).on_submit(|_| Message::FindTool).width(Length::Fill))
-                .push(widget::button::suggested("Search").on_press(Message::FindTool)),
+                .push(widget::button::standard("Search").on_press(Message::FindTool)),
         );
         if let Some(found) = &self.tool_results {
             let mut section = settings::section().title("Results");
@@ -2053,7 +2053,7 @@ impl Settings {
         }
         let mut section = settings::section().title("Your tools");
         for name in mine {
-            section = section.add(settings::item::builder(name.clone()).control(widget::button::destructive("Remove").on_press_maybe(idle.then(|| Message::RemoveTool(name.clone())))));
+            section = section.add(settings::item::builder(name.clone()).control(widget::button::standard("Remove").on_press_maybe(idle.then(|| Message::RemoveTool(name.clone())))));
         }
         page.push(section).into()
     }
