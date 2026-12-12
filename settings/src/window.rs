@@ -1689,11 +1689,11 @@ impl Settings {
         }
         let mut commit = settings::section().title("Commit");
         commit = commit.add(settings::item::builder("Comment").description("What the change is for: it goes in the history").control(widget::text_input("Optional", &self.comment).on_input(Message::Comment).width(Length::FillPortion(2))));
-        commit = commit.add(settings::item::builder("Roll back unless confirmed").description("If the change cuts you off, the machine undoes it by itself").control(widget::toggler(self.confirmed).on_toggle(Message::Confirmed)));
+        commit = commit.add(settings::item::builder("Commit confirmed").description("Auto-rollback after the minutes below unless confirmed").control(widget::toggler(self.confirmed).on_toggle(Message::Confirmed)));
         if self.confirmed {
-            commit = commit.add(settings::item::builder("Minutes to confirm in").control(widget::text_input("10", &self.minutes).on_input(Message::Minutes).width(Length::Fixed(80.0))));
+            commit = commit.add(settings::item::builder("Minutes to confirm in").description("commit confirmed <min>").control(widget::text_input("10", &self.minutes).on_input(Message::Minutes).width(Length::Fixed(80.0))));
         }
-        commit = commit.add(settings::item::builder("Apply at a later time").description("HH:MM, or \"YYYY-MM-DD HH:MM\"; approved now, applied then").control(widget::text_input("Now", &self.at).on_input(Message::AtTime).width(Length::FillPortion(2))));
+        commit = commit.add(settings::item::builder("Commit at").description("commit at <time>: HH:MM, or \"YYYY-MM-DD HH:MM\"; approved now, applied then").control(widget::text_input("Now", &self.at).on_input(Message::AtTime).width(Length::FillPortion(2))));
         page = page.push(commit);
         page = page.push(
             widget::row::with_capacity(3)
@@ -1701,10 +1701,10 @@ impl Settings {
                     .push(Element::from(widget::button::suggested("Commit…").on_press(Message::Commit)))
                     .push(cli_caption("commit")))
                 .push(widget::column::with_capacity(2).spacing(spacing.space_xxs)
-                    .push(Element::from(widget::button::standard("Check it builds").on_press(Message::Act(At::Draft, "commit check".into()))))
+                    .push(Element::from(widget::button::standard("Commit check").on_press(Message::Act(At::Draft, "commit check".into()))))
                     .push(cli_caption("commit check")))
                 .push(widget::column::with_capacity(2).spacing(spacing.space_xxs)
-                    .push(Element::from(widget::button::destructive("Discard my changes").on_press(Message::Discard)))
+                    .push(Element::from(widget::button::destructive("Rollback 0 (discard)").on_press(Message::Discard)))
                     .push(cli_caption("rollback 0")))
                 .spacing(spacing.space_xs),
         );
