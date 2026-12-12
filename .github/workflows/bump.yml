@@ -1,7 +1,8 @@
-# The weekly nixpkgs bump (docs/ROADMAP.md, M2 "CI"): nixpkgs moved to the newest commit of the
-# NixOS release TorqOS follows (flake.nix: nixpkgs.url), as a pull request a person merges once the
-# tests pass on it. One branch, `bump/nixpkgs`: a week with no merge replaces its bump with the
-# newer one. The move to the next NixOS release (every six months) stays a person's.
+# The weekly nixpkgs bump (docs/ROADMAP.md, M2 "CI"): nixpkgs moved to the newest commit of
+# nixos-unstable, the branch TorqOS follows (flake.nix: nixpkgs.url, the owner's decision 2026-12-12), as a
+# pull request a person merges once the tests pass on it. One branch, `bump/nixpkgs`: a week with no merge
+# replaces its bump with the newer one. Unstable has no release to move to; what a person still decides is
+# when a bump lands.
 name: bump
 
 on:
@@ -35,30 +36,27 @@ jobs:
       - name: nix flake update nixpkgs
         id: update
         run: |
-          release=$(jq -r .nodes.nixpkgs.original.ref flake.lock)
+          branch=$(jq -r .nodes.nixpkgs.original.ref flake.lock)
           old=$(jq -r .nodes.nixpkgs.locked.rev flake.lock)
-          cosmic_old=$(jq -r '.nodes."nixpkgs-cosmic".locked.rev' flake.lock)
           nix flake update nixpkgs
-          scripts/bump-cosmic
           new=$(jq -r .nodes.nixpkgs.locked.rev flake.lock)
-          cosmic_new=$(jq -r '.nodes."nixpkgs-cosmic".locked.rev' flake.lock)
-          moved=false; { [ "$old" != "$new" ] || [ "$cosmic_old" != "$cosmic_new" ]; } && moved=true
-          printf "old=%s\nnew=%s\nrelease=%s\nmoved=%s\n" "$old" "$new" "$release" "$moved" >> "$GITHUB_OUTPUT"
-          if [ "$old" = "$new" ]; then echo "nixpkgs is at the newest $release commit already ($new)."; fi
+          moved=false; [ "$old" != "$new" ] && moved=true
+          printf "old=%s\nnew=%s\nbranch=%s\nmoved=%s\n" "$old" "$new" "$branch" "$moved" >> "$GITHUB_OUTPUT"
+          if [ "$old" = "$new" ]; then echo "nixpkgs is at the newest $branch commit already ($new)."; fi
 
       - name: The bump, on its branch
         if: steps.update.outputs.moved == 'true'
         env:
           OLD: ${{ steps.update.outputs.old }}
           NEW: ${{ steps.update.outputs.new }}
-          RELEASE: ${{ steps.update.outputs.release }}
+          BRANCH_REF: ${{ steps.update.outputs.branch }}
         run: |
           bot="github-actions[bot]"
           email="41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$BRANCH"
-          git add flake.lock modules/cosmic
+          git add flake.lock
           git -c user.name="$bot" -c user.email="$email" commit -q -s -F - <<MSG
-          nixpkgs: $RELEASE at ${NEW:0:12}
+          nixpkgs: $BRANCH_REF at ${NEW:0:12}
 
           From ${OLD:0:12}: https://github.com/NixOS/nixpkgs/compare/$OLD...$NEW
           MSG
@@ -69,14 +67,14 @@ jobs:
         env:
           OLD: ${{ steps.update.outputs.old }}
           NEW: ${{ steps.update.outputs.new }}
-          RELEASE: ${{ steps.update.outputs.release }}
+          BRANCH_REF: ${{ steps.update.outputs.branch }}
         run: |
-          body="nixpkgs moved to the newest commit of $RELEASE: [${OLD:0:12}...${NEW:0:12}](https://github.com/NixOS/nixpkgs/compare/$OLD...$NEW).
+          body="nixpkgs moved to the newest commit of $BRANCH_REF: [${OLD:0:12}...${NEW:0:12}](https://github.com/NixOS/nixpkgs/compare/$OLD...$NEW).
 
           Merge once its tests pass."
           open=$(gh pr list --head "$BRANCH" --state open --json number -q '.[].number')
           if [ -n "$open" ]; then
-            gh pr edit "$BRANCH" --title "nixpkgs: $RELEASE at ${NEW:0:12}" --body "$body"
+            gh pr edit "$BRANCH" --title "nixpkgs: $BRANCH_REF at ${NEW:0:12}" --body "$body"
           else
-            gh pr create --head "$BRANCH" --base main --title "nixpkgs: $RELEASE at ${NEW:0:12}" --body "$body"
+            gh pr create --head "$BRANCH" --base main --title "nixpkgs: $BRANCH_REF at ${NEW:0:12}" --body "$body"
           fi

@@ -11,8 +11,8 @@ let
   # The image's own TorqOS, pinned in the new config repo: its source in the store, locked by hash,
   # and the nixpkgs TorqOS itself is locked to — so evaluating the machine needs no network.
   src = cfg.source;
-  # Every input TorqOS's flake takes, locked as TorqOS locks it (nixpkgs, nixpkgs-cosmic since ADR-045's
-  # amendment): one missing and the flake cannot even be called ("called without required argument").
+  # Every input TorqOS's flake takes, locked as TorqOS locks it: one missing and the flake cannot even be
+  # called ("called without required argument").
   torqLock = lib.importJSON "${src.outPath}/flake.lock";
   torqInputs = torqLock.nodes.${torqLock.root}.inputs;
   lock = assert lib.all builtins.isString (lib.attrValues torqInputs); builtins.toJSON {

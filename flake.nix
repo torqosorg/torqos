@@ -2,10 +2,9 @@
   description = "TorqOS — a thin, CLI-only OS built on NixOS, whose configuration is the device";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    # COSMIC alone, newer than the release's (ADR-045, amended): the desktop's packages, its NixOS modules
-    # and Mesa come from here; the rest of the system from `nixpkgs`.
-    nixpkgs-cosmic.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # TorqOS follows nixpkgs' unstable branch (owner, 2026-12-12): one nixpkgs for the whole system,
+    # COSMIC included (ADR-045, amended again).
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     # Each project's micro-VM (ADR-062 2): microvm.nix's guest module only (its kernel, initrd and store
     # overlay); TorqOS starts the VMs itself (agent/src/project). Its nixpkgs is TorqOS's; its `spectrum` (a
     # graphics build TorqOS does not use) follows nothing.
@@ -21,7 +20,7 @@
     # };
   };
 
-  outputs = { self, nixpkgs, nixpkgs-cosmic, microvm, ... }:
+  outputs = { self, nixpkgs, microvm, ... }:
     let
       lib = nixpkgs.lib;
       linuxSystems = [ "x86_64-linux" "aarch64-linux" ];
@@ -62,8 +61,8 @@
         # takes. `nix build .#image`: a qcow2, compressed (a download a third the size or less; UTM,
         # QEMU and Proxmox run it as it is). `nix build .#image-vmdk`: the same disk for VMware ESXi
         # (a sparse VMDK, which `vmkfstools -i` makes the host's own disk).
-        # TorqOS Settings (ADR-045 2): from the nixpkgs the desktop's COSMIC comes from.
-        torq-settings = nixpkgs-cosmic.legacyPackages.${pkgs.stdenv.hostPlatform.system}.callPackage ./settings/package.nix { };
+        # TorqOS Settings (ADR-045 2): built against the same COSMIC as the desktop (pkgs).
+        torq-settings = pkgs.callPackage ./settings/package.nix { };
         image = imageAs pkgs "qcow2" "-c -O qcow2";
         image-vmdk = imageAs pkgs "vmdk" "-O vmdk -o adapter_type=lsilogic";
         # The ISO installer (ADR-031): `nix build .#iso`, for a USB stick or disc; it installs the image
@@ -77,7 +76,6 @@
         imports = [
           ./modules
         ];
-        torq.desktop.cosmicNixpkgs = nixpkgs-cosmic;
         torq.agent.microvmModule = microvm.nixosModules.microvm;
         # The project VMs' guest (modules/agent-guest.nix): nixpkgs' own evaluator, from this flake's nixpkgs, so the
         # guest is the host's and nothing here reaches nixpkgs' tree by `pkgs.path` (ADR-039, the `free` check).
@@ -152,12 +150,6 @@
       # ── Tests ────────────────────────────────────────────────────────────────
       checks = forSystems linuxSystems (pkgs: {
         broker = self.packages.${pkgs.stdenv.hostPlatform.system}.torq-broker;
-        # The COSMIC modules TorqOS carries are nixpkgs-cosmic's, unchanged (ADR-045, amended).
-        cosmic-modules = pkgs.runCommand "torq-cosmic-modules" { } ''
-          cmp ${./modules/cosmic/cosmic.nix} ${nixpkgs-cosmic}/nixos/modules/services/desktop-managers/cosmic.nix
-          cmp ${./modules/cosmic/cosmic-greeter.nix} ${nixpkgs-cosmic}/nixos/modules/services/display-managers/cosmic-greeter.nix
-          touch $out
-        '';
         # A desktop compiles COSMIC itself only where its owner turned that on (ADR-054): off, cosmic-comp is the
         # very derivation NixOS's cache has; a custom feature without the gate does not evaluate; with both, the
         # compositor is TorqOS's patched one.
@@ -165,7 +157,7 @@
           system = pkgs.stdenv.hostPlatform.system;
           # A whole system (the dev VM's), so the only assertion that can fail is the one under test.
           desktop = settings: self.lib.mkSystem { inherit system; modules = [ ./hosts/dev-vm { torq.desktop = { enable = true; } // settings; } ]; };
-          upstream = nixpkgs-cosmic.legacyPackages.${system}.cosmic-comp.drvPath;
+          upstream = pkgs.cosmic-comp.drvPath;
           drv = settings: (desktop settings).pkgs.cosmic-comp.drvPath;
           evaluates = settings: (builtins.tryEval (desktop settings).config.system.build.toplevel.drvPath).success;
         in
@@ -317,7 +309,10 @@
         # make a change fit without saying why in docs/DECISIONS.md. x86_64's only: nothing builds aarch64 (ADR-030).
         size =
           let
-            budget = 1280;
+            # 1280 → 1300 on 2026-12-12 (ADR-032, amended): nixpkgs' own source tree, which every image
+            # carries (ADR-039), grew 12 MB between the 26.05 and unstable revisions, and Python 10 MB
+            # (3.13 → 3.14). Nothing TorqOS added; the next lowering follows from what it sheds.
+            budget = 1300;
             top = self.nixosConfigurations.image-x86_64-linux.config.system.build.toplevel;
             info = pkgs.closureInfo { rootPaths = [ top ]; };
           in
