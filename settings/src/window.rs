@@ -409,7 +409,7 @@ impl cosmic::Application for Settings {
                 item.activate();
             }
         }
-        let backup = sys_tabs.insert().text("Backup").data(BackupTab).id();
+        let backup = sys_tabs.insert().text("Remote").data(BackupTab).id();
         if start == "backup" {
             sys_tabs.activate(backup);
         }
@@ -1095,7 +1095,7 @@ impl Settings {
                         // Done with the sign-in: only the machine's own key, for this one repository, stays.
                         self.github = None;
                         self.gh_repo = None;
-                        self.note = Some(("Connected. The first copy goes up within 15 minutes, and after every change from now on. TorqOS has let go of your sign-in; GitHub lists it under Settings, Applications, where you can revoke it.".into(), false));
+                        self.note = Some(("Connected. The first push is within 15 minutes, then after every commit. TorqOS no longer holds your sign-in; revoke it under GitHub Settings, Applications.".into(), false));
                     }
                     Err(e) => self.note = Some((e, true)),
                 }
@@ -2120,7 +2120,7 @@ impl Settings {
             page = page.push(widget::text::caption("This machine builds TorqOS from a folder on its own disk. Your configuration is backed up, but restoring it elsewhere needs a machine that takes TorqOS from its releases."));
         }
         if status.starts_with("No remote") {
-            page = page.push(widget::text::caption("Keep a copy of this machine's configuration and its history in a private repository. If the machine is ever lost, a new install can rebuild it from there. Passwords and secrets are never in it."));
+            page = page.push(widget::text::caption("Mirror this machine's configuration and ledger to a private repository. A new install can rebuild from it. Passwords and secrets are never in it."));
             // GitHub, the easy way.
             let mut github = settings::section().title("GitHub");
             match (&self.gh_code, &self.github) {
@@ -2131,7 +2131,7 @@ impl Settings {
                     github = github.add(settings::item::builder(format!("Signed in as {login}")).description("A private repository, for this machine alone").control(widget::row::with_capacity(2).spacing(spacing.space_xs).align_y(Alignment::Center).width(Length::FillPortion(2)).push(widget::text_input("Repository name", &self.repo_name).on_input(Message::RepoName).width(Length::Fill)).push(widget::button::suggested("Create and connect").on_press(Message::GhCreate))));
                 }
                 (None, None) => {
-                    github = github.add(settings::item::builder("Sign in with GitHub").description("In your browser: your GitHub password never touches TorqOS, and TorqOS keeps only a key for the one repository").control(widget::button::suggested("Sign in").on_press(Message::GhStart)));
+                    github = github.add(settings::item::builder("Sign in with GitHub").description("In your browser. Your GitHub password never reaches TorqOS. TorqOS keeps one repository key.").control(widget::button::suggested("Sign in").on_press(Message::GhStart)));
                 }
             }
             page = page.push(github);
@@ -2139,10 +2139,10 @@ impl Settings {
             let new = format!("https://github.com/new?name=torqos-{host}&visibility=private&description=TorqOS%20configuration%20of%20{host}");
             page = page.push(
                 settings::section()
-                    .title("Or use another Git server")
-                    .add(settings::item::builder("1. Create a private repository").description("On GitHub, or any Git server you reach over SSH").control(widget::button::standard("Open GitHub").on_press(Message::OpenUrl(new))))
+                    .title("Other Git server")
+                    .add(settings::item::builder("1. Repository").description("GitHub, or any Git server over SSH.").control(widget::button::standard("Open GitHub").on_press(Message::OpenUrl(new))))
                     .add(
-                        settings::item::builder("2. Paste its SSH address").description("Like git@github.com:you/torqos-laptop.git").control(
+                        settings::item::builder("2. SSH address").description("Like git@github.com:you/torqos-laptop.git").control(
                             widget::row::with_capacity(2)
                                 .spacing(spacing.space_xs)
                                 .align_y(Alignment::Center)
@@ -2154,19 +2154,19 @@ impl Settings {
             );
             let target = if self.remote_url.trim().is_empty() { "<url>" } else { self.remote_url.trim() };
             page = page.push(cli_caption(&app::line(&["set", "torq", "remote", "url", target])));
-            return page.push(widget::text::caption("Connecting is a change like any other: you review it and commit it, then give the repository this machine's key.")).into();
+            return page.push(widget::text::caption("Connect is a commit like any other. Review and commit it, then add the deploy key.")).into();
         }
         // Only the repository this machine is really connected to gets its key.
         let connected = status.lines().next().and_then(|l| l.strip_prefix("Remote: ")).and_then(|u| app::github_repo(u.trim()));
         if self.github.is_some() && self.gh_repo.is_some() && self.gh_repo == connected {
-            page = page.push(settings::section().title("One step left").add(settings::item::builder("Give the repository this machine's key").description("TorqOS Settings adds it for you: only this machine, and only this repository").control(widget::button::suggested("Finish").on_press(Message::GhFinish))));
+            page = page.push(settings::section().title("Deploy key").add(settings::item::builder("Add this machine's deploy key").description("TorqOS adds it: this machine, this repository only.").control(widget::button::suggested("Finish").on_press(Message::GhFinish))));
         }
         // The command's own lines, as it prints them, with the one time in them in local time (UTC stays in parentheses): never wrapped (a wrapped indent reads as prose).
         let blob = widget::scrollable::horizontal(widget::text::monotext(remote_local(status)));
-        page = page.push(settings::section().title("This machine's repository").add(settings::item_row(vec![blob.into()])));
+        page = page.push(settings::section().title("Remote").add(settings::item_row(vec![blob.into()])));
         page = page.push(widget::text::caption("Times are local; the command's own output is UTC, which is in parentheses."));
-        let mut key = settings::section().title("This machine's key");
-        key = key.add(settings::item::builder("Lets this machine, and only it, write to this one repository").control(widget::button::standard("Show key").on_press(Message::ShowKey)));
+        let mut key = settings::section().title("Deploy key");
+        key = key.add(settings::item::builder("Write access: this machine, this repository only.").control(widget::button::standard("Show public key").on_press(Message::ShowKey)));
         key = key.add(settings::item_row(vec![cli_caption("request system remote key")]));
         match &self.machine_key {
             Some(Ok(text)) => {
@@ -2174,10 +2174,10 @@ impl Settings {
                 let url = status.lines().next().and_then(|l| l.strip_prefix("Remote: ")).unwrap_or_default();
                 let mut buttons = widget::row::with_capacity(2).spacing(spacing.space_xs).push(widget::button::standard("Copy").on_press(Message::CopyKey(public.clone())));
                 if let Some((owner, repo)) = app::github_repo(url.trim()) {
-                    buttons = buttons.push(widget::button::standard("Add it on GitHub").on_press(Message::OpenUrl(format!("https://github.com/{owner}/{repo}/settings/keys/new"))));
+                    buttons = buttons.push(widget::button::standard("Add on GitHub").on_press(Message::OpenUrl(format!("https://github.com/{owner}/{repo}/settings/keys/new"))));
                 }
                 key = key.add(settings::item_row(vec![widget::text::monotext(public).width(Length::Fill).into()]));
-                key = key.add(settings::item::builder("Add it as a deploy key, with write access").control(buttons));
+                key = key.add(settings::item::builder("Add deploy key with write access").control(buttons));
             }
             Some(Err(e)) => key = key.add(failed(e, "request system remote key", Message::ShowKey)),
             None => {}
@@ -2305,7 +2305,7 @@ impl Settings {
         let spacing = cosmic::theme::spacing();
         let prompt = app::command_prompt(self.typed_cf, &self.edit);
         let mut page = widget::column::with_capacity(4).spacing(spacing.space_m);
-        page = page.push(widget::text::caption("Anything torqcli can do. Choose what comes next, or type it."));
+        page = page.push(widget::text::caption("torqcli, in the window. Choose a completion, or type a line."));
         page = page.push(
             widget::row::with_capacity(3)
                 .push(widget::text::monotext(prompt))
@@ -2315,7 +2315,7 @@ impl Settings {
                 .align_y(Alignment::Center),
         );
         if !self.offers.is_empty() {
-            let mut list = settings::section().title("What may come next");
+            let mut list = settings::section().title("Completions");
             for c in self.offers.iter().take(LISTED) {
                 let row = settings::item_row(vec![
                     widget::text::monotext(c.word.clone()).width(Length::FillPortion(1)).into(),
