@@ -175,10 +175,16 @@ impl Settings {
         let said = widget::column::with_capacity(2).width(Length::Fill).push(widget::text::body(g.said(me)));
         let (how, ends) = if with_button { g.ending(me) } else { ("Ended at the top of this page.".to_string(), None) };
         let mut row = vec![said.push(widget::text::caption(how)).into()];
-        if let Some((label, line)) = ends {
-            row.push(widget::button::standard(label).on_press_maybe(self.busy.is_none().then(|| Message::Act(At::Read, line))).into());
+        let mut line = None;
+        if let Some((label, command)) = ends {
+            line = Some(command.clone());
+            row.push(widget::button::standard(label).on_press_maybe(self.busy.is_none().then(|| Message::Act(At::Read, command))).into());
         }
-        settings::item_row(row).into()
+        let mut col = widget::column::with_capacity(2).spacing(cosmic::theme::spacing().space_xxs).push(settings::item_row(row));
+        if let Some(line) = line {
+            col = col.push(widget::text::monotext(format!("torqcli: {line}")));
+        }
+        col.into()
     }
 
     pub(super) fn secrets_page(&self) -> Element<'_, Message> {
@@ -258,7 +264,12 @@ impl Settings {
         // One of torqcli's commands for this secret: what it does, the line itself, and the button that runs it.
         let run = |label: String, words: &[&str], ready: bool| {
             let line = command(words, user);
-            settings::item::builder(label).description(line.clone()).control(widget::button::standard("Run").on_press_maybe(ready.then(|| Message::Act(At::Read, line))))
+            let button = widget::button::standard("Run").on_press_maybe(ready.then(|| Message::Act(At::Read, line.clone())));
+            settings::item_row(vec![widget::column::with_capacity(2)
+                .push(widget::text::body(label))
+                .push(widget::text::monotext(format!("torqcli: {line}")))
+                .width(Length::Fill)
+                .into(), button.into()])
         };
 
         let keep = app::keep_label(listed.is_some_and(|x| x.has_value));
@@ -268,7 +279,11 @@ impl Settings {
                     .title(format!("The value of {whose}"))
                     .add(settings::item::builder("Value").description("Not shown as you type").control(masked(&s.value, Msg::Value)))
                     .add(settings::item::builder("Again").control(masked(&s.again, Msg::Again)))
-                    .add(settings::item::builder(format!("{keep}: encrypted, outside the configuration, never in the history")).description(command(&["set", name], user)).control(widget::button::suggested("Keep").on_press_maybe(named.then_some(Message::Secrets(Msg::Keep))))),
+                    .add(settings::item_row(vec![widget::column::with_capacity(2)
+                        .push(widget::text::body(format!("{keep}: encrypted, outside the configuration, never in the history")))
+                        .push(widget::text::monotext(format!("torqcli: {}", command(&["set", name], user))))
+                        .width(Length::Fill)
+                        .into(), widget::button::suggested("Keep").on_press_maybe(named.then_some(Message::Secrets(Msg::Keep))).into()])),
             )
             .push(widget::text::caption(format!(
                 "What a secret can do at its host is whatever that token or key can do there: give a narrow one (a fine-grained token, a deploy key). A value is never shown here: {}, in a terminal, prints it. A value pasted here stays in the clipboard until something else is copied. A key of several lines is given from its file, in a terminal: request system secret set <name> file <path>.",
@@ -403,14 +418,21 @@ impl Settings {
             let spacing = cosmic::theme::spacing();
             let line = command(&["delete", name], user);
             let delete = if s.deleting {
-                settings::item::builder(format!("Really delete {whose}? Its value cannot be brought back")).description(line.clone()).control(
-                    widget::row::with_capacity(2)
-                        .spacing(spacing.space_xs)
-                        .push(widget::button::standard("Keep it").on_press(Message::Secrets(Msg::Deleting(false))))
-                        .push(widget::button::destructive("Delete it").on_press_maybe(named.then(|| Message::Act(At::Read, line)))),
-                )
+                let control = widget::row::with_capacity(2)
+                    .spacing(spacing.space_xs)
+                    .push(widget::button::standard("Keep it").on_press(Message::Secrets(Msg::Deleting(false))))
+                    .push(widget::button::destructive("Delete it").on_press_maybe(named.then(|| Message::Act(At::Read, line.clone()))));
+                settings::item_row(vec![widget::column::with_capacity(2)
+                    .push(widget::text::body(format!("Really delete {whose}? Its value cannot be brought back")))
+                    .push(widget::text::monotext(format!("torqcli: {line}")))
+                    .width(Length::Fill)
+                    .into(), control.into()])
             } else {
-                settings::item::builder("Delete its value and its rule").description(line).control(widget::button::destructive("Delete…").on_press_maybe(named.then_some(Message::Secrets(Msg::Deleting(true)))))
+                settings::item_row(vec![widget::column::with_capacity(2)
+                    .push(widget::text::body("Delete its value and its rule"))
+                    .push(widget::text::monotext(format!("torqcli: {line}")))
+                    .width(Length::Fill)
+                    .into(), widget::button::destructive("Delete…").on_press_maybe(named.then_some(Message::Secrets(Msg::Deleting(true)))).into()])
             };
             page = page.push(settings::section().title("Delete").add(delete));
         }

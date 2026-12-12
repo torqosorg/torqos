@@ -1697,9 +1697,15 @@ impl Settings {
         page = page.push(commit);
         page = page.push(
             widget::row::with_capacity(3)
-                .push(widget::button::suggested("Commit…").on_press(Message::Commit))
-                .push(widget::button::standard("Check it builds").on_press(Message::Act(At::Draft, "commit check".into())))
-                .push(widget::button::destructive("Discard my changes").on_press(Message::Discard))
+                .push(widget::column::with_capacity(2).spacing(spacing.space_xxs)
+                    .push(Element::from(widget::button::suggested("Commit…").on_press(Message::Commit)))
+                    .push(cli_caption("commit")))
+                .push(widget::column::with_capacity(2).spacing(spacing.space_xxs)
+                    .push(Element::from(widget::button::standard("Check it builds").on_press(Message::Act(At::Draft, "commit check".into()))))
+                    .push(cli_caption("commit check")))
+                .push(widget::column::with_capacity(2).spacing(spacing.space_xxs)
+                    .push(Element::from(widget::button::destructive("Discard my changes").on_press(Message::Discard)))
+                    .push(cli_caption("rollback 0")))
                 .spacing(spacing.space_xs),
         );
         page.push(widget::text::caption("Commit shows you the change, then asks for your approval in COSMIC's own password dialog.")).into()
@@ -1800,6 +1806,7 @@ impl Settings {
         page = page.push(widget::text::caption(detail));
         if r.undoable {
             page = page.push(widget::button::standard("Undo this change…").on_press(Message::Act(At::Read, format!("request system revert {}", r.seq))));
+            page = page.push(cli_caption(&format!("request system revert {}", r.seq)));
         }
         let Some((older, newer)) = self.change_configurations() else {
             return page.push(widget::text::body("This entry made no new configuration: there is nothing to compare.")).into();
@@ -1883,11 +1890,17 @@ impl Settings {
         }
         // Decline only on one of the person's own agent's (as on the list); torqcli shows it and asks first.
         let yours = matches!(&self.proposals, Loaded::Got(list) if list.iter().any(|p| p.seq == seq && p.yours));
-        let mut buttons = widget::row::with_capacity(2).spacing(spacing.space_xs).push(widget::button::suggested("Review and apply…").on_press(Message::Act(At::Read, app::apply_line(seq))));
-        if let Some(line) = app::decline_offer(seq, yours) {
-            buttons = buttons.push(widget::button::destructive("Decline…").on_press(Message::Act(At::Read, line)));
+        let apply = app::apply_line(seq);
+        let decline = app::decline_offer(seq, yours);
+        let mut buttons = widget::row::with_capacity(2).spacing(spacing.space_xs).push(widget::button::suggested("Review and apply…").on_press(Message::Act(At::Read, apply.clone())));
+        if let Some(line) = &decline {
+            buttons = buttons.push(widget::button::destructive("Decline…").on_press(Message::Act(At::Read, line.clone())));
         }
         page = page.push(buttons);
+        page = page.push(cli_caption(&apply));
+        if let Some(line) = decline {
+            page = page.push(cli_caption(&line));
+        }
         page = page.push(widget::text::heading("What it does"));
         page.push(self.diff(&format!("proposal {seq}"))).into()
     }
@@ -1914,7 +1927,12 @@ impl Settings {
             settings::section()
                 .title("Saving")
                 .add(settings::item::builder("Save automatically").description("Your changes are saved by themselves, within 15 minutes. Off: only when you press Save now.").control(toggle))
-                .add(settings::item::builder(state).description("request system desktop save").control(save)),
+                .add(settings::item_row(vec![cli_caption(if automatic { "request system desktop saving manual" } else { "request system desktop saving automatic" })]))
+                .add(settings::item_row(vec![widget::column::with_capacity(2)
+                    .push(widget::text::body(state))
+                    .push(cli_caption("request system desktop save"))
+                    .width(Length::Fill)
+                    .into(), save.into()])),
         );
         if let Some(n) = app::desktop_to_apply(s.to_apply) {
             page = page.push(widget::text::caption(n));
@@ -2085,6 +2103,8 @@ impl Settings {
                         ),
                     ),
             );
+            let target = if self.remote_url.trim().is_empty() { "<url>" } else { self.remote_url.trim() };
+            page = page.push(cli_caption(&app::line(&["set", "torq", "remote", "url", target])));
             return page.push(widget::text::caption("Connecting is a change like any other: you review it and commit it, then give the repository this machine's key.")).into();
         }
         // Only the repository this machine is really connected to gets its key.
@@ -2097,6 +2117,7 @@ impl Settings {
         page = page.push(settings::section().title("This machine's repository").add(settings::item_row(vec![blob.into()])));
         let mut key = settings::section().title("This machine's key");
         key = key.add(settings::item::builder("Lets this machine, and only it, write to this one repository").control(widget::button::standard("Show key").on_press(Message::ShowKey)));
+        key = key.add(settings::item_row(vec![cli_caption("request system remote key")]));
         match &self.machine_key {
             Some(Ok(text)) => {
                 let public = text.lines().next().unwrap_or_default().to_string();
@@ -2364,11 +2385,17 @@ fn actions(list: &'static [Action]) -> Element<'static, Message> {
         let (button, command) = match a.how {
             How::Run => (widget::button::standard("Run").on_press(Message::Act(At::Read, a.command.to_string())), a.command.to_string()),
             How::Draft => (widget::button::standard("Run").on_press(Message::Act(At::Draft, a.command.to_string())), a.command.to_string()),
-            how => (widget::button::standard("Open").on_press(Message::Fill(how, a.command.to_string())), format!("{}…", a.command.trim_end())),
+            how => (widget::button::standard("Open").on_press(Message::Fill(how, a.command.to_string())), a.command.to_string()),
         };
-        section = section.add(settings::item::builder(a.label).description(command).control(button));
+        section = section.add(settings::item::builder(a.label).control(button));
+        section = section.add(settings::item_row(vec![cli_caption(&command)]));
     }
     section.into()
+}
+
+/// The line of torqcli an action runs, in the one caption every page uses for it.
+fn cli_caption(command: &str) -> Element<'static, Message> {
+    widget::text::monotext(format!("torqcli: {command}")).into()
 }
 
 fn attention<'a>(text: String, button: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
