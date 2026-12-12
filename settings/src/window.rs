@@ -2108,17 +2108,17 @@ impl Settings {
             settings::section()
                 .title("For you")
                 .add(settings::item::builder("Your agent account").description(format!("{}'s agent, unprivileged; it sees only folders you share", s.me)).control(widget::text::body(account)))
-                .add(settings::item_row(vec![widget::column::with_capacity(2).push(widget::text::body("Its service")).push(widget::text::caption(service)).width(Length::Fill).into()])),
+                .add(settings::item_row(vec![widget::column::with_capacity(2).push(widget::text::body("Its service")).push(widget::text::caption(plain(&service))).width(Length::Fill).into()])),
         );
         // What answers: the provider and model (ADR-064), with where what it reads goes, and how its key is kept.
         let (engine, how) = app::agent_engine(s.engine.as_ref());
-        page = page.push(settings::section().title("What answers").add(settings::item::builder("The model your agent asks").description(how).control(widget::text::body(engine))));
+        page = page.push(settings::section().title("What answers").add(settings::item::builder("The model your agent asks").description(plain(&how)).control(widget::text::body(plain(&engine)))));
         // What it keeps (ADR-060): its home, with what it holds of its limit, and how long a conversation is kept.
         if s.agent.is_some() {
             page = page.push(
                 settings::section().title("What it keeps").add(settings::item_row(vec![widget::column::with_capacity(2)
-                    .push(widget::text::body(format!("Its home: {}", s.home.line())))
-                    .push(widget::text::caption(torq::agent::setup::history_line(s.history_days)))
+                    .push(widget::text::body(plain(&format!("Its home: {}", s.home.line()))))
+                    .push(widget::text::caption(plain(&torq::agent::setup::history_line(s.history_days))))
                     .width(Length::Fill)
                     .into()])),
             );
@@ -2126,7 +2126,7 @@ impl Settings {
         // Instructions for your agent: the person's own standing text, in their own home (their agent cannot
         // write it). Shown as it stood when the page was opened; edited in the desktop's text editor.
         let (text, trouble) = app::agent_instructions(&s.instructions);
-        let shown = widget::text::body(text).width(Length::Fill);
+        let shown = widget::text::body(plain(&text)).width(Length::Fill);
         let shown = if trouble {
             let theme = cosmic::theme::active();
             shown.class(cosmic::theme::Text::Color(theme.cosmic().destructive_color().into()))
@@ -2136,7 +2136,7 @@ impl Settings {
         page = page.push(
             settings::section()
                 .title("Instructions for your agent")
-                .add(settings::item::builder("What your agent is always told").description(format!("{} Below is the text as it was when this page was opened.", torq::agent::instructions::WHAT_FOR)).control(widget::button::standard("Edit…").on_press(Message::EditInstructions)))
+                .add(settings::item::builder("What your agent is always told").description(plain(&format!("{} Below is the text as it was when this page was opened.", torq::agent::instructions::WHAT_FOR))).control(widget::button::standard("Edit…").on_press(Message::EditInstructions)))
                 .add(settings::item_row(vec![shown.into()])),
         );
         if let Some((kept, idle)) = app::agent_memory(look.status.as_ref(), s.agent.is_some() && s.service) {
@@ -2144,7 +2144,7 @@ impl Settings {
             page = page.push(
                 settings::section().title("Its conversation").add(
                     settings::item::builder(kept)
-                        .description(format!("Kept in your agent's account, and continued after a stop or a restart. Forget deletes it, and your next question starts a new one: {}", app::AGENT_FORGET))
+                        .description(plain(&format!("Kept in your agent's account, and continued after a stop or a restart. Forget deletes it, and your next question starts a new one: {}", app::AGENT_FORGET)))
                         .control(forget),
                 ),
             );
@@ -2161,7 +2161,7 @@ impl Settings {
                 ),
         );
         // Coding harnesses are not the internal agent (ADR-064): said plainly, with where they belong.
-        page = page.push(settings::section().title("Coding tools").add(settings::item_row(vec![widget::text::body(app::AGENT_HARNESSES).width(Length::Fill).into()])));
+        page = page.push(settings::section().title("Coding tools").add(settings::item_row(vec![widget::text::body(plain(app::AGENT_HARNESSES)).width(Length::Fill).into()])));
         page = page.push(actions(app::AGENT_SETTINGS));
         page.push(
             settings::section().add(
@@ -2390,9 +2390,14 @@ fn note(text: &str, is_failure: bool) -> Element<'static, Message> {
     let name = if is_failure { "dialog-error-symbolic" } else { "emblem-ok-symbolic" };
     widget::row::with_capacity(2)
         .push(colour.icon(name, 16))
-        .push(widget::text::body(text.to_string()).width(Length::Fill))
+        .push(widget::text::body(plain(text)).width(Length::Fill))
         .spacing(spacing.space_xs)
         .into()
+}
+
+/// Text torqcli wrote for a terminal: its backticks mark code there, and a window draws no such mark.
+fn plain(text: &str) -> String {
+    text.replace('`', "")
 }
 
 fn waiting() -> Element<'static, Message> {
@@ -2402,7 +2407,7 @@ fn waiting() -> Element<'static, Message> {
 fn failed(why: &str) -> Element<'_, Message> {
     widget::column::with_capacity(2)
         .push(widget::text::title4("That did not work"))
-        .push(widget::text::body(why))
+        .push(widget::text::body(plain(why)))
         .spacing(cosmic::theme::spacing().space_xs)
         .into()
 }
