@@ -237,7 +237,7 @@ mod tests {
         let out = shown(&s);
         assert!(out.contains("Account:      torq-agent-alice"));
         assert!(out.contains("Model:        claude-sonnet-5-5 via Anthropic"));
-        assert!(out.contains("1.2 GB used of its limit of 10 GB"));
+        assert!(out.contains("1.2 GB of 10 GB used"));
         assert!(out.contains("TorqOS project"));
         s.home = torq_wire::home::Home::Unlimited { why: "the disk it is on is ext2/ext3".into() };
         s.engine = None;

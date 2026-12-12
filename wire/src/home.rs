@@ -113,9 +113,9 @@ impl Home {
     /// In a line, as a person reads it: what it holds of its limit, or why there is none.
     pub fn line(&self) -> String {
         match self {
-            Home::Limited { limit, used: Some(used) } if self.full() => format!("Full: {} of its limit of {} (`torq agent home limit`)", size(*used), size(*limit)),
-            Home::Limited { limit, used: Some(used) } => format!("{} used of its limit of {} (`torq agent home limit`)", size(*used), size(*limit)),
-            Home::Limited { limit, used: None } => format!("Limited to {} (`torq agent home limit`); how much it holds could not be read", size(*limit)),
+            Home::Limited { limit, used: Some(used) } if self.full() => format!("Full: {} of {} (`torq agent home limit`)", size(*used), size(*limit)),
+            Home::Limited { limit, used: Some(used) } => format!("{} of {} used (`torq agent home limit`)", size(*used), size(*limit)),
+            Home::Limited { limit, used: None } => format!("Limit: {}; usage unread (`torq agent home limit`)", size(*limit)),
             Home::Blocked { why } => format!("Its limit is not in place, so your agent does not run: {why}"),
             Home::Unlimited { why } => format!("No limit: {why}"),
             Home::Unknown => "Not known: nothing on this machine has said (an administrator can read why: journalctl -u torq-agent-homes)".to_string(),
@@ -157,12 +157,12 @@ mod tests {
     fn limited_as_the_kernel_counts() {
         let h = parse(&written("limited", USAGE, ""), kernel("1288490188", "21474836480"));
         assert_eq!(h, Home::Limited { limit: 20 << 30, used: Some(1288490188) });
-        assert_eq!(h.line(), "1.2 GB used of its limit of 20 GB (`torq agent home limit`)");
+        assert_eq!(h.line(), "1.2 GB of 20 GB used (`torq agent home limit`)");
         assert!(!h.full());
         // The kernel's count not there: the configuration's limit, and said that the use was not read.
         let h = parse(&written("limited", USAGE, ""), |_| None);
         assert_eq!(h, Home::Limited { limit: 10 << 30, used: None });
-        assert!(h.line().starts_with("Limited to 10 GB"));
+        assert!(h.line().starts_with("Limit: 10 GB"));
     }
 
     /// Full: what is left is less than a mebibyte.
@@ -170,7 +170,7 @@ mod tests {
     fn full_within_a_mebibyte() {
         let h = parse(&written("limited", USAGE, ""), kernel("10736369664", "10737418240"));
         assert!(h.full(), "{h:?}");
-        assert_eq!(h.line(), "Full: 10 GB of its limit of 10 GB (`torq agent home limit`)");
+        assert_eq!(h.line(), "Full: 10 GB of 10 GB (`torq agent home limit`)");
         assert!(!parse(&written("limited", USAGE, ""), kernel("10736369663", "10737418240")).full());
     }
 

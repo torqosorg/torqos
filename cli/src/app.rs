@@ -2982,9 +2982,9 @@ pub fn secret_placeholders<'a>(name: &'a str, host: &'a str) -> (&'a str, &'a st
 /// The label of the button that keeps the typed value.
 pub fn keep_label(has_value: bool) -> &'static str {
     if has_value {
-        "Keep it in place of the value it has"
+        "Replace the value it has"
     } else {
-        "Keep it"
+        "Save a value"
     }
 }
 
@@ -3006,9 +3006,9 @@ pub fn model_use_offered(x: Option<&Secret>) -> bool {
 pub fn model_key_said(p: torq_wire::secrets::Provider, user: Option<&str>, me: Option<&str>) -> String {
     let (name, host) = (p.name(), p.host());
     match user {
-        Some(u) if Some(u) == me => format!("Your {name} API key, for your agent's model: TorqOS adds it to your agent's requests to {name} ({host}); your agent never sees it."),
-        Some(u) => format!("{u}'s {name} API key, for {u}'s agent's model: TorqOS adds it to that agent's requests to {name} ({host}); the agent never sees it."),
-        None => format!("The machine's {name} API key, for the model of each agent named below: TorqOS adds it to their requests to {name} ({host}), unless a person keeps a key of their own; no agent ever sees it."),
+        Some(u) if Some(u) == me => format!("Your {name} API key, for your agent's model. The proxy adds it to requests to {name} ({host}); your agent never sees it."),
+        Some(u) => format!("{u}'s {name} API key, for {u}'s agent's model. The proxy adds it to that agent's requests to {name} ({host}); the agent never sees it."),
+        None => format!("The machine's {name} API key, for the models of the agents named below. The proxy adds it to their requests to {name} ({host}), unless a person keeps a key of their own; no agent ever sees it."),
     }
 }
 
@@ -4666,7 +4666,7 @@ mod moved_decisions {
         assert_eq!(secret_ready(true, "gh", "api.github.com"), (false, false), "a command is running");
         assert_eq!(secret_placeholders("", " "), ("<name>", "<host>"));
         assert_eq!(secret_placeholders("gh", " h.example "), ("gh", "h.example"));
-        assert_eq!((keep_label(true), keep_label(false)), ("Keep it in place of the value it has", "Keep it"));
+        assert_eq!((keep_label(true), keep_label(false)), ("Replace the value it has", "Save a value"));
         assert_eq!((host_uses_offered(None), host_uses_offered(Some(Kind::Token)), host_uses_offered(Some(Kind::SshKey))), ((true, true), (true, false), (false, true)));
         assert!(without_asking_offered(Some("me"), Some("me")));
         assert!(!without_asking_offered(None, Some("me")) && !without_asking_offered(Some("sam"), Some("me")) && !without_asking_offered(Some("me"), None));
@@ -4681,7 +4681,7 @@ mod moved_decisions {
         for used in [Secret { https: vec!["api.github.com".into()], ..listed(Some("me"), "k") }, Secret { kind: Some(Kind::SshKey), ..listed(Some("me"), "k") }, Secret { model: Some(Provider::Anthropic), ..listed(Some("me"), "k") }] {
             assert!(!model_use_offered(Some(&used)), "{used:?}");
         }
-        assert_eq!(model_key_said(Provider::Anthropic, Some("me"), Some("me")), "Your Anthropic API key, for your agent's model: TorqOS adds it to your agent's requests to Anthropic (api.anthropic.com); your agent never sees it.");
+        assert_eq!(model_key_said(Provider::Anthropic, Some("me"), Some("me")), "Your Anthropic API key, for your agent's model. The proxy adds it to requests to Anthropic (api.anthropic.com); your agent never sees it.");
         assert!(model_key_said(Provider::Anthropic, Some("sam"), Some("me")).starts_with("sam's Anthropic API key, for sam's agent's model"));
         assert!(model_key_said(Provider::Anthropic, None, Some("me")).starts_with("The machine's Anthropic API key"));
         let key = Secret { model: Some(Provider::Anthropic), kind: Some(Kind::Token), agents: vec!["me".into()], ..listed(Some("me"), "k") };
