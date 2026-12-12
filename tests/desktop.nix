@@ -100,12 +100,15 @@ pkgs.testers.runNixOSTest {
         # Exec), whose child is the real applet and which exits with 128 + the signal when a signal ended it. The
         # names: the wrapper's command line is "torq-applet-run torq-applet" and the applet's is "torq-applet", which
         # is what `pgrep -fx torq-applet` finds, here and in the other tests.
+        # The panel's restarts are a thread of its own (launch-pad, backoff from 2 ms), starved with everything
+        # else by a full check's load: on 2026-12-12, beside the `desktop-defaults` check, this wait (60 s) saw no
+        # new applet, while alone it comes back in a second or two. The applet must still come back.
         for sig in ["KILL", "SEGV", "TERM"]:
             applet = machine.succeed("pgrep -u alice -fx torq-applet").strip()
             wrapper = machine.succeed(f"ps -o ppid= -p {applet}").strip()
             assert machine.succeed(f"cat /proc/{wrapper}/cmdline | tr '\\0' ' '").strip() == "torq-applet-run torq-applet", wrapper
             machine.succeed(f"kill -{sig} {applet}")
-            machine.wait_until_succeeds(f"pgrep -u alice -fx torq-applet | grep -vx {applet}", timeout=60)
+            machine.wait_until_succeeds(f"pgrep -u alice -fx torq-applet | grep -vx {applet}", timeout=300)
         # The wrapper itself killed: the applet goes with it (it asks for that), and the panel, which reads a
         # death by a signal as no reason to start again, does not. The known gap, for the wrapper only: if this
         # fails because the applet comes back, COSMIC changed, and the gap in KNOWN-GAPS is no longer one.
