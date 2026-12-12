@@ -546,9 +546,9 @@ impl cosmic::Application for Settings {
             // Rollback 0: the number of changes it loses is named.
             if self.discarding {
                 let body = match self.discarded_changes() {
-                    0 => "Every change in your candidate is lost. The configuration in effect stays.".to_string(),
-                    1 => "1 change is lost. The configuration in effect stays.".to_string(),
-                    n => format!("{n} changes are lost. The configuration in effect stays."),
+                    0 => "Every change in your candidate is lost. The active configuration stays.".to_string(),
+                    1 => "1 change is lost. The active configuration stays.".to_string(),
+                    n => format!("{n} changes are lost. The active configuration stays."),
                 };
                 return Some(
                     widget::dialog()
@@ -617,7 +617,7 @@ impl cosmic::Application for Settings {
         let mut content = widget::column::with_capacity(4).spacing(spacing.space_m).max_width(960);
         content = content.push(widget::text::title2(self.page_title()));
         if let Some(what) = &self.busy {
-            content = content.push(widget::text::body(format!("Working: {what}…")));
+            content = content.push(widget::text::body(format!("Running: {what}…")));
         }
         if let Some((text, failed)) = &self.note {
             content = content.push(note(text, *failed));
@@ -694,7 +694,7 @@ impl Settings {
                 let committed = matches!(r, Ok(true)) && is_commit(&what);
                 self.note = Some(match r {
                     Ok(true) => (format!("Done: {what}"), false),
-                    Ok(false) => (format!("`{what}` did not finish: the terminal said why."), true),
+                    Ok(false) => (format!("{what} did not finish. The terminal says why."), true),
                     Err(e) => (e, true),
                 });
                 if committed {
@@ -806,7 +806,7 @@ impl Settings {
                     return Task::none();
                 }
                 if next.is_empty() {
-                    self.note = Some((format!("Could not read what may follow `{word}`."), true));
+                    self.note = Some((format!("No completion for {word}."), true));
                     return Task::none();
                 }
                 // `<[Enter]>` alone: the line is whole. With other words (`enable`: true, false) there is a choice to show.
@@ -917,7 +917,7 @@ impl Settings {
             Message::Synced(r) => {
                 self.syncing = false;
                 if let Err(e) = r {
-                    self.note = Some((format!("Your apps are installed, but could not be saved to your configuration yet: {e}"), true));
+                    self.note = Some((format!("Apps installed, but not saved to the configuration: {e}"), true));
                 }
             }
             Message::AppSearch(s) => {
@@ -979,7 +979,7 @@ impl Settings {
             }
             Message::ToolsFound(r) => self.tool_results = Some(r.map(|t| app::tools_of(&t)).into()),
             Message::AddTool(name) => {
-                self.app_work = Some(format!("Adding {name}: this builds your system, and can take a few minutes…"));
+                self.app_work = Some(format!("{name}: adding builds the system. This takes minutes."));
                 self.note = None;
                 return cosmic::task::future(async move {
                     let shown = name.clone();
