@@ -111,7 +111,13 @@ pkgs.testers.runNixOSTest {
         # Remembered, per person, in her own state.
         assert "org.torqos.Agent" in as_alice("cat ~/.local/state/torq/desktop-defaults")
         # The running panel takes the change and starts the applet: no new login.
-        machine.wait_until_succeeds("pgrep -u alice -fx torq-agent-applet", timeout=90)
+        # The running panel starts the applet from the change at once (modules/desktop.nix); alone, it has
+        # been up 7 to 14 s after login. In a full check, with the other VM tests building and booting on the
+        # same 8 vCPUs, the panel's first render and the applet's start have taken longer than 90 s: the wait
+        # once saw nothing, while the same commit passed alone, the applet up in 14 s
+        # (docs/HARNESS-AS-A-SYSTEM.md, 2026-11-16 and 2026-12-11). The panel's startup is what is starved,
+        # not the assertion: it must still start the applet, without a new login.
+        machine.wait_until_succeeds("pgrep -u alice -fx torq-agent-applet", timeout=300)
         machine.sleep(5)
         machine.screenshot("panel")
 
