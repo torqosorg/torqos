@@ -2114,7 +2114,19 @@ impl Settings {
         );
         // What answers: the provider and model (ADR-064), with where what it reads goes, and how its key is kept.
         let (engine, how) = app::agent_engine(s.engine.as_ref());
-        page = page.push(settings::section().title("What answers").add(settings::item::builder("The model your agent asks").description(plain(&how)).control(widget::text::body(plain(&engine)))));
+        // A long value goes on its own row: beside the label it squeezes the description into a column too narrow to read.
+        let long = engine.chars().count() > 20 || how.chars().count() > 60;
+        let answers = if long {
+            settings::section().title("What answers").add(settings::item_row(vec![widget::column::with_capacity(3)
+                .push(widget::text::body("The model your agent asks"))
+                .push(widget::text::caption(plain(&how)))
+                .push(widget::text::body(plain(&engine)))
+                .width(Length::Fill)
+                .into()]))
+        } else {
+            settings::section().title("What answers").add(settings::item::builder("The model your agent asks").description(plain(&how)).control(widget::text::body(plain(&engine))))
+        };
+        page = page.push(answers);
         // What it keeps (ADR-060): its home, with what it holds of its limit, and how long a conversation is kept.
         if s.agent.is_some() {
             page = page.push(
