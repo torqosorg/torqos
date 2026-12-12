@@ -1466,7 +1466,7 @@ impl Settings {
                         icon::from_name("go-next-symbolic").size(16).icon().into(),
                     ])
                     .spacing(spacing.space_s);
-                    list = list.add(widget::mouse_area(row).on_press(Message::Pick(path.clone(), c.word.clone())));
+                    list = list.add(widget::button::custom(row).class(cosmic::theme::Button::Text).width(Length::Fill).on_press(Message::Pick(path.clone(), c.word.clone())));
                 }
                 col = col.push(list);
             }
@@ -1608,13 +1608,14 @@ impl Settings {
         if let Some(v) = on_off {
             let at = path.clone();
             line = line.push(widget::toggler(v == "true").on_toggle(move |on| Message::SetAt(at.clone(), on)));
-            return settings::item_row(vec![widget::mouse_area(line.width(Length::Fill)).on_press(Message::Select(path.clone())).into()]).into();
+            let line = widget::button::custom(line).class(cosmic::theme::Button::Text).width(Length::Fill).on_press(Message::Select(path.clone()));
+            return settings::item_row(vec![line.into()]).into();
         }
         if let Some(v) = values {
             line = line.push(widget::text::body(v.join(", ")));
         }
         line = line.push(icon::from_name("go-next-symbolic").size(16).icon());
-        widget::mouse_area(settings::item_row(vec![line.into()])).on_press(Message::Select(path.clone())).into()
+        widget::button::custom(settings::item_row(vec![line.into()])).class(cosmic::theme::Button::Text).width(Length::Fill).on_press(Message::Select(path.clone())).into()
     }
 
     fn settings_tab(&self) -> Element<'_, Message> {
@@ -1843,7 +1844,7 @@ impl Settings {
                     .spacing(spacing.space_s);
                     // Decline beside one of the person's own agent's (torqcli shows the proposal and asks first);
                     // anyone else's an administrator declines in torqcli. The row opens what it does.
-                    let mut cells: Vec<Element<'_, Message>> = vec![widget::mouse_area(row).on_press(Message::OpenProposal(p.seq)).into()];
+                    let mut cells: Vec<Element<'_, Message>> = vec![widget::button::custom(row).class(cosmic::theme::Button::Text).width(Length::Fill).on_press(Message::OpenProposal(p.seq)).into()];
                     if let Some(line) = app::decline_offer(p.seq, p.yours) {
                         cells.push(widget::button::destructive("Decline…").on_press(Message::Act(At::Read, line)).into());
                     }
@@ -2250,7 +2251,7 @@ impl Settings {
                     widget::text::caption(c.help.clone()).width(Length::FillPortion(3)).into(),
                 ])
                 .spacing(spacing.space_s);
-                list = list.add(if c.is_placeholder() { Element::from(row) } else { widget::mouse_area(row).on_press(Message::Offer(c.word.clone())).into() });
+                list = list.add(if c.is_placeholder() { Element::from(row) } else { widget::button::custom(row).class(cosmic::theme::Button::Text).width(Length::Fill).on_press(Message::Offer(c.word.clone())).into() });
             }
             page = page.push(list);
         }
@@ -2400,7 +2401,7 @@ fn change(r: &Row) -> Element<'_, Message> {
     ])
     .spacing(cosmic::theme::spacing().space_s)
     .align_y(Alignment::Center);
-    widget::mouse_area(row).on_press(Message::OpenChange(r.seq)).into()
+    widget::button::custom(row).class(cosmic::theme::Button::Text).width(Length::Fill).on_press(Message::OpenChange(r.seq)).into()
 }
 
 /// How a mark is coloured: the theme's own success, warning and destructive colours.
