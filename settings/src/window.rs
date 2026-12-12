@@ -1250,7 +1250,7 @@ impl Settings {
             Page::Desktop => "Desktop capture",
             Page::Secrets => "Secrets",
             Page::Agent => "Agent",
-            Page::Activity => "Agent Activity",
+            Page::Activity => "Agent activity",
             Page::System => "System",
             Page::Commands => "Console",
         }
@@ -2207,7 +2207,7 @@ impl Settings {
         let spacing = cosmic::theme::spacing();
         let mut page = widget::column::with_capacity(6).spacing(spacing.space_m);
         page = page.push(widget::text::caption(
-            "Your agent: an account of its own, not yours, that reads, explains and proposes. What it proposes waits for you; nothing it does changes the system by itself.",
+            "Agent: an unprivileged account that reads, explains and proposes. Every proposal waits for you. It changes nothing by itself.",
         ));
         let look = match &self.agent {
             Loaded::Got(l) => l,
@@ -2222,30 +2222,30 @@ impl Settings {
         let service = app::agent_service_line(s.agent.as_deref(), s.service, look.status.as_ref());
         page = page.push(
             settings::section()
-                .title("For you")
-                .add(settings::item::builder("Your agent account").description(format!("{}'s agent, unprivileged; it sees only folders you share", s.me)).control(widget::text::body(account)))
-                .add(settings::item_row(vec![widget::column::with_capacity(2).push(widget::text::body("Its service")).push(widget::text::caption(plain(&service))).width(Length::Fill).into()])),
+                .title("Account")
+                .add(settings::item::builder("Account").description(format!("{}'s agent, unprivileged; it sees only folders you share", s.me)).control(widget::text::body(account)))
+                .add(settings::item_row(vec![widget::column::with_capacity(2).push(widget::text::body("Service")).push(widget::text::caption(plain(&service))).width(Length::Fill).into()])),
         );
         // What answers: the provider and model (ADR-064), with where what it reads goes, and how its key is kept.
         let (engine, how) = app::agent_engine(s.engine.as_ref());
         // A long value goes on its own row: beside the label it squeezes the description into a column too narrow to read.
         let long = engine.chars().count() > 20 || how.chars().count() > 60;
         let answers = if long {
-            settings::section().title("What answers").add(settings::item_row(vec![widget::column::with_capacity(3)
-                .push(widget::text::body("The model your agent asks"))
+            settings::section().title("Model").add(settings::item_row(vec![widget::column::with_capacity(3)
+                .push(widget::text::body("Model"))
                 .push(widget::text::caption(plain(&how)))
                 .push(widget::text::body(plain(&engine)))
                 .width(Length::Fill)
                 .into()]))
         } else {
-            settings::section().title("What answers").add(settings::item::builder("The model your agent asks").description(plain(&how)).control(widget::text::body(plain(&engine))))
+            settings::section().title("Model").add(settings::item::builder("Model").description(plain(&how)).control(widget::text::body(plain(&engine))))
         };
         page = page.push(answers);
         // What it keeps (ADR-060): its home, with what it holds of its limit, and how long a conversation is kept.
         if s.agent.is_some() {
             page = page.push(
-                settings::section().title("What it keeps").add(settings::item_row(vec![widget::column::with_capacity(2)
-                    .push(widget::text::body(plain(&format!("Its home: {}", s.home.line()))))
+                settings::section().title("Storage").add(settings::item_row(vec![widget::column::with_capacity(2)
+                    .push(widget::text::body(plain(&format!("Home: {}", s.home.line()))))
                     .push(widget::text::caption(plain(&torq::agent::setup::history_line(s.history_days))))
                     .width(Length::Fill)
                     .into()])),
@@ -2263,14 +2263,14 @@ impl Settings {
         };
         page = page.push(
             settings::section()
-                .title("Instructions for your agent")
-                .add(settings::item::builder("What your agent is always told").description(plain(&format!("{} Below is the text as it was when this page was opened.", torq::agent::instructions::WHAT_FOR))).control(widget::button::standard("Edit…").on_press(Message::EditInstructions)))
+                .title("Instructions")
+                .add(settings::item::builder("Standing instructions").description(plain(&format!("{} Below is the text as it was when this page was opened.", torq::agent::instructions::WHAT_FOR))).control(widget::button::standard("Edit…").on_press(Message::EditInstructions)))
                 .add(settings::item_row(vec![shown.into()])),
         );
         if let Some((kept, idle)) = app::agent_memory(look.status.as_ref(), s.agent.is_some() && s.service) {
             let forget = widget::button::destructive("Forget…").on_press_maybe((self.busy.is_none() && idle).then_some(Message::Forget));
             page = page.push(
-                settings::section().title("Its conversation").add(
+                settings::section().title("Conversation").add(
                     settings::item::builder(kept)
                         .description(plain(&format!("Kept in your agent's account, and continued after a stop or a restart. Forget deletes it, and your next question starts a new one: {}", app::AGENT_FORGET)))
                         .control(forget),
@@ -2279,13 +2279,13 @@ impl Settings {
         }
         page = page.push(
             settings::section()
-                .title("Open")
-                .add(settings::item::builder("The agent's window").description("Ask it, see what it did, stop it. Closing the window while it answers stops the answer too").control(widget::button::standard("Open").on_press(Message::OpenAgent)))
-                .add(settings::item::builder("What it proposed").description("Each change waiting for you, with what it does").control(widget::button::standard("Proposals").on_press(Message::Approve)))
+                .title("Actions")
+                .add(settings::item::builder("Agent window").description("Ask, watch, stop. Closing the window stops a running answer.").control(widget::button::standard("Open window").on_press(Message::OpenAgent)))
+                .add(settings::item::builder("Proposals").description("Each waiting change, with its diff.").control(widget::button::standard("Open proposals").on_press(Message::Approve)))
                 .add(
-                    settings::item::builder("What it did")
+                    settings::item::builder("Activity")
                         .description("What it asked its model, what it read and which sites it asked for, by day and by conversation, from the record TorqOS keeps of it")
-                        .control(widget::button::standard("Activity").on_press(Message::OpenActivity)),
+                        .control(widget::button::standard("Open activity").on_press(Message::OpenActivity)),
                 ),
         );
         // Coding harnesses are not the internal agent (ADR-064): said plainly, with where they belong.
@@ -2293,9 +2293,9 @@ impl Settings {
         page = page.push(actions(app::AGENT_SETTINGS));
         page.push(
             settings::section().add(
-                settings::item::builder("Commit what you changed")
-                    .description("These go into your draft; committing goes through the broker, recorded in the history, with your approval")
-                    .control(widget::button::suggested("Your Changes").on_press(Message::Review)),
+                settings::item::builder("Candidate")
+                    .description("Changes go into the candidate. Commit through the broker; each commit is in the ledger.")
+                    .control(widget::button::suggested("Review candidate").on_press(Message::Review)),
             ),
         )
         .into()
