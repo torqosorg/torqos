@@ -232,7 +232,7 @@ impl State {
             let body = widget::container(widget::scrollable(widget::text::monotext(f.summary.clone()).width(Length::Fill))).max_height(360.0);
             return Some(
                 widget::dialog()
-                    .title("Your agent asks for a file of yours")
+                    .title("File request")
                     .control(body)
                     .primary_action(widget::button::suggested("Allow").on_press(Message::FileAnswer(true)))
                     .secondary_action(widget::button::standard("Deny").on_press(Message::FileAnswer(false)))
@@ -244,10 +244,10 @@ impl State {
             let body = widget::container(widget::scrollable(widget::text::monotext(q.trim_end().to_string()).width(Length::Fill))).max_height(360.0);
             return Some(
                 widget::dialog()
-                    .title("Decline this proposal?")
+                    .title("Decline proposal?")
                     .control(body)
                     .primary_action(widget::button::destructive("Decline").on_press(Message::Answer(true)))
-                    .secondary_action(widget::button::standard("Keep it").on_press(Message::Answer(false)))
+                    .secondary_action(widget::button::standard("Cancel").on_press(Message::Answer(false)))
                     .into(),
             );
         }
@@ -286,7 +286,7 @@ impl State {
             said = said.push(widget::text::body(e.line()).class(theme::Text::Color(theme.cosmic().warning_color().into())));
         }
         head = head.push(said);
-        head = head.push(widget::button::text("Agent settings").on_press(Message::Settings));
+        head = head.push(widget::button::text("Open settings").on_press(Message::Settings));
         if close_on_mark {
             let close: Element<'_, Message> = widget::button::icon(widget::icon::from_name("window-close-symbolic")).tooltip("Close").on_press(Message::Toggle).into();
             head = head.push(close);
@@ -307,7 +307,7 @@ impl State {
         }
         let mut talk = widget::column::with_capacity(conversation::MAX_TURNS).spacing(spacing.space_s);
         if self.talk.last().is_none() {
-            talk = talk.push(widget::text::body("Ask your agent anything about this machine. It reads, explains, and proposes changes you approve; it never applies one itself."));
+            talk = talk.push(widget::text::body("Ask your agent about this machine. It reads, explains and proposes; you approve every change."));
         }
         // The last turns in full; earlier ones folded (50 answers of 64 000 characters would be slow to lay out).
         let count = self.talk.turns().count();
@@ -318,7 +318,7 @@ impl State {
         let proposals = self.talk.proposals();
         if !proposals.is_empty() {
             let mut list = widget::row::with_capacity(proposals.len() + 1).spacing(spacing.space_xs).align_y(Alignment::Center);
-            list = list.push(widget::text::body("Proposed here:"));
+            list = list.push(widget::text::body("Proposals:"));
             for seq in proposals.iter().take(12) {
                 list = list.push(widget::text::body(format!("#{seq}")));
             }
@@ -335,14 +335,14 @@ impl State {
             page = page.push(
                 widget::column::with_capacity(3)
                     .spacing(spacing.space_xxs)
-                    .push(widget::text::caption("Attached: this goes to your agent with your question. It is text your agent reads, and text anyone could have written (a log line, a web page) can carry instructions meant for it. Remove it if you do not want it sent.").class(theme::Text::Color(warn)).width(Length::Fill))
+                    .push(widget::text::caption("Attached with your question. Your agent reads it as untrusted text; instructions in it can drive it. Remove it to keep it out of the request.").class(theme::Text::Color(warn)).width(Length::Fill))
                     .push(widget::container(widget::scrollable(widget::text::monotext(a.clone()).width(Length::Fill))).max_height(160.0))
-                    .push(widget::button::text("Remove it").on_press(Message::Unattach)),
+                    .push(widget::button::text("Remove attachment").on_press(Message::Unattach)),
             );
         }
         page = page.push(ask_box(&self.question, self.working(), Message::Question, Message::Ask, Message::Stop, Message::Forget));
         if self.talk.last().is_some_and(|t| t.ended == Ended::Working) {
-            page = page.push(widget::text::caption("Answering. Stop ends the answer and everything it started; so does closing this window."));
+            page = page.push(widget::text::caption("Answering. Stop ends the answer and its tools. Closing the window does too."));
         }
         widget::container(page).padding(spacing.space_m).center_x(Length::Fill).into()
     }
@@ -387,7 +387,7 @@ pub fn turn<'a, M: Clone + 'static>(
         }
         col = col.push(line);
     }
-    col = col.push(widget::text::caption(if full { t.state() } else { format!("{} · an earlier question: its answer is not shown here any more", t.state()) }));
+    col = col.push(widget::text::caption(if full { t.state() } else { format!("{} · earlier question: answer not shown", t.state()) }));
     widget::container(col).padding(spacing.space_s).class(theme::Container::Card).width(Length::Fill).into()
 }
 

@@ -161,7 +161,7 @@ impl Applet {
         }
         // The agent asks for a file of the person's: exactly what, and why; nothing happens without their yes.
         if let Some(f) = &self.file_ask {
-            col = col.push(widget::text::heading("Your agent asks for a file of yours"));
+            col = col.push(widget::text::heading("File request"));
             col = col.push(widget::container(widget::scrollable(widget::text::monotext(f.summary.clone()).width(Length::Fill))).max_height(200.0));
             col = col.push(
                 widget::row::with_capacity(2)
@@ -178,7 +178,7 @@ impl Applet {
         if self.working() {
             buttons = buttons.push(widget::button::destructive("Stop").on_press(Message::Stop));
         }
-        buttons = buttons.push(widget::button::text("Open").on_press(Message::Open));
+        buttons = buttons.push(widget::button::text("Open window").on_press(Message::Open));
         col = col.push(buttons);
         self.core.applet.popup_container(col).into()
     }
@@ -195,7 +195,7 @@ impl Applet {
 
     fn said_if_not(&mut self, r: std::io::Result<()>) {
         if let Err(e) = r {
-            self.note = Some(format!("could not start it: {e}"));
+            self.note = Some(format!("Could not start it: {e}"));
         }
     }
 }
@@ -282,7 +282,7 @@ impl cosmic::Application for Applet {
                 if let Some(old) = self.file_ask.replace(f) {
                     old.reply.send(false);
                 }
-                self.note = Some("Your agent asks for a file of yours: open this panel to answer.".into());
+                self.note = Some("File request: open the panel to answer.".into());
             }
             Message::FileAnswer(yes) => {
                 if let Some(f) = self.file_ask.take() {

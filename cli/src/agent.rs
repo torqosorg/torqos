@@ -326,7 +326,7 @@ pub(crate) fn instructions(args: &[String]) -> Result<i32> {
             }
             match instructions::read(&file) {
                 instructions::Instructions::None => println!("No instructions for your agent (the file is empty)."),
-                instructions::Instructions::Text(_) => println!("Saved. Your agent is given them from your next question on, and when you next type `claude`."),
+                instructions::Instructions::Text(_) => println!("Saved. Your agent is given them from your next question on."),
                 instructions::Instructions::Unusable(why) => bail!("{why}"),
             }
         }

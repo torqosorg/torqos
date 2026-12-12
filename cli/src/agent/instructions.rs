@@ -16,7 +16,7 @@ use torq_wire::agent::{instructions_ok, MAX_INSTRUCTIONS};
 pub const FILE: &str = ".config/torq/agent-instructions.md";
 
 /// What the Agent page and `torq agent instructions` say they are for.
-pub const WHAT_FOR: &str = "What you write here, your agent is always told: in its window, in the panel, with `torq ask`, and when you type `claude`. For example \"Always answer in German\" or \"I am new to Linux: explain commands\". Only you can change it: your agent cannot.";
+pub const WHAT_FOR: &str = "What you write here, your agent is always told: in its window, in the panel, and with `torq ask`. For example \"Always answer in German\" or \"I am new to Linux: explain commands\". Only you can change it: your agent cannot.";
 
 /// The person's instructions file: in their home, as the environment names it.
 pub fn path() -> Option<PathBuf> {

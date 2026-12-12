@@ -101,7 +101,7 @@ impl Window {
                 // was there is said, to copy back.
                 let typed = std::mem::replace(&mut self.state.question, h.question);
                 self.state.attached = h.context;
-                self.state.note = (!typed.trim().is_empty() && typed != self.state.question).then(|| (format!("A question was handed over; what you had typed was: {}", typed.trim()), false));
+                self.state.note = (!typed.trim().is_empty() && typed != self.state.question).then(|| (format!("Question handed over. Unsent text: {}", typed.trim()), false));
             }
             Err(e) => self.state.note = Some((torq::app::said(&e), true)),
         }

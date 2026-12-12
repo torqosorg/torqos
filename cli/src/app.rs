@@ -890,7 +890,7 @@ const AGENT_SAYS_COLUMNS: usize = 30;
 /// layout that follows the Unicode bidirectional algorithm, so the line is laid out from the left.
 pub const AGENT_SAYS_MARK: &str = "\u{200e}| ";
 /// The line the agent's words are drawn under.
-pub const AGENT_SAYS: &str = "What your agent says about it. These are its own words, and nothing has checked them:";
+pub const AGENT_SAYS: &str = "Your agent says, unchecked:";
 /// Said, in the destructive style, wherever leave to use a secret without asking is offered or holds: an allowance
 /// for a while, or a secret's rule.
 pub const UNASKED_WARNING: &str = "Text your agent has read can then make it use this secret without you being asked. The secret still goes only to the hosts its rule names.";
@@ -1989,7 +1989,7 @@ const fn draft(label: &'static str, command: &'static str) -> Action {
 pub const AGENT_FORGET: &str = "request system agent forget";
 
 /// The Agent page's words on coding harnesses (ADR-064, ADR-062): they are not the internal agent.
-pub const AGENT_HARNESSES: &str = "Claude Code, opencode and other coding tools are not TorqOS's agent: install and run them in your own account like on any NixOS machine. For AI coding or building an application, the safe way is a TorqOS project: an isolated micro-VM with only that folder (`set users <you> agent project <name> folder <path>`, then `torq ai <harness> <name>`).";
+pub const AGENT_HARNESSES: &str = "Claude Code, opencode and other coding tools are not TorqOS's agent. Run them in your own account, as on any NixOS machine. For AI coding, use a TorqOS project: one micro-VM, one folder (`set users <you> agent project <name> folder <path>`, then `torq ai <harness> <name>`).";
 
 /// Every **Decline** (the Proposals page, the agent's applet and window): turn a waiting proposal down, as
 /// torqcli does it (it shows the proposal and asks first; who may, the broker says).
@@ -2000,13 +2000,13 @@ pub fn decline_line(seq: u64) -> String {
 /// The Agent page's buttons (ADR-051 2, ADR-064): choose a model provider and model for the internal TorqOS
 /// agent, disable it, or manage who has an agent. Each is a line of the tree into the draft.
 pub const AGENT_SETTINGS: &[Action] = &[
-    draft("Use Anthropic as the internal agent's provider", "set torq agent provider anthropic"),
-    draft("Use OpenAI as the internal agent's provider", "set torq agent provider openai"),
-    draft("Use OpenRouter as the internal agent's provider", "set torq agent provider openrouter"),
-    draft("Use a local model on this machine (`torq-llm`, no API key)", "set torq agent provider local"),
-    cf("Choose the internal agent's model… (e.g. claude-sonnet-5-5, gpt-4o)", "set torq agent model "),
-    draft("Turn off the internal agent", "delete torq agent provider"),
-    cf("Give another person an agent of their own… (the first time, name yourself too: the list replaces its default)", "set torq agent people "),
+    draft("Provider: Anthropic", "set torq agent provider anthropic"),
+    draft("Provider: OpenAI", "set torq agent provider openai"),
+    draft("Provider: OpenRouter", "set torq agent provider openrouter"),
+    draft("Provider: local model (`torq-llm`, no API key)", "set torq agent provider local"),
+    cf("Model… (e.g. claude-sonnet-5-5, gpt-4o)", "set torq agent model "),
+    draft("Turn the agent off", "delete torq agent provider"),
+    cf("Give another person an agent… (the first time, name yourself too: the list replaces its default)", "set torq agent people "),
 ];
 
 pub static VIEWS: &[View] = &[
@@ -2744,27 +2744,27 @@ pub fn desktop_to_apply(n: usize) -> Option<String> {
 /// The Agent page's line for its service.
 pub fn agent_service_line(agent: Option<&str>, service: bool, status: Option<&Result<crate::agent::client::Status, String>>) -> String {
     match (agent, service, status) {
-        (None, _, _) => "Not set up for you: `torq agent people` names who has one (an administrator's change)".to_string(),
-        (_, false, _) => "Not on this machine yet: no program is chosen to answer (steps 1 to 3 below; an administrator's change)".to_string(),
-        (_, true, Some(Ok(st))) if st.running => "Working on a question".to_string(),
-        (_, true, Some(Ok(_))) => "Set up, and idle".to_string(),
-        (_, true, Some(Err(e))) => format!("Set up, but it did not answer: {e}"),
-        (_, true, None) => "Set up".to_string(),
+        (None, _, _) => "No agent account: `torq agent people` names who has one (an administrator's change)".to_string(),
+        (_, false, _) => "Not running: no program answers yet (an administrator's change)".to_string(),
+        (_, true, Some(Ok(st))) if st.running => "Busy: answering".to_string(),
+        (_, true, Some(Ok(_))) => "Idle".to_string(),
+        (_, true, Some(Err(e))) => format!("Error: {e}"),
+        (_, true, None) => "Running".to_string(),
     }
 }
 
 /// The Agent page's "What answers" section: provider/model line and how its API key (or local model) is set.
 pub fn agent_engine(engine: Option<&crate::agent::setup::Engine>) -> (String, String) {
     match engine {
-        None => ("Nothing yet: no model provider is chosen (`torq agent provider` and `torq agent model`, below)".to_string(), String::new()),
+        None => ("No model yet".to_string(), String::new()),
         Some(e) if e.needs_key() => (
             e.line(),
             format!(
-                "API key is kept as a TorqOS Secret (`request system secret set {} user <you>`, then `allow {} model {} user <you>`, or on the Secrets page). Your agent never reads the key: TorqOS's proxy adds it.",
-                e.provider, e.provider, e.provider
+                "Key: TorqOS Secret {} (`request system secret set {} user <you>`, then `allow {} model {} user <you>`). The proxy adds it; your agent never reads it.",
+                e.provider, e.provider, e.provider, e.provider
             ),
         ),
-        Some(e) => (e.line(), "Runs locally via torq-llm with no network and no API key.".to_string()),
+        Some(e) => (e.line(), "Local: torq-llm, no network and no API key.".to_string()),
     }
 }
 
@@ -2797,14 +2797,14 @@ pub fn agent_memory(status: Option<&Result<crate::agent::client::Status, String>
     match (status, has_service) {
         (Some(Ok(st)), _) => Some((
             match st.turns {
-                0 => "A new conversation: nothing asked yet".to_string(),
-                1 => "Your conversation has had 1 question".to_string(),
-                n => format!("Your conversation has had {n} questions"),
+                0 => "Questions: 0".to_string(),
+                1 => "Questions: 1".to_string(),
+                n => format!("Questions: {n}"),
             },
             !st.running,
         )),
         // Not running: not asked (asking would start it). Forget still can, when asked to.
-        (None, true) => Some(("It is not running now: how long the conversation is shows while it runs".to_string(), true)),
+        (None, true) => Some(("Questions: not read (the service is not running)".to_string(), true)),
         _ => None,
     }
 }
@@ -4520,17 +4520,17 @@ mod moved_decisions {
         use crate::agent::client::Status;
         let idle = Ok(Status { running: false, turns: 0, conversation: 0 });
         let busy = Ok(Status { running: true, turns: 1, conversation: 0 });
-        assert!(agent_service_line(None, true, None).starts_with("Not set up for you"));
-        assert!(agent_service_line(Some("a"), false, None).starts_with("Not on this machine"));
-        assert_eq!(agent_service_line(Some("a"), true, Some(&busy)), "Working on a question");
-        assert_eq!(agent_service_line(Some("a"), true, Some(&idle)), "Set up, and idle");
-        assert_eq!(agent_service_line(Some("a"), true, Some(&Err("no".into()))), "Set up, but it did not answer: no");
-        assert_eq!(agent_service_line(Some("a"), true, None), "Set up");
-        assert_eq!(agent_engine(None), ("Nothing yet: no model provider is chosen (`torq agent provider` and `torq agent model`, below)".to_string(), String::new()));
+        assert!(agent_service_line(None, true, None).starts_with("No agent account"));
+        assert!(agent_service_line(Some("a"), false, None).starts_with("Not running"));
+        assert_eq!(agent_service_line(Some("a"), true, Some(&busy)), "Busy: answering");
+        assert_eq!(agent_service_line(Some("a"), true, Some(&idle)), "Idle");
+        assert_eq!(agent_service_line(Some("a"), true, Some(&Err("no".into()))), "Error: no");
+        assert_eq!(agent_service_line(Some("a"), true, None), "Running");
+        assert_eq!(agent_engine(None), ("No model yet".to_string(), String::new()));
         let e = crate::agent::setup::Engine { provider: "anthropic".into(), model: "claude-sonnet-5-5".into(), maker: "Anthropic".into() };
         let (line, how) = agent_engine(Some(&e));
-        assert_eq!(line, "claude-sonnet-5-5 · what it reads goes to Anthropic");
-        assert!(how.contains("request system secret set anthropic") && how.contains("Secrets page"), "{how}");
+        assert_eq!(line, "claude-sonnet-5-5 via Anthropic");
+        assert!(how.contains("request system secret set anthropic") && how.contains("proxy adds it"), "{how}");
         let loc = crate::agent::setup::Engine { provider: "local".into(), model: "qwen3-4b".into(), maker: "this machine (local model)".into() };
         assert!(agent_engine(Some(&loc)).1.contains("no API key"));
         // Instructions for your agent, as the page shows them: none, the text (cleaned), or why they are not used.
@@ -4541,9 +4541,9 @@ mod moved_decisions {
         assert_eq!(text, "Always answer in German.\nExplain commands.");
         assert!(!agent_instructions(&Instructions::Text("a\u{1b}[2Jb".into())).0.contains('\u{1b}'));
         assert_eq!(agent_instructions(&Instructions::Unusable("not used: too long".into())), ("not used: too long".to_string(), true));
-        assert_eq!(agent_memory(Some(&idle), false), Some(("A new conversation: nothing asked yet".into(), true)));
-        assert_eq!(agent_memory(Some(&busy), true), Some(("Your conversation has had 1 question".into(), false)));
-        assert_eq!(agent_memory(Some(&Ok(Status { running: false, turns: 4, conversation: 0 })), true).unwrap().0, "Your conversation has had 4 questions");
+        assert_eq!(agent_memory(Some(&idle), false), Some(("Questions: 0".into(), true)));
+        assert_eq!(agent_memory(Some(&busy), true), Some(("Questions: 1".into(), false)));
+        assert_eq!(agent_memory(Some(&Ok(Status { running: false, turns: 4, conversation: 0 })), true).unwrap().0, "Questions: 4");
         assert_eq!(agent_memory(None, true).map(|m| m.1), Some(true));
         assert_eq!(agent_memory(None, false), None);
         assert_eq!(agent_memory(Some(&Err("x".into())), true), None);
