@@ -607,12 +607,6 @@ impl Settings {
             Message::History(r) => self.history = r.into(),
             Message::Proposals(r) => self.proposals = r.into(),
             Message::Output(c, r) => {
-                // Nothing left to commit: what was typed for the last commit must not name the next.
-                if c == COMPARE && matches!(&r, Ok(t) if t.starts_with("No changes")) {
-                    self.comment.clear();
-                    self.at.clear();
-                    self.confirmed = false;
-                }
                 if let Ok(text) = &r {
                     if c == DRAFT {
                         self.draft = values(text);
@@ -631,20 +625,28 @@ impl Settings {
                 // What failed, kept for its Ask the agent.
                 self.failure = r.as_ref().err().map(|e| (what.clone(), e.clone()));
                 self.busy = None;
+                let committed = r.is_ok() && is_commit(&what);
                 self.note = Some(match r {
                     Ok(out) => (if out.trim().is_empty() { format!("Done: {what}") } else { out.trim().to_string() }, false),
                     Err(e) => (e, true),
                 });
+                if committed {
+                    self.commit_form_done();
+                }
                 return self.load();
             }
             Message::Closed(what, r) => {
                 self.busy = None;
                 let restart = std::mem::take(&mut self.restart_after);
+                let committed = matches!(r, Ok(true)) && is_commit(&what);
                 self.note = Some(match r {
                     Ok(true) => (format!("Done: {what}"), false),
                     Ok(false) => (format!("`{what}` did not finish: the terminal said why."), true),
                     Err(e) => (e, true),
                 });
+                if committed {
+                    self.commit_form_done();
+                }
                 if restart && self.note.as_ref().is_some_and(|(_, failed)| !failed) {
                     self.said_if_not(app::ask_restart());
                 }
@@ -1187,6 +1189,13 @@ impl Settings {
     fn close_drawer(&mut self) {
         self.selected = None;
         self.set_show_context(false);
+    }
+
+    /// A commit landed: what the form held was for that commit, not the next.
+    fn commit_form_done(&mut self) {
+        self.comment.clear();
+        self.at.clear();
+        self.confirmed = false;
     }
 
     fn tab(&self) -> Tab {
@@ -2267,6 +2276,12 @@ fn diff_view(text: &str) -> Element<'static, Message> {
         column = column.push(widget::text::caption(format!("The first {DIFF_LINES} of {} lines.", all.len())));
     }
     column.into()
+}
+
+/// Whether a line was a commit (`commit`, with its options), not `commit check`.
+fn is_commit(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    words.next() == Some("commit") && words.next() != Some("check")
 }
 
 /// A page's buttons: each a torqcli command, run or finished on the Command Line.
