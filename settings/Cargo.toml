@@ -53,6 +53,11 @@ path = "src/agent_ui.rs"
 name = "torq-crash-watch"
 path = "src/crash_watch.rs"
 
+# The person's agent on the screen's edge (ADR-065, step 1): one layer-shell surface, no window.
+[[bin]]
+name = "torq-agent-dock"
+path = "src/dock.rs"
+
 # How the panel starts the applets above: it runs one as a child and turns a death by a signal into an exit with a
 # code, which is what the panel starts an applet again after.
 [[bin]]
