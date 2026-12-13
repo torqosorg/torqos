@@ -8,6 +8,9 @@ Short ADRs. Newest at the bottom. Format: context → decision → consequences.
 - **Decision:** NixOS. The whole system is a declarative config; every change is a generation.
 - **Consequences:** Reversibility by construction; steeper learning curve hidden behind UI/AI;
   non-FHS binaries need nix-ld/Flatpak/Distrobox. User count is not a goal — quality is.
+- **Amended (2026-12-12, the owner):** TorqOS follows **nixos-unstable**, not a NixOS release's branch: one
+  nixpkgs for the base, the desktop and COSMIC (ADR-045's last amendment). The initial choice was the 26.05
+  release.
 
 ## ADR-002 — Owner-only Secure Boot keys, no shim, Microsoft removed by default
 - **Deferred by ADR-019** (later, not planned now).
@@ -464,7 +467,7 @@ Short ADRs. Newest at the bottom. Format: context → decision → consequences.
     `original` and `flake.nix` with it: shown as a change of source, and allowed.
   - **Not covered yet: TorqOS's other inputs.** What is signed is TorqOS's own tree. The machine's lock also pins
     the inputs TorqOS takes (`nixpkgs`, followed by the machine's `nixpkgs.follows = "torq/nixpkgs"`, and
-    `nixpkgs-cosmic`), and a lock-only change to those is checked only for its hash: shown with Nix on 2026-11-12, a
+    `microvm`), and a lock-only change to those is checked only for its hash: shown with Nix on 2026-11-12, a
     lock whose `nixpkgs` node alone is rewritten builds the other nixpkgs while TorqOS stays at its signed commit
     (KNOWN-GAPS 6zzj). So "what is built is what the release key signed" holds for TorqOS's own tree, not yet for
     the system around it.
@@ -687,6 +690,14 @@ Short ADRs. Newest at the bottom. Format: context → decision → consequences.
   option 2, Rust), removing Python entirely. Either is a change to what writes the boot menu: it needs
   `tests/boot.nix` (the check `boot`) passing on it and a second reviewer (ADR-033), and is not done
   here. Lanzaboote stays deferred to Secure Boot (ADR-033, amended).
+- **Amended (2026-12-12): the budget is 1300 MB, raised once and said why.** Following nixos-unstable
+  (ADR-045's last amendment) took a new machine's closure from 1276 to 1289 MB (522 store paths, from 552):
+  nixpkgs' own source tree, which every image carries (ADR-039), is 12 MB larger, Python 10 MB larger
+  (3.13 → 3.14, kept for the boot writer), and the booted kernel image about 1 MB (it replaces the plain
+  image, so only the difference counts). Nothing TorqOS added: its own fastfetch copy is smaller (the
+  unwrapped program, 6 MB, not the old minimal wrapper's 13), and systemd's and the kernel modules' own
+  packages moved a few MB either way. 1300 keeps the same small headroom; the next lowering comes from
+  what TorqOS sheds, never from a bump alone.
 
 ## ADR-033 — Python leaves with systemd-boot's installer: Lanzaboote now, Secure Boot later
 - **Status:** decided, 2026-11-03 (the owner: option 1); **deferred** the same day (the owner),
@@ -1668,7 +1679,8 @@ more client. COSMIC has a polkit agent in its shell (`cosmic-osd`) and goes thro
   version nixpkgs pins, and a COSMIC upgrade is a TorqOS release's change, tested like one.
 - **Not:** a second desktop, now; TorqOS Settings as a privileged program or a D-Bus service; replacing
   COSMIC Settings (it stays for what is the person's); a password entered in a window TorqOS draws.
-- **Amended (2026-11-09, the owner): COSMIC from nixos-unstable, not the release's nixpkgs.** On the
+- **Amended (2026-11-09, the owner): COSMIC from nixos-unstable, not the release's nixpkgs — superseded in
+  part on 2026-12-12 by the last amendment of this ADR (one nixpkgs, unstable).** On the
   laptop the release's COSMIC (1.2.0, NixOS 26.05) was nine releases behind COSMIC's own (1.11.0, two
   weeks apart each) and behind Pop!_OS, which the owner compared it with (transparency first). A NixOS
   release keeps its COSMIC for six months; COSMIC is young and moves fast. So:
@@ -1688,6 +1700,26 @@ more client. COSMIC has a polkit agent in its shell (`cosmic-osd`) and goes thro
     (it installs setuid pkexec with polkit always): declared for 26.05 only, as what it does, `false`
     refused.
   - When the release's nixpkgs carries a COSMIC as new as unstable's, the second input may go again.
+- **Amended (2026-12-12, the owner): TorqOS follows nixos-unstable; one nixpkgs for everything.** The owner's
+  decision: TorqOS tracks nixpkgs' unstable branch at its most recent revision (`flake.nix`, `nixpkgs.url`), not a
+  NixOS release. The second input above goes, and everything that existed only to carry it: `modules/desktop.nix`'s
+  overlay of COSMIC's packages and `hardware.graphics.package = mesa` (both are `pkgs`'s now), the
+  `torq.desktop.cosmicNixpkgs` option, the two NixOS modules carried in `modules/cosmic/` (NixOS's own are the
+  current ones), `checks.cosmic-modules`, and `scripts/bump-cosmic`. TorqOS Settings is built against `pkgs`. At
+  this switch: COSMIC 1.12.0, Mesa 26.3.2, the kernel 6.18.67 (still the LTS line ADR-046 pins), rustc 1.99.1.
+  - **What it means:** a bump now arrives every week, so a breakage lands at the next bump instead of at the next
+    release: a renamed or removed NixOS option, a kernel's or systemd's change, a Rust crate a new rustc refuses,
+    a cargo vendor hash, a pinned source. `.github/workflows/bump.yml` moves `nixpkgs` and its pull request's tests
+    are the gate; each machine takes a bump only through its own configuration, so it is ledgered and reversible
+    like any change. A release no longer moves TorqOS to a new nixpkgs: unstable has no release to move to. The
+    cost, and what is not caught by a test, is KNOWN-GAPS 6zzze.
+  - **The kernel a machine boots is the module-verification image.** nixpkgs' kernel now sets `CONFIG_MODULE_SIG`
+    and signs its modules, and lockdown (`lockdown=integrity`, ADR's security defaults) refuses an unsigned one;
+    the plain image's keyring trusts no module certificate, so a machine's initrd could not load its disk's driver
+    (`modules/security.nix`, built and booted in `checks.strict` and `checks.boot`). The booted kernel is the same
+    build relinked with its module certificates inserted, not a compile; its module tree is the plain build's.
+  - `system.stateVersion` stays `26.05`: it names the defaults a machine's configuration was written against, not
+    the channel it follows.
 - **Amended (2026-11-09, the owner chose it over a tree): the configuration is areas and cards.** What is set, by area (Network, Services, …) on plain cards with switches and values in place, names read as words (`app::label`); "Add a setting" reaches everything NixOS has through the side panel. No raw tree.
 - **Amended (2026-11-09, the owner: "the app needs 1:1 for the CLI, within reason"): TorqOS Settings runs torqcli's own sessions.** Most of torqcli's work is in torqcli, not the broker (the tree, the candidate, compare), so a window that only spoke to the socket would have to write it again. `cli/` is a library as well as a program; `torq::app::Console` holds real `Session`s on worker threads, with the person's saved candidate, so the window, the terminal's shell and `torqcli --candidate -c` edit one draft (a change by one is seen by the next command of the others; a write over another's is refused, as between two shells). Every button is a command line; `everything_the_pages_offer_is_a_command` reads each through the grammar. The Commands page is the grammar's own (`?` and Tab, as choices), so what torqcli gains the window has. What asks a person (y/N, a password, their editor: `app::needs_terminal`) goes to COSMIC's terminal, on `torqcli --candidate -c` where it concerns the draft; a password is never typed in a window TorqOS draws. Confirming a commit uses a private candidate, always: `commit` of an empty one is what confirms, and a draft must not be swept in with it. Point 5's polkit dialog, point 3's patch of COSMIC Settings and point 4's "save my desktop" remain to build.
 
@@ -3443,7 +3475,7 @@ content at the next), and a proposal must be judged on what it does, not on what
   4. Three fingers left and right do nothing: four fingers switch workspaces, unchanged.
   5. **Off by default, behind a gate** (the owner, 2026-11-10: "`desktop custom compile true` is required to
      turn on anything custom in cosmic"). A patched package is not in NixOS's cache, so a machine with it
-     compiles it, at almost every update: the weekly bump moves `nixpkgs-cosmic`, and with it something
+     compiles it, at almost every update: the weekly bump moves `nixpkgs`, and with it something
      cosmic-comp is built from. That is against ADR-023 for everyone who did not ask for it. So
      `torq desktop customCompile` (off) allows any of TorqOS's changes to COSMIC, and each is its own setting
      besides, here `torq desktop touchpadGestures` (off); a feature without the gate is refused at commit,
@@ -4279,7 +4311,7 @@ content at the next), and a proposal must be judged on what it does, not on what
 - **Consequences:** an agent's home is no longer in the broker's snapshots of `/var/lib` (a nested subvolume is an
   empty folder in a snapshot of its parent). Turning on simple quotas sets a btrfs feature that kernels before 6.7
   cannot mount (a generation booted with an older kernel could not mount the disk; every TorqOS release is on
-  nixos-26.05, whose kernel is 6.18, not checked release by release; whether `btrfs quota disable`
+  nixos-unstable, whose kernel is 6.18.67 (the 6.18 LTS line), not checked bump by bump; whether `btrfs quota disable`
   clears the feature again was not tried). `df` inside the
   sandbox still shows the whole disk. What stays open is KNOWN-GAPS 6zzza.
 - **Amended, 2026-11-22 (an independent security reader's round, `work/harness-p4h`):**

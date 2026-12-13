@@ -133,8 +133,9 @@ first.
       on *(the `bump` workflow, 2026-11-02: one branch, `bump/nixpkgs`, replaced each week until
       merged)*; *release* on a `v*` tag: the images built on an x86_64 runner (arm64 was built until v0.2.0 and is off now, ADR-030), checksums, a
       GitHub Release, the tagged source copied to the release repo and `stable` moved *(the
-      `release` workflow, 2026-11-02; the key an Actions secret for now, ADR-028)*. The move to the
-      next NixOS release (every six months) stays a person's.
+      `release` workflow, 2026-11-02; the key an Actions secret for now, ADR-028)*. Since 2026-12-12 the
+      bump moves `nixos-unstable` (ADR-045's last amendment): there is no release to move to, and merging a
+      bump stays a person's.
 - [x] **Downloads checked:** each image published with a checksum signed by a TorqOS release key
       (plain files on the release page; checked with `ssh-keygen -Y verify`, nothing to install).
       *(Built with the release, 2026-11-02; INSTALL.md says how.)*

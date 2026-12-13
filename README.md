@@ -18,7 +18,7 @@
   <a href="https://github.com/torqosorg/torqos/actions/workflows/test.yml"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/torqosorg/torqos/test.yml?branch=main&label=tests&labelColor=101216"></a>
   <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/licence-Apache%202.0-5B6270?labelColor=101216"></a>
   <img alt="Platform: x86_64" src="https://img.shields.io/badge/platform-x86__64-8A93A3?labelColor=101216">
-  <img alt="Built on NixOS 26.05" src="https://img.shields.io/badge/built%20on-NixOS%2026.05-7EE2A8?labelColor=101216">
+  <img alt="Built on NixOS unstable" src="https://img.shields.io/badge/built%20on-NixOS%20unstable-7EE2A8?labelColor=101216">
 </p>
 
 <p align="center">
