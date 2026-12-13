@@ -58,6 +58,19 @@ that can draw a window could imitate it. The password is refused if it is sent t
 the desktop directly, so a copy taken by an imitation cannot be replayed there (KNOWN-GAPS 6zw in
 the repository).
 
+**Markdown documents** open in TorqOS Markdown: double-click a `.md` (or **Open With → TorqOS
+Markdown**). It shows the formatted document in a readable column, code blocks in monospace, a
+**Source** button for the text itself, and redraws itself when the file changes. A link to another
+Markdown file opens in the same window (**←** goes back); an `https` link opens your browser; other
+links are shown but not opened. An image is shown when it is a file beside (or below) the document —
+remote images are never fetched. In COSMIC Files, **right-click → Quick Look** opens it in a compact
+window: Space or Escape closes it. Space in COSMIC Files itself still opens COSMIC's own gallery of the
+selected files; COSMIC gives no way to make it preview a document. `torq-markdown file.md` opens one
+from a terminal, and `torq-markdown --check file.md` prints what it holds without drawing anything.
+A person's own default application for `text/markdown`, and their own COSMIC Files context actions,
+still win. `set torq desktop markdown enable false` keeps the program but drops TorqOS's default
+handler and its Quick Look action.
+
 ## Your desktop settings are saved
 
 COSMIC keeps your panel, theme, wallpaper and shortcut settings as many small files. TorqOS saves

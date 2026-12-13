@@ -82,6 +82,7 @@ scripts/               bump-version (the release) and bump-cosmic
 settings/              Rust crate: torq-settings (TorqOS Settings, ADR-045 2; its Agent and Secrets pages), torq-applet (the panel, ADR-049), torq-tunnel(s) (SSH tunnels, ADR-050),
                        torq-agent-applet, torq-agent-ui and torq-crash-watch (the person's agent: panel, window, crashes offered, ADR-051 4),
                        torq-agent-dock (the AI dock at the screen's edge, ADR-065; off by default),
+                       torq-markdown (Markdown documents: the viewer, Quick Look, `--check`, ADR-066),
                        on torqcli's library (torq::agent); cli/ also builds torq-agent-launcher (the launcher's `ask`)
 docs/                  design docs and decision log
 ```

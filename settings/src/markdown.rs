@@ -1,17 +1,26 @@
-//! The agent's answers are Markdown: this is the one place that parses and draws them, for the agent's
-//! window, the dock's drawer and the panel's applet (ADR-051 4). It is inside `agentview`'s framed "the
-//! agent's words" container, so a heading or a list can never pass for one of TorqOS's own rows; raw HTML
-//! is not rendered (pulldown-cmark's own rule), and a link is a message the person opens, not markup.
+//! The agent's answers are Markdown, and so are TorqOS's Markdown documents: this is the one place
+//! that parses and draws them, for the agent's window, the dock's drawer, the panel's applet
+//! (ADR-051 4) and `torq-markdown` (ADR-066). It is inside `agentview`'s framed "the agent's words"
+//! container, so a heading or a list can never pass for one of TorqOS's own rows; raw HTML is not
+//! rendered (pulldown-cmark's own rule), and a link is a message the person opens, not markup.
+//!
+//! A document may show images from its own folder: the caller loads them (ADR-066, `markdown_doc`),
+//! and this draws them; a URL with no handle is the alternative text, so nothing is ever fetched.
 
 use cosmic::iced::theme::Base as _;
+use cosmic::iced::widget::{container, rich_text};
 use cosmic::widget::markdown;
 use cosmic::Element;
 
-/// One parsed item (iced's own).
+/// The parsed items, and what the viewer and its tests use of iced's Markdown module: the one place
+/// that keeps parsing and drawing together.
 pub type Item = markdown::Item;
+pub type Uri = cosmic::widget::markdown::Uri;
+pub type Settings = cosmic::widget::markdown::Settings;
+pub type Text = cosmic::widget::markdown::Text;
 
 /// Answers parsed once for a conversation, by turn: a turn is re-parsed only when its text changes (a
-/// streamed answer arrives in pieces, and is parsed as it grows).
+/// streamed answer arrives in pieces, and is parsed as it grows). A document is one turn, its file.
 #[derive(Default)]
 pub struct MarkdownCache {
     turns: std::collections::HashMap<usize, (String, Vec<markdown::Item>)>,
@@ -43,12 +52,46 @@ impl MarkdownCache {
     }
 }
 
-/// One answer, drawn as iced draws Markdown: headings, emphasis, lists, tables, inline code, fenced code
-/// in monospace. A link is the message's URI; the caller opens it.
-pub fn answer<'a>(items: &'a [Item]) -> Element<'a, markdown::Uri> {
+/// One document: what an answer and a file are both drawn as — headings, emphasis, lists, tables,
+/// inline code, fenced code in monospace — with a document's own images shown. `image` is asked for
+/// each image URL and answers the widget it should draw, if any (a URL it does not answer draws its
+/// alternative text): a remote image is never one, and nothing is fetched here.
+pub fn document<'a>(
+    items: &'a [Item],
+    settings: Settings,
+    image: impl Fn(&str) -> Option<Element<'a, Uri>> + 'a,
+) -> Element<'a, Uri> {
+    struct Document<'a, F> {
+        image: F,
+        marker: std::marker::PhantomData<&'a ()>,
+    }
+
+    impl<'a, F: Fn(&str) -> Option<Element<'a, Uri>> + 'a> markdown::Viewer<'a, Uri, cosmic::Theme, cosmic::Renderer> for Document<'a, F> {
+        fn on_link_click(url: Uri) -> Uri {
+            url
+        }
+
+        fn image(&self, settings: Settings, url: &'a Uri, _title: &'a str, alt: &Text) -> Element<'a, Uri> {
+            (self.image)(url).unwrap_or_else(|| {
+                container(
+                    rich_text(alt.spans(settings.style))
+                        .on_link_click(<Self as markdown::Viewer<'a, Uri, cosmic::Theme, cosmic::Renderer>>::on_link_click),
+                )
+                .padding(settings.spacing.0)
+                .class(<cosmic::Theme as markdown::Catalog>::code_block())
+                .into()
+            })
+        }
+    }
+
+    markdown::view_with(items, settings, &Document { image, marker: std::marker::PhantomData })
+}
+
+/// Markdown's look in TorqOS's theme, at the given base text size (code blocks are monospace).
+pub fn settings(text_size: u16) -> Settings {
     let theme = cosmic::theme::active();
     let palette = theme.palette().unwrap_or_else(|| cosmic::iced::Theme::Dark.palette());
-    markdown::view(items, markdown::Settings::with_text_size(14, markdown::Style::from_palette(palette)))
+    Settings::with_text_size(text_size, markdown::Style::from_palette(palette))
 }
 
 #[cfg(test)]

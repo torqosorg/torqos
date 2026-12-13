@@ -22,7 +22,7 @@ pub const FULL: usize = 8;
 #[path = "markdown.rs"]
 mod markdown;
 
-use markdown::{answer, MarkdownCache};
+use markdown::{document, settings, MarkdownCache};
 
 /// Everything one client of the agent's socket keeps: what the person has asked, what the agent said,
 /// and the steps it took. The window and the dock's drawer each own one.
@@ -396,7 +396,7 @@ pub fn turn<'a, M: Clone + 'static>(
             // The agent's words, framed and named as its own: they are not the rows TorqOS draws below
             // them, which they could otherwise imitate ("Proposed #57: applied").
             let drawn: Element<'a, M> = match answer_md {
-                Some(items) if !items.is_empty() => answer(items).map(link).into(),
+                Some(items) if !items.is_empty() => document(items, settings(14), |_| None).map(link).into(),
                 _ => widget::text::body(t.answer.clone()).width(Length::Fill).into(),
             };
             let words = widget::column::with_capacity(2).spacing(spacing.space_xxxs).push(widget::text::caption(crate::agentkit::AGENTS_WORDS)).push(drawn);

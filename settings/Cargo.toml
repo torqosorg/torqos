@@ -14,6 +14,9 @@ torq = { path = "../cli" }
 zbus = "5"
 # COSMIC's dock settings are RON in cosmic-config; these are their shapes (the dock reads them live).
 serde = { version = "1", features = ["derive"] }
+# The Markdown viewer watches its file with inotify (`notify`), no polling (ADR-066); the parse cache it
+# shows is the agent's own (`markdown.rs`).
+notify = "8"
 
 # COSMIC's toolkit, at the revision COSMIC's own Settings 1.11.0 uses (the desktop's, ADR-045 amended).
 [dependencies.libcosmic]
@@ -21,7 +24,7 @@ git = "https://github.com/pop-os/libcosmic"
 rev = "430f3d48a97d8779f9c1985473912e594ccca1ae"
 default-features = false
 # applet-token: the agent's applet raises its window (an activation token); single-instance: one agent window a person.
-features = ["winit", "tokio", "dbus-config", "multi-window", "applet", "applet-token", "single-instance", "markdown"]
+features = ["winit", "tokio", "dbus-config", "multi-window", "applet", "applet-token", "single-instance", "markdown", "xdg-portal"]
 
 # The window, and TorqOS in COSMIC's panel (ADR-049).
 [[bin]]
@@ -65,3 +68,8 @@ path = "src/dock.rs"
 [[bin]]
 name = "torq-applet-run"
 path = "src/applet_run.rs"
+
+# Markdown documents, first-class (ADR-066): the viewer, its Quick Look, and `--check`.
+[[bin]]
+name = "torq-markdown"
+path = "src/markdown_viewer.rs"
