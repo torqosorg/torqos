@@ -221,15 +221,33 @@ impl Agent {
         Ok(())
     }
 
+    /// The id a person typed: the whole one, or the beginning of exactly one (`show system agent sessions` prints
+    /// each id's first eight characters).
+    fn resolve(&self, id: &str) -> Result<String> {
+        if kept::valid_id(id) && self.kept.get(id)?.is_some() {
+            return Ok(id.to_string());
+        }
+        let matching: Vec<String> = self.kept.list().into_iter().filter(|s| s.id.starts_with(id)).map(|s| s.id).collect();
+        match matching.as_slice() {
+            [] => bail!("no conversation of yours has an id that begins with {id}: `show system agent sessions` lists them"),
+            [one] => Ok(one.clone()),
+            many => bail!(
+                "{id} is the beginning of more than one conversation's id: {}. Give more of it.",
+                many.iter().take(3).map(|i| i.chars().take(8).collect::<String>()).collect::<Vec<_>>().join(", ")
+            ),
+        }
+    }
+
     fn select(&self, id: &str) -> Result<()> {
         self.stop_first()?;
+        let id = self.resolve(id)?;
         if self.now().conversation.id == id {
             return Ok(());
         }
-        let Some(session) = self.kept.get(id)? else {
+        let Some(session) = self.kept.get(&id)? else {
             bail!("no conversation of yours has the id {id}: `show system agent sessions` lists them");
         };
-        self.kept.set_current(id)?;
+        self.kept.set_current(&id)?;
         let next = self.kept.bump_generation()?;
         let mut now = self.now();
         now.generation = next;
@@ -238,10 +256,11 @@ impl Agent {
     }
 
     fn rename(&self, id: &str, title: &str) -> Result<()> {
+        let id = self.resolve(id)?;
         let Some(clean) = kept::clean_title(title) else {
             bail!("a conversation's name cannot be empty");
         };
-        let Some(mut session) = self.kept.get(id)? else {
+        let Some(mut session) = self.kept.get(&id)? else {
             bail!("no conversation of yours has the id {id}: `show system agent sessions` lists them");
         };
         // The person's words: the model never writes over them.
@@ -259,7 +278,8 @@ impl Agent {
     /// Delete a conversation. The one being answered is stopped first; deleting the current one makes the newest
     /// kept one current, or starts a new one. A window showing it resets (the generation moves).
     fn delete(&self, id: &str) -> Result<()> {
-        let Some(_) = self.kept.get(id)? else {
+        let id = self.resolve(id)?;
+        let Some(_) = self.kept.get(&id)? else {
             bail!("no conversation of yours has the id {id}: `show system agent sessions` lists them");
         };
         let (current, asking) = {
@@ -272,7 +292,7 @@ impl Agent {
         if asking {
             self.stop(None);
         }
-        self.kept.delete(id)?;
+        self.kept.delete(&id)?;
         if !current {
             return Ok(());
         }
