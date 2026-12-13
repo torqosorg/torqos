@@ -109,6 +109,39 @@ pkgs.testers.runNixOSTest {
         assert "The conversation is deleted." in in_session("torqcli request system agent forget")
         assert in_session("torq-agent-ui --check").splitlines()[0] == "Idle · no conversation yet"
 
+    with subtest("conversations: torqcli lists, names and deletes them; the window draws the sidebar; the applet opens the window"):
+        mem = "/var/lib/torq-agent-memory/alice"
+        listed = in_session("torqcli show system agent sessions")
+        assert "at most 50 conversations (`torq.agent.sessions.max`)" in listed, listed
+        first = machine.succeed(f"cat {mem}/current").strip()
+        assert f"* {first}" in listed, listed
+        assert "A new conversation." in in_session("torqcli request system agent new")
+        second = machine.succeed(f"cat {mem}/current").strip()
+        assert second != first
+        assert in_session("torq ask hello").strip() == "Hello alice."
+        assert in_session("torq-agent-ui --check").splitlines()[0] == "Idle · a conversation of 1 question"
+        in_session(f"torqcli request system agent rename {second} 'A desktop test'")
+        listed = in_session("torqcli show system agent sessions")
+        assert f"* {second}" in listed and "A desktop test" in listed and "1 question" in listed, listed
+        # The proxy's record groups what was asked by conversation: the asked-in one is in it, its naming call
+        # too; the empty one it replaced was never asked in.
+        seen = set()
+        for line in machine.succeed("cat /var/lib/torq-model-proxy/alice/*.jsonl 2>/dev/null || true").splitlines():
+            r = json.loads(line)
+            if r.get("kind") == "request" and r.get("session"):
+                seen.add(r["session"])
+        assert second in seen, seen
+        assert "deleted" in in_session(f"torqcli request system agent delete {first}")
+        listed = in_session("torqcli show system agent sessions")
+        assert first not in listed and second in listed, listed
+        # The window, with its sidebar: the current conversation's name, and the one kept besides it.
+        display = machine.succeed("ls /run/user/$(id -u alice) | grep -x 'wayland-[0-9]*' | head -1").strip()
+        machine.succeed(f"systemd-run --user --machine=alice@ --quiet --unit=agent-sessions --setenv=WAYLAND_DISPLAY={display} /run/current-system/sw/bin/torq-agent-ui")
+        machine.sleep(12)
+        machine.succeed("pgrep -u alice -f 'bin/torq-agent-ui$'")
+        machine.screenshot("window-sessions")
+        machine.succeed("pkill -u alice -f 'bin/torq-agent-ui$'")
+
     with subtest("someone with no agent is told so, and reaches no one's"):
         # (Not a second person: COSMIC's greeter would no longer open on alice.)
         code, out = machine.execute("su -s /bin/sh nobody -c 'torq-agent-ui --check' 2>&1")

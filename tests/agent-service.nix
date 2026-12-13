@@ -304,19 +304,29 @@ pkgs.testers.runNixOSTest {
         return int(internet.succeed("cat /tmp/model-requests 2>/dev/null | wc -l || true").strip() or 0)
 
     def sent_last():
-        """The last request the model's service was sent, whole. The console has dropped part of a large file
-        under load, so what came back is checked against the record's length, and a short read is tried again."""
+        """The last answer request the model's service was sent, whole: one with tools (a conversation's naming
+        call has none, and comes after its first answer, so it may be the last line of the log). The console has
+        dropped part of a large file under load, so what came back is checked against the size, and a short read
+        is tried again."""
         text = ""
         for _ in range(5):
-            size = int(internet.succeed("tail -n 1 /tmp/model-requests 2>/dev/null | wc -c || true").strip() or 0)
-            text = internet.succeed("tail -n 1 /tmp/model-requests 2>/dev/null || true")
-            if len(text.encode()) == size:
-                try:
-                    return json.loads(text)
-                except ValueError:
-                    pass
+            text = internet.succeed("tail -n 20 /tmp/model-requests 2>/dev/null || true")
+            try:
+                for line in reversed(text.splitlines()):
+                    request = json.loads(line)
+                    if "tools" in request["body"]:
+                        return request
+            except (ValueError, KeyError):
+                pass
             time.sleep(1)
-        raise AssertionError(f"the model's last request could not be read whole ({size} bytes): {text!r}")
+        raise AssertionError(f"no answer request could be read whole: {text!r}")
+
+    def naming(session):
+        """The naming calls the model's service was sent for `session`, as its own log has them: no tools, a
+        short bound, the first question and the start of the answer."""
+        text = sent_text()
+        requests = [json.loads(l) for l in text.splitlines() if l.strip()]
+        return [r for r in requests if r.get("session") == session and "tools" not in r["body"]]
 
     def sent_text():
         """Everything the model's service was sent, whole, for the words no request may carry. The file stays
@@ -337,6 +347,11 @@ pkgs.testers.runNixOSTest {
         """What `who`'s agent asked its model, as the proxy recorded it."""
         return [r for r in records(who) if r["kind"] == "request"]
 
+    def answered(who, session):
+        """The proxy's records of the words asked and answered in `session`: its naming call says "Name this
+        conversation" as its system, and is not one of them (ADR-067)."""
+        return [r for r in lines(who) if r["session"] == session and not r.get("system", {}).get("text", "").startswith("Name this conversation")]
+
     def in_tmux(session, question):
         machine.succeed(f"printf '%s' {shlex.quote(question)} > /tmp/q-{session} && chmod 644 /tmp/q-{session}")
         machine.succeed(f"su - alice -c \"tmux new-session -d -s {session} -x 220 -y 50 'torq-test-ask-file /tmp/q-{session}; echo exit=\\$?; sleep 600'\"")
@@ -355,7 +370,7 @@ pkgs.testers.runNixOSTest {
         assert [e for e in schema["settings"] if e.get("loc") == ["torq", "agent", "endpoint"]], "the endpoint is a setting"
         for gone in [["torq", "agent", "engine"], ["torq", "agent", "tools"], ["torq", "agent", "plainCommand"], ["torq", "agent", "opencodeModel"], ["torq", "agent", "service", "enable"]]:
             assert not [e for e in schema["settings"] if e.get("loc") == gone], gone
-        assert json.loads(machine.succeed("cat /etc/torq/agent-service.json")) == {"provider": "anthropic", "model": "stand-in-model", "endpoint": None, "journal": False, "historyDays": 30, "proxyPort": 7801}
+        assert json.loads(machine.succeed("cat /etc/torq/agent-service.json")) == {"provider": "anthropic", "model": "stand-in-model", "endpoint": None, "journal": False, "historyDays": 30, "sessionsMax": 50, "proxyPort": 7801}
         # Removed with the old loop (ADR-055, phase 2): its settings, its program, its second account.
         gone = [e["loc"] for e in schema["settings"] if e.get("loc", [])[:3] == ["torq", "agent", "doctor"]]
         assert gone == [], gone
@@ -440,7 +455,7 @@ pkgs.testers.runNixOSTest {
         assert body["system"].startswith("You are TorqOS's internal system agent for alice."), body["system"]
         assert sorted(t["name"] for t in body["tools"]) == sorted(["hardware_facts", "show_configuration", "show_ledger", "show_alarms", "nixos_option_docs", "propose_change", "run_command", "read_file", "edit_file"]), body["tools"]
         # Recorded by the proxy, as alice's agent's (named by the kernel), with the secret it added named, never its value.
-        r = lines("alice")[-1]
+        r = answered("alice", got["session"])[-1]
         assert (r["agent"], r["person"], r["session"], r["key"], r["status"], r["model"]) == ("torq-agent-alice", "alice", got["session"], "system/shared", 200, "stand-in-model"), r
         assert r["new"] == [{"kind": "text", "text": "hello"}], r
         # Streamed: the same, in pieces.
@@ -457,26 +472,78 @@ pkgs.testers.runNixOSTest {
         out, _ = ask("run: env; grep -rlaF -D skip " + key + " /var/lib/torq-agent-alice /tmp /var/tmp /dev/shm /etc /run/torq-agent 2>/dev/null; echo searched")
         assert key not in out and "searched" in out, out
 
-    with subtest("the conversation is the service's: kept, out of reach of torq agent run, ended by forget"):
+    with subtest("the conversation is the service's: kept in a file of its own, out of reach of torq agent run, ended by forget"):
         out, _ = ask("remember?")
         assert out.strip() == "You said hello.", out
-        assert machine.succeed(f"stat -c %a:%U {mem} {mem}/history.json").split() == ["700:torq-agent-alice", "600:torq-agent-alice"]
-        kept = json.loads(machine.succeed(f"cat {mem}/history.json"))
-        assert kept["questions"] == 5 and kept["session_id"] == sent_last()["session"], kept
+        first = machine.succeed(f"cat {mem}/current").strip()
+        assert machine.succeed(f"stat -c %a:%U {mem} {mem}/sessions {mem}/sessions/{first}.json").split() == ["700:torq-agent-alice"] * 2 + ["600:torq-agent-alice"], first
+        kept = json.loads(machine.succeed(f"cat {mem}/sessions/{first}.json"))
+        assert kept["questions"] == 5 and kept["id"] == sent_last()["session"] == first, kept
+        assert kept["title_from"] in ("model", "question") and kept["title"], kept
+        machine.fail(f"test -e {mem}/history.json")
         # A program run as the agent (torq agent run) does not see it.
-        as_user("alice", f"torq agent run -- cat {mem}/history.json", ok=False)
+        as_user("alice", f"torq agent run -- cat {mem}/sessions/{first}.json", ok=False)
         assert as_user("alice", "torq agent run -- ls -A /var/lib/torq-agent-memory").strip() == ""
         assert raw("alice", {"type": "status"}) == status(False, 5, 1)
-        first = sent_last()["session"]
         out = as_user("alice", "torq ask --forget")
         assert out.strip() == "The conversation is deleted. Your next question starts a new one.", out
-        machine.fail(f"test -e {mem}/history.json")
+        machine.fail(f"test -e {mem}/sessions/{first}.json")
         answers("remember?", "I remember nothing.")
         assert sent_last()["body"]["messages"] == [{"role": "user", "content": "remember?"}], "nothing of the old conversation is sent"
         assert sent_last()["session"] != first and sent_last()["session"].endswith("-2"), sent_last()["session"]
         assert raw("alice", {"type": "status"}) == status(False, 1, 2)
         assert machine.succeed(f"cat {mem}/generation").strip() == "2"
         ask("hello")
+
+    with subtest("the naming call: one, after the first answer, no tools, a short bound, in that conversation's record"):
+        # The first conversation's first answer was "hello": one call for its name, recorded as the same session's.
+        named = naming(first)
+        assert len(named) == 1, named
+        assert named[0]["body"]["max_tokens"] == 24 and "tools" not in named[0]["body"], named[0]["body"]
+        asked_text = named[0]["body"]["messages"][0]["content"]
+        assert asked_text.startswith("Question: hello\nAnswer: Hello alice."), asked_text
+        # The first question, on no key, is what names it when the model cannot be asked; here the model was, so
+        # the title is the model's (or, where it gave nothing usable, the question's: either is a title).
+
+    with subtest("conversations: a new one, its own id, its own record, renamed and deleted; the cap is said"):
+        listed = as_user("alice", "torqcli show system agent sessions")
+        assert "at most 50 conversations (`torq.agent.sessions.max`)" in listed, listed
+        second = machine.succeed(f"cat {mem}/current").strip()
+        assert f"* {second}" in listed and first not in listed, listed
+        out = as_user("alice", "torqcli request system agent new")
+        assert "A new conversation." in out, out
+        third = machine.succeed(f"cat {mem}/current").strip()
+        assert third not in (first, second), (second, third)
+        answers("second?", "Hello alice.")
+        assert sent_last()["session"] == third, sent_last()["session"]
+        assert {r["session"] for r in lines("alice")} >= {first, second, third}, "the record groups them by session"
+        listed = as_user("alice", "torqcli show system agent sessions")
+        assert f"* {third}" in listed and second in listed, listed
+        # A person's name: kept, and the naming call of a first answer never writes over it.
+        out = as_user("alice", f"torqcli request system agent rename {second} 'My own name'")
+        assert "Named" in out, out
+        written = json.loads(machine.succeed(f"cat {mem}/sessions/{second}.json"))
+        assert (written["title"], written["title_from"]) == ("My own name", "person"), written
+        assert "My own name" in as_user("alice", "torqcli show system agent sessions")
+        # Deleting one leaves the other; deleting the one being asked stops it first.
+        out = as_user("alice", f"torqcli request system agent delete {second}")
+        assert "deleted" in out, out
+        machine.fail(f"test -e {mem}/sessions/{second}.json")
+        assert machine.succeed(f"cat {mem}/current").strip() == third
+        # The cap's oldest-first, and the current one never: the one just made is current, and the one before it is
+        # dated long ago, so only that one is pruned at the next start of the service.
+        as_user("alice", "torqcli request system agent new")
+        fourth = machine.succeed(f"cat {mem}/current").strip()
+        machine.succeed(f"jq '.updated_unix = 1 | .questions = ([1, .questions] | max)' {mem}/sessions/{third}.json > /tmp/aged && chown torq-agent-alice:torq-agent-alice /tmp/aged && chmod 600 /tmp/aged && mv /tmp/aged {mem}/sessions/{third}.json")
+        machine.succeed(f"systemctl restart {unit}")
+        machine.wait_until_succeeds(f"test -e {mem}/current")
+        listed = as_user("alice", "torqcli show system agent sessions")
+        assert "Older conversations removed (" in listed and fourth in listed, listed
+        assert machine.succeed(f"ls -A {mem}/sessions").strip() != "", "the current one is kept"
+        assert machine.succeed(f"cat {mem}/current").strip() == fourth
+        machine.fail(f"test -e {mem}/sessions/{third}.json")
+        # The service still answers, in the conversation the restart left current.
+        answers("hello", "Hello alice.")
 
     with subtest("what its run_command sees and may do, from inside: its own home and nothing of anyone else's, no privilege"):
         machine.succeed("chmod 755 /home/alice && echo open > /home/alice/open && chmod 644 /home/alice/open && echo outside > /tmp/outside && chmod 644 /tmp/outside")
@@ -554,13 +621,14 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a command cannot stop the service, nor change the conversation it keeps; the service answers after"):
         main = prop("MainPID")
-        out, _ = ask(f"run: echo parent=$PPID; kill -STOP $PPID; echo stop=$?; kill -STOP {main}; echo stop2=$?; echo MARK$((1+1))ED > {mem}/history.json; echo write=$?; echo MARK$((1+1))ED > {mem}/planted; echo new=$?")
+        current = machine.succeed(f"cat {mem}/current").strip()
+        out, _ = ask(f"run: echo parent=$PPID; kill -STOP $PPID; echo stop=$?; kill -STOP {main}; echo stop2=$?; echo MARK$((1+1))ED > {mem}/sessions/{current}.json; echo write=$?; echo MARK$((1+1))ED > {mem}/planted; echo new=$?")
         assert f"parent={main}" in out, out
         assert re.search(r"^stop=[1-9]", out, re.M) and re.search(r"^stop2=[1-9]", out, re.M), out
         assert re.search(r"^write=[1-9]", out, re.M) and re.search(r"^new=[1-9]", out, re.M), out
         assert machine.succeed(f"grep State: /proc/{main}/status").split()[1] != "T", "the service was stopped"
         machine.fail(f"test -e {mem}/planted")
-        kept = machine.succeed(f"cat {mem}/history.json")
+        kept = machine.succeed(f"cat {mem}/sessions/{current}.json")
         assert "MARK2ED" not in kept and json.loads(kept)["questions"] > 0, kept
         answers("hello", "Hello alice.")
         # What a command leaves running is ended after it, not left in the unit.
@@ -759,9 +827,10 @@ pkgs.testers.runNixOSTest {
         answers("remember?", "You said hello.")
 
     with subtest("the service restarted: the conversation is the one it was"):
-        turns = raw("alice", {"type": "status"})[0]["turns"]
+        before = raw("alice", {"type": "status"})[0]
         machine.succeed(f"systemctl restart {unit}")
-        assert raw("alice", {"type": "status"}) == status(False, turns, 2)
+        # The conversation, its count and its selection's number are the service's, kept across its restart.
+        assert raw("alice", {"type": "status"}) == status(False, before["turns"], before["conversation"])
         answers("remember?", "You said hello.")
 
     with subtest("a frozen service cannot hold the terminal: Ctrl-C twice, or once and 5 s, gets alice out"):

@@ -80,6 +80,8 @@ pub enum Op {
     ShowAgent,
     /// `show system agent activity [day <day> | conversation <id>]`: what your agent did, asked and read (ADR-057).
     ShowAgentActivity(crate::agent::activity::View),
+    /// `show system agent sessions`: the conversations your agent keeps, newest first (ADR-067).
+    ShowAgentSessions,
     /// `show system secrets waiting`: your agent's uses that wait for your answer.
     ShowSecretsWaiting,
     ShowServices,
@@ -177,6 +179,14 @@ pub enum Request {
     Update { all: bool, detail: bool },
     /// Erase what one's own agent remembers of the conversation (ADR-051 9), as `torq ask --forget`.
     AgentForget,
+    /// Start a new conversation and make it current (ADR-067).
+    AgentNew,
+    /// Make another of the kept conversations current.
+    AgentSelect { id: String },
+    /// Name a conversation: a person's name, which the model never overwrites.
+    AgentRename { id: String, title: String },
+    /// Delete a conversation (the one being answered is stopped first).
+    AgentDelete { id: String },
     /// An earlier configuration's software into the candidate.
     SoftwareRollback { n: usize, detail: bool },
 }
@@ -291,6 +301,7 @@ pub fn render(op: &Op) -> String {
         Op::ShowAgentActivity(crate::agent::activity::View::Days) => "show system agent activity".into(),
         Op::ShowAgentActivity(crate::agent::activity::View::Day(d)) => format!("show system agent activity day {d}"),
         Op::ShowAgentActivity(crate::agent::activity::View::Conversation(c)) => format!("show system agent activity conversation {c}"),
+        Op::ShowAgentSessions => "show system agent sessions".into(),
         Op::ShowServices => "show services".into(),
         Op::ShowLedger { count: None } => "show system ledger".into(),
         Op::ShowLedger { count: Some(n) } => format!("show system ledger {n}"),
@@ -309,6 +320,10 @@ pub fn render(op: &Op) -> String {
             Request::Apply { proposal } => format!("request system apply {proposal}"),
             Request::Decline { proposal } => format!("request system decline {proposal}"),
             Request::AgentForget => "request system agent forget".into(),
+            Request::AgentNew => "request system agent new".into(),
+            Request::AgentSelect { id } => format!("request system agent session {id}"),
+            Request::AgentRename { id, title } => format!("request system agent rename {id} {}", quote(title)),
+            Request::AgentDelete { id } => format!("request system agent delete {id}"),
             Request::RestoreData { change, path } => format!("request system snapshot restore {change} {path}"),
             Request::SnapshotTake => "request system snapshot take".into(),
             Request::BackupKey { name } => format!("request system backup key {}", quote(name)),
@@ -419,6 +434,11 @@ mod tests {
             (Mode::Operational, Op::Request(Request::Apply { proposal: 12 })),
             (Mode::Operational, Op::Request(Request::Decline { proposal: 12 })),
             (Mode::Operational, Op::Request(Request::AgentForget)),
+            (Mode::Operational, Op::ShowAgentSessions),
+            (Mode::Operational, Op::Request(Request::AgentNew)),
+            (Mode::Operational, Op::Request(Request::AgentSelect { id: "torq-1765500000-2".into() })),
+            (Mode::Operational, Op::Request(Request::AgentRename { id: "torq-1765500000-2".into(), title: "Wi-Fi drops".into() })),
+            (Mode::Operational, Op::Request(Request::AgentDelete { id: "torq-1765500000-2".into() })),
             (Mode::Operational, Op::Request(Request::RestoreData { change: 12, path: "/home/alice/a".into() })),
             (Mode::Operational, Op::Request(Request::SnapshotTake)),
             (Mode::Operational, Op::Request(Request::BackupKey { name: "nas".into() })),

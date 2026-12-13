@@ -748,7 +748,7 @@ impl<'a> Session<'a> {
                 }
                 Ok(out)
             }
-            Op::ShowCommits { .. } | Op::ShowRollback { .. } | Op::ShowAlarms { .. } | Op::ShowServices | Op::ShowPackages { .. } | Op::ShowLedger { .. } | Op::ShowVersion | Op::ShowUptime | Op::ShowInterfaces { .. } | Op::ShowStorage | Op::ShowUsers | Op::ShowProposals | Op::ShowSnapshots | Op::ShowBackups | Op::ShowSecrets | Op::ShowSecretsAllowed | Op::ShowSecretsWaiting | Op::ShowAgentActivity(_) | Op::ShowAgent | Op::ShowRemote | Op::ShowDesktop => {
+            Op::ShowCommits { .. } | Op::ShowRollback { .. } | Op::ShowAlarms { .. } | Op::ShowServices | Op::ShowPackages { .. } | Op::ShowLedger { .. } | Op::ShowVersion | Op::ShowUptime | Op::ShowInterfaces { .. } | Op::ShowStorage | Op::ShowUsers | Op::ShowProposals | Op::ShowSnapshots | Op::ShowBackups | Op::ShowSecrets | Op::ShowSecretsAllowed | Op::ShowSecretsWaiting | Op::ShowAgentActivity(_) | Op::ShowAgent | Op::ShowAgentSessions | Op::ShowRemote | Op::ShowDesktop => {
                 self.show_operational(op)
             }
             Op::ClearCommit => self.clear_commit(),
@@ -1163,6 +1163,7 @@ impl<'a> Session<'a> {
             Op::ShowSecretsWaiting => self.machine.secret_approvals(true),
             Op::ShowAgentActivity(view) => crate::agent::activity::shown(&self.me, &view),
             Op::ShowAgent => Ok(crate::agent::setup::shown(&crate::agent::setup::setup()?)),
+            Op::ShowAgentSessions => Ok(crate::agent::sessions::shown(&crate::agent::client::Client::mine()?.sessions()?, crate::agent::setup::sessions_max())),
             Op::ShowRemote => self.machine.remote(),
             Op::ShowDesktop => Ok(crate::desktop::shown(&crate::desktop::status(&self.repo, &self.me, &crate::desktop::Paths::of_home()?)?)),
             Op::ShowServices => {
@@ -1436,6 +1437,24 @@ impl<'a> Session<'a> {
             syntax::Request::AgentForget => {
                 crate::agent::client::Client::mine()?.forget()?;
                 Ok(format!("{}\n", crate::agent::FORGOTTEN))
+            }
+            syntax::Request::AgentNew => {
+                crate::agent::client::Client::mine()?.new_session()?;
+                Ok("A new conversation. Your next question starts it; `show system agent sessions` lists them.\n".to_string())
+            }
+            syntax::Request::AgentSelect { id } => {
+                let list = crate::agent::client::Client::mine()?.select(&id)?;
+                let short: String = list.current.chars().take(8).collect();
+                Ok(format!("Conversation {short}. `show system agent sessions` lists them.\n"))
+            }
+            syntax::Request::AgentRename { id, title } => {
+                crate::agent::client::Client::mine()?.rename(&id, &title)?;
+                Ok(format!("Named \"{}\" (your words: the model keeps them).\n", title.trim()))
+            }
+            syntax::Request::AgentDelete { id } => {
+                let list = crate::agent::client::Client::mine()?.delete(&id)?;
+                let short: String = list.current.chars().take(8).collect();
+                Ok(format!("The conversation is deleted. You are in {short}.\n"))
             }
             syntax::Request::RemoteKey => self.machine.remote_key(),
             syntax::Request::DesktopSave => {

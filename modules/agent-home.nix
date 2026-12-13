@@ -45,6 +45,18 @@ in
     '';
   };
 
+  options.torq.agent.sessions.max = lib.mkOption {
+    type = lib.types.ints.between 1 1000;
+    default = 50;
+    description = ''
+      The most conversations each person's agent keeps (ADR-067): past it, the oldest no one is in is deleted,
+      and the agent's window says so ("Older conversations removed"). 50 by default, from 1 to 1000. Each is one
+      file in the agent's state folder, bounded as a conversation is; one untouched for
+      `torq agent history days` is deleted anyway. The current conversation is never deleted to make room: with
+      1, a new one comes only after the current one is deleted.
+    '';
+  };
+
   options.torq.agent.home.limit = lib.mkOption {
     # At most six digits: in bytes, a number Nix holds whatever the unit (999999T is less than 2^63).
     type = lib.types.strMatching "off|[1-9][0-9]{0,5}[MGT]";

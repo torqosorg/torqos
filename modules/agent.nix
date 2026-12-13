@@ -42,6 +42,7 @@ let
     inherit (cfg) provider journal endpoint;
     inherit model;
     historyDays = cfg.history.days;
+    sessionsMax = cfg.sessions.max;
     proxyPort = proxy.port;
   };
   # Any torq-agent@ unit this configuration writes (an instance or the template) whose text delegates its control

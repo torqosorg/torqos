@@ -85,6 +85,16 @@ pub struct Status {
     pub conversation: u64,
 }
 
+/// The conversations a person's agent keeps, and which one is current (ADR-067).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sessions {
+    pub current: String,
+    /// Newest first, with what each is called and how many questions it has had.
+    pub sessions: Vec<torq_wire::agent::Session>,
+    /// How many older ones the service's cap has made it drop.
+    pub removed: usize,
+}
+
 /// The caller's own agent: its socket, and whose it must be.
 #[derive(Debug, Clone)]
 pub struct Client {
@@ -219,6 +229,43 @@ impl Client {
                 _ => {}
             }
         }
+    }
+
+    /// One request about the conversations, and the service's list after it.
+    fn conversations(&self, r: Request, what: &str) -> Result<Sessions, Unreachable> {
+        let mut l = self.send(&r)?;
+        loop {
+            match l.next(what)? {
+                Event::Sessions { current, sessions, removed } => return Ok(Sessions { current, sessions, removed }),
+                Event::Error { text } => return Err(Unreachable::Refused(crate::history::clean(&text))),
+                _ => {}
+            }
+        }
+    }
+
+    /// The conversations kept, newest first, and which one is current.
+    pub fn sessions(&self) -> Result<Sessions, Unreachable> {
+        self.conversations(Request::List, "its conversations")
+    }
+
+    /// Start a new conversation and make it current: the list after it is the service's.
+    pub fn new_session(&self) -> Result<Sessions, Unreachable> {
+        self.conversations(Request::New, "a new conversation")
+    }
+
+    /// Make another conversation current.
+    pub fn select(&self, id: &str) -> Result<Sessions, Unreachable> {
+        self.conversations(Request::Select { id: id.to_string() }, "another conversation")
+    }
+
+    /// Name a conversation: a person's name, which the model never overwrites.
+    pub fn rename(&self, id: &str, title: &str) -> Result<Sessions, Unreachable> {
+        self.conversations(Request::Rename { id: id.to_string(), title: title.to_string() }, "renaming a conversation")
+    }
+
+    /// Delete a conversation (the one being answered is stopped first).
+    pub fn delete(&self, id: &str) -> Result<Sessions, Unreachable> {
+        self.conversations(Request::Delete { id: id.to_string() }, "deleting a conversation")
     }
 
     /// The same, reading the person's standing instructions from `file` (a test's; `mine` names the person's own).
@@ -437,6 +484,66 @@ mod tests {
         assert!(matches!(&refused, Unreachable::Refused(t) if t.starts_with("your agent is answering") && !t.contains('\u{1b}')), "{refused:?}");
         let sent: Vec<String> = asked.try_iter().collect();
         assert_eq!(sent, [r#"{"type":"status"}"#, r#"{"type":"stop"}"#, r#"{"type":"forget"}"#]);
+    }
+
+    /// The conversations: each request goes as the wire says, and the service's list is handed back as it came.
+    #[test]
+    fn the_conversations_are_listed_new_selected_renamed_and_deleted() {
+        let line = r#"{"type":"sessions","current":"torq-1-2","sessions":[{"id":"torq-1-2","title":"Wi-Fi drops","title_from":"model","updated_unix":1765500123,"questions":2,"running":false},{"id":"torq-1-1","title":"","title_from":"question","updated_unix":1765500000,"questions":0,"running":false}],"removed":3}"#;
+        let (_d, path, asked) = service(move |_| vec![line.to_string()]);
+        let c = quick(&path);
+        let want = Sessions {
+            current: "torq-1-2".into(),
+            sessions: vec![
+                torq_wire::agent::Session {
+                    id: "torq-1-2".into(),
+                    title: "Wi-Fi drops".into(),
+                    title_from: torq_wire::agent::TitleFrom::Model,
+                    updated_unix: 1765500123,
+                    questions: 2,
+                    running: false,
+                },
+                torq_wire::agent::Session {
+                    id: "torq-1-1".into(),
+                    title: String::new(),
+                    title_from: torq_wire::agent::TitleFrom::Question,
+                    updated_unix: 1765500000,
+                    questions: 0,
+                    running: false,
+                },
+            ],
+            removed: 3,
+        };
+        for got in [c.sessions().unwrap(), c.new_session().unwrap(), c.select("torq-1-2").unwrap(), c.rename("torq-1-2", "x").unwrap(), c.delete("torq-1-1").unwrap()] {
+            assert_eq!(got, want);
+        }
+        assert_eq!(
+            asked.try_iter().collect::<Vec<_>>(),
+            [
+                r#"{"type":"list"}"#,
+                r#"{"type":"new"}"#,
+                r#"{"type":"select","id":"torq-1-2"}"#,
+                r#"{"type":"rename","id":"torq-1-2","title":"x"}"#,
+                r#"{"type":"delete","id":"torq-1-1"}"#
+            ]
+        );
+    }
+
+    /// An older service does not know `list`: it refuses the frame as "not a request", and the client says so in
+    /// plain words, within its bound (never a guess at what the answer might have been).
+    #[test]
+    fn an_older_service_refuses_the_conversations_in_plain_words() {
+        let (_d, path, asked) = service(|_| {
+            vec![
+                r#"{"type":"error","text":"not a request: unknown variant `list`\u001b[2J"}"#.into(),
+                r#"{"type":"done","exit":1}"#.into(),
+            ]
+        });
+        let t = Instant::now();
+        let e = quick(&path).sessions().unwrap_err();
+        assert!(matches!(&e, Unreachable::Refused(t) if t.starts_with("not a request") && !t.contains('\u{1b}')), "{e:?}");
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert_eq!(asked.recv().unwrap(), r#"{"type":"list"}"#);
     }
 
     /// A service that never answers: every call ends, in its bound.

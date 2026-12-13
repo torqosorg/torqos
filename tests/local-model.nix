@@ -165,7 +165,7 @@ pkgs.testers.runNixOSTest {
         machine.fail(f"nsenter -t {pid} -n curl -s --max-time 5 -o /dev/null http://127.0.0.1:8099/")
 
     with subtest("TorqOS's own agent asks the local model through the proxy, and is answered"):
-        assert json.loads(machine.succeed("cat /etc/torq/agent-service.json")) == {"provider": "local", "model": "stories260k", "endpoint": None, "journal": False, "historyDays": 30, "proxyPort": 7801}
+        assert json.loads(machine.succeed("cat /etc/torq/agent-service.json")) == {"provider": "local", "model": "stories260k", "endpoint": None, "journal": False, "historyDays": 30, "sessionsMax": 50, "proxyPort": 7801}
         before = len(local_lines())
         out = as_user("alice", "timeout 900 torq ask 'say hello'")
         theirs = [l for l in local_lines()[before:] if l["path"] == "/local/v1/chat/completions"]

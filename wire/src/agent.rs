@@ -4,8 +4,8 @@
 //! `done`. When the agent asks to read or edit a file in the person's home (which `torq-agent-<person>` cannot
 //! access under `ProtectHome=true`), the service emits `Event::FileRequest` and waits for the person's client
 //! to confirm and send `Request::FileResponse` on the same connection. Every request ends with a last frame, on
-//! every way it can go: `done` (an ask; and any refusal or error, exit 1), `status` (status, stop) or `forgotten`
-//! (forget).
+//! every way it can go: `done` (an ask; and any refusal or error, exit 1), `status` (status, stop), `forgotten`
+//! (forget) or `sessions` (list, new, select, rename, delete; ADR-067).
 //!
 //! Who is asking is never in a request: the service takes it from the kernel (SO_PEERCRED) and answers
 //! only the person it serves.
@@ -32,6 +32,33 @@ pub const MAX_FILE_BYTES: usize = 64 * 1024;
 pub enum FileOp {
     Read,
     Edit,
+}
+
+/// One conversation of a person's agent, as `Request::List` and its like say it (ADR-067).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    /// Its id: `torq-<unix>-<n>`, and the model proxy's tag for what it asked (`x-torq-session`).
+    pub id: String,
+    /// What it is called: the model's words for it, the person's, or its first question's.
+    pub title: String,
+    /// Whose words the title is.
+    pub title_from: TitleFrom,
+    /// When it was last spoken in, in unix seconds.
+    pub updated_unix: u64,
+    /// How many questions it has had.
+    pub questions: usize,
+    /// Whether it is the conversation being answered now.
+    pub running: bool,
+}
+
+/// Whose words a conversation's title is: the model's, the person's (which the model never overwrites), or its
+/// first question's (the fallback when no title could be written).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TitleFrom {
+    Model,
+    Person,
+    Question,
 }
 
 /// Whether `rel` (a path relative to a person's home directory, with `/` separators) lies inside a sensitive
@@ -129,6 +156,20 @@ pub enum Request {
     Status,
     /// End the conversation: the next question starts a new one.
     Forget,
+    /// The conversations this person's agent keeps, and which one is current (ADR-067).
+    List,
+    /// Start a new conversation and make it current. Refused while a question is being answered, and where no
+    /// conversation may be dropped to make room.
+    New,
+    /// Make another of the kept conversations current. Refused while a question is being answered, and for an id
+    /// this person's agent does not keep.
+    Select { id: String },
+    /// Name a conversation; a person's name is never overwritten by the model. Refused for an empty title after
+    /// it is cleaned, and for an id this person's agent does not keep.
+    Rename { id: String, title: String },
+    /// Delete a conversation. The one being answered is stopped first. Refused for an id this person's agent does
+    /// not keep; deleting the current one makes the newest kept one current, or starts a new one.
+    Delete { id: String },
     /// The person's answer to an `Event::FileRequest` on the same connection (ADR-064).
     FileResponse {
         id: String,
@@ -185,6 +226,10 @@ pub enum Event {
     },
     /// The conversation is forgotten.
     Forgotten,
+    /// The answer to `list`, `new`, `select`, `rename` and `delete`: the conversations kept, newest first, and
+    /// which one is current. `removed` is how many older ones the service has had to drop to stay within its cap
+    /// (`torq.agent.sessions.max`), so the person is told (`Older conversations removed (N kept)`).
+    Sessions { current: String, sessions: Vec<Session>, removed: usize },
 }
 
 #[cfg(test)]
@@ -215,6 +260,45 @@ mod tests {
         }
     }
 
+
+    /// The conversations a person's agent keeps (ADR-067): new frames only, so an older client and an older
+    /// service keep working as they did (the old service refuses `list` as "not a request"; the new client says
+    /// so in plain words).
+    #[test]
+    fn the_conversations_on_the_socket() {
+        for (r, line) in [
+            (Request::List, r#"{"type":"list"}"#),
+            (Request::New, r#"{"type":"new"}"#),
+            (Request::Select { id: "torq-1765500000-3".into() }, r#"{"type":"select","id":"torq-1765500000-3"}"#),
+            (Request::Rename { id: "torq-1765500000-3".into(), title: "Wi-Fi drops".into() }, r#"{"type":"rename","id":"torq-1765500000-3","title":"Wi-Fi drops"}"#),
+            (Request::Delete { id: "torq-1765500000-3".into() }, r#"{"type":"delete","id":"torq-1765500000-3"}"#),
+        ] {
+            assert_eq!(serde_json::to_string(&r).unwrap(), line);
+            assert_eq!(serde_json::from_str::<Request>(line).unwrap(), r);
+        }
+        let one = Session {
+            id: "torq-1765500000-3".into(),
+            title: "Wi-Fi drops".into(),
+            title_from: TitleFrom::Model,
+            updated_unix: 1765500123,
+            questions: 2,
+            running: false,
+        };
+        let e = Event::Sessions { current: one.id.clone(), sessions: vec![one.clone()], removed: 1 };
+        let line = r#"{"type":"sessions","current":"torq-1765500000-3","sessions":[{"id":"torq-1765500000-3","title":"Wi-Fi drops","title_from":"model","updated_unix":1765500123,"questions":2,"running":false}],"removed":1}"#;
+        assert_eq!(serde_json::to_string(&e).unwrap(), line);
+        assert_eq!(serde_json::from_str::<Event>(line).unwrap(), e);
+        // A title's source is one of three words, and nothing else.
+        for (from, word) in [(TitleFrom::Model, "model"), (TitleFrom::Person, "person"), (TitleFrom::Question, "question")] {
+            assert_eq!(serde_json::to_string(&from).unwrap(), format!("\"{word}\""));
+        }
+        assert!(serde_json::from_str::<TitleFrom>(r#""machine""#).is_err());
+        // Status is byte-identical to what it was before the conversations' frames: a window's reset reads it.
+        assert_eq!(
+            serde_json::to_string(&Event::Status { running: false, turns: 3, conversation: 5 }).unwrap(),
+            r#"{"type":"status","running":false,"turns":3,"conversation":5}"#
+        );
+    }
 
     /// A person's standing instructions go with the question, as a field of its own: absent when there are
     /// none (the line is then what it always was), and read back as they were sent.

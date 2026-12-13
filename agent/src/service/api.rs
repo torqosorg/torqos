@@ -126,7 +126,7 @@ pub struct TurnResult {
 pub const CANCELLED: &str = "__torq_cancelled__";
 
 /// Build the JSON request body for `provider`.
-pub fn build_body(provider: Provider, model: &str, system: &str, messages: &[Message], tools: &[ToolSpec]) -> Value {
+pub fn build_body(provider: Provider, model: &str, system: &str, messages: &[Message], tools: &[ToolSpec], max_tokens: u32) -> Value {
     if provider.is_anthropic() {
         let mut msgs = Vec::new();
         let mut i = 0;
@@ -171,7 +171,7 @@ pub fn build_body(provider: Provider, model: &str, system: &str, messages: &[Mes
             .collect();
         let mut body = json!({
             "model": model,
-            "max_tokens": MAX_TOKENS,
+            "max_tokens": max_tokens,
             "stream": true,
             "system": system,
             "messages": msgs,
@@ -242,7 +242,7 @@ pub fn build_body(provider: Provider, model: &str, system: &str, messages: &[Mes
         // took 467 s for 15,934 tokens in a VM test). OpenAI's own service takes the newer name only for its newer
         // models; OpenRouter and llama.cpp take `max_tokens`.
         let limit = if provider == Provider::OpenAi { "max_completion_tokens" } else { "max_tokens" };
-        body[limit] = json!(MAX_TOKENS);
+        body[limit] = json!(max_tokens);
         if !tool_defs.is_empty() {
             body["tools"] = Value::Array(tool_defs);
         }
@@ -250,7 +250,17 @@ pub fn build_body(provider: Provider, model: &str, system: &str, messages: &[Mes
     }
 }
 
-/// Send one request to `torq-model-proxy` at `proxy_addr` and stream text chunks via `on_text`.
+/// The most tokens naming a conversation may take: one short call, after its first answered turn (ADR-067).
+pub const TITLE_TOKENS: u32 = 24;
+/// How much of the answer the naming call is shown, in characters.
+const TITLE_CONTEXT: usize = 1200;
+
+/// What the naming call is asked, in words: the person's question's language, nothing but the name.
+pub const TITLE_SYSTEM: &str = "Name this conversation in at most six words, in the language of the question, \
+     no quotes, no markdown. Answer with the name alone.";
+
+/// Send one request to `torq-model-proxy` at `proxy_addr` and stream text chunks via `on_text`, an answer bounded
+/// by `MAX_TOKENS`.
 #[allow(clippy::too_many_arguments)]
 pub fn call_model(
     proxy_addr: SocketAddr,
@@ -261,12 +271,47 @@ pub fn call_model(
     messages: &[Message],
     tools: &[ToolSpec],
     cancel: &AtomicBool,
+    on_text: impl FnMut(&str),
+) -> Result<TurnResult> {
+    request(proxy_addr, provider, model, session_id, system, messages, tools, MAX_TOKENS, cancel, on_text)
+}
+
+/// Name a conversation: one bounded call with no tools, under the same session id as the answers (so the model
+/// proxy's record lists it in that conversation), given the question and the first `TITLE_CONTEXT` characters of
+/// the answer. The name itself is cleaned by the caller, which alone decides what a title may be.
+#[allow(clippy::too_many_arguments)]
+pub fn name_conversation(
+    proxy_addr: SocketAddr,
+    provider: Provider,
+    model: &str,
+    session_id: &str,
+    question: &str,
+    answer: &str,
+    cancel: &AtomicBool,
+) -> Result<String> {
+    let shown: String = answer.chars().take(TITLE_CONTEXT).collect();
+    let messages = [Message::User { text: format!("Question: {}\nAnswer: {}", question.trim(), shown.trim()) }];
+    request(proxy_addr, provider, model, session_id, TITLE_SYSTEM, &messages, &[], TITLE_TOKENS, cancel, |_| {}).map(|r| r.text)
+}
+
+/// Send one request to `torq-model-proxy` at `proxy_addr` and stream text chunks via `on_text`.
+#[allow(clippy::too_many_arguments)]
+fn request(
+    proxy_addr: SocketAddr,
+    provider: Provider,
+    model: &str,
+    session_id: &str,
+    system: &str,
+    messages: &[Message],
+    tools: &[ToolSpec],
+    max_tokens: u32,
+    cancel: &AtomicBool,
     mut on_text: impl FnMut(&str),
 ) -> Result<TurnResult> {
     if cancel.load(Ordering::Relaxed) {
         bail!("{CANCELLED}");
     }
-    let payload = build_body(provider, model, system, messages, tools).to_string();
+    let payload = build_body(provider, model, system, messages, tools, max_tokens).to_string();
     let mut stream = TcpStream::connect_timeout(&proxy_addr, CONNECT_WAIT)
         .with_context(|| format!("could not connect to TorqOS's model proxy at {proxy_addr}"))?;
     stream.set_read_timeout(Some(POLL))?;
@@ -639,7 +684,7 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
 
-    fn serve_once(response: &'static str) -> (SocketAddr, std::thread::JoinHandle<String>) {
+    fn serve_once(response: String) -> (SocketAddr, std::thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = std::thread::spawn(move || {
@@ -675,7 +720,7 @@ mod tests {
     #[test]
     fn anthropic_streaming_text_and_tool_use() {
         let sse = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Let me \"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"check.\"}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"show_alarms\",\"input\":{}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
-        let resp = Box::leak(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{sse}", sse.len()).into_boxed_str());
+        let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{sse}", sse.len());
         let (addr, handle) = serve_once(resp);
         let cancel = AtomicBool::new(false);
         let mut streamed = Vec::new();
@@ -704,26 +749,49 @@ mod tests {
     #[test]
     fn each_answer_is_bounded() {
         let ask = [Message::User { text: "hi".into() }];
-        assert_eq!(build_body(Provider::Anthropic, "m", "s", &ask, &[])["max_tokens"], MAX_TOKENS);
-        let openai = build_body(Provider::OpenAi, "m", "s", &ask, &[]);
+        assert_eq!(build_body(Provider::Anthropic, "m", "s", &ask, &[], MAX_TOKENS)["max_tokens"], MAX_TOKENS);
+        assert_eq!(build_body(Provider::OpenAi, "m", "s", &ask, &[], TITLE_TOKENS)["max_completion_tokens"], TITLE_TOKENS, "a name is one short call");
+        assert_eq!(build_body(Provider::Anthropic, "m", "s", &ask, &[], TITLE_TOKENS)["max_tokens"], TITLE_TOKENS);
+        let openai = build_body(Provider::OpenAi, "m", "s", &ask, &[], MAX_TOKENS);
         assert!(openai["max_completion_tokens"] == MAX_TOKENS && openai.get("max_tokens").is_none(), "{openai}");
         for p in [Provider::OpenRouter, Provider::Custom, Provider::Local] {
-            let b = build_body(p, "m", "s", &ask, &[]);
+            let b = build_body(p, "m", "s", &ask, &[], MAX_TOKENS);
             assert!(b["max_tokens"] == MAX_TOKENS && b.get("max_completion_tokens").is_none(), "{p:?}: {b}");
         }
+    }
+
+    /// Naming a conversation: one request, no tools, bounded short, under that conversation's id, with the
+    /// question and the start of the answer. The name comes back raw; the service cleans it.
+    #[test]
+    fn a_conversation_is_named_by_one_short_call() {
+        let body = r#"{"choices":[{"message":{"role":"assistant","content":"Flaky Wi-Fi"}}]}"#;
+        let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let (addr, handle) = serve_once(resp);
+        let cancel = AtomicBool::new(false);
+        let long = "x".repeat(TITLE_CONTEXT + 50);
+        let name = name_conversation(addr, Provider::OpenAi, "m", "torq-1-2", "why is my wifi flaky?", &long, &cancel).unwrap();
+        assert_eq!(name, "Flaky Wi-Fi");
+        let got = handle.join().unwrap();
+        assert!(got.contains("x-torq-session: torq-1-2\r\n"), "the record lists it in that conversation");
+        assert!(got.starts_with("POST /openai/v1/chat/completions HTTP/1.1\r\n"));
+        assert!(!got.contains("\"tools\""), "naming asks for no tools");
+        let (_, payload) = got.split_once("\r\n\r\n").unwrap();
+        let v: Value = serde_json::from_str(payload).unwrap();
+        assert_eq!(v["max_completion_tokens"], TITLE_TOKENS);
+        assert_eq!(v["messages"][0]["content"], TITLE_SYSTEM);
+        let said = v["messages"][1]["content"].as_str().unwrap();
+        assert!(said.starts_with("Question: why is my wifi flaky?\nAnswer: "), "{said}");
+        assert!(said.ends_with(&"x".repeat(TITLE_CONTEXT)), "the answer is bounded");
     }
 
     #[test]
     fn openai_chunked_streaming_and_tool_calls() {
         let sse1 = "data: {\"choices\":[{\"delta\":{\"content\":\"Hi \"}}]}\n\n";
         let sse2 = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"run_command\",\"arguments\":\"{\\\"command\\\":\\\"uname\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n";
-        let resp = Box::leak(
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{sse1}\r\n{:x}\r\n{sse2}\r\n0\r\n\r\n",
-                sse1.len(),
-                sse2.len()
-            )
-            .into_boxed_str(),
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{sse1}\r\n{:x}\r\n{sse2}\r\n0\r\n\r\n",
+            sse1.len(),
+            sse2.len()
         );
         let (addr, handle) = serve_once(resp);
         let cancel = AtomicBool::new(false);
@@ -750,7 +818,7 @@ mod tests {
     #[test]
     fn missing_key_401_extracts_plain_message() {
         let body = r#"{"type":"error","error":{"type":"authentication_error","message":"TorqOS has no Anthropic API key."}}"#;
-        let resp = Box::leak(format!("HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_boxed_str());
+        let resp = format!("HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
         let (addr, _handle) = serve_once(resp);
         let cancel = AtomicBool::new(false);
         let err = call_model(addr, Provider::Anthropic, "m", "s", "sys", &[Message::User { text: "hi".into() }], &[], &cancel, |_| {}).unwrap_err();

@@ -85,6 +85,33 @@ fn check() -> std::process::ExitCode {
     }
 }
 
+/// A key of the window's own (ADR-067).
+#[derive(Clone, Copy)]
+enum Key {
+    New,
+    Rename,
+}
+
+/// The window's keys: `Ctrl+N` starts a new conversation, `F2` names the one it shows.
+fn keys(current: Option<String>) -> Subscription<Message> {
+    cosmic::iced::event::listen_with(|event, _, _| match event {
+        cosmic::iced::Event::Keyboard(cosmic::iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => match key {
+            cosmic::iced::keyboard::Key::Character(c) if modifiers.control() && c.eq_ignore_ascii_case("n") => Some(Key::New),
+            cosmic::iced::keyboard::Key::Named(cosmic::iced::keyboard::key::Named::F2) => Some(Key::Rename),
+            _ => None,
+        },
+        _ => None,
+    })
+    // `with` carries the shown conversation out of the subscription's recipe: `map` may not capture it.
+    .with(current)
+    .map(|(current, key)| match (key, current) {
+        (Key::New, _) => Message::New,
+        (Key::Rename, Some(id)) => Message::RenameOpen(id),
+        // Nothing is shown to rename: nothing to do (MenuClose closes a menu that is not open).
+        (Key::Rename, None) => Message::MenuClose,
+    })
+}
+
 struct Window {
     core: cosmic::Core,
     state: State,
@@ -153,7 +180,7 @@ impl cosmic::Application for Window {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        cosmic::iced::time::every(agentview::EVERY).map(|_| Message::Look)
+        Subscription::batch([cosmic::iced::time::every(agentview::EVERY).map(|_| Message::Look), keys(self.state.current_id.clone())])
     }
 
     fn dialog(&self) -> Option<Element<'_, Message>> {

@@ -7,11 +7,12 @@ use cosmic::iced::futures::channel::mpsc::Sender;
 use cosmic::iced::futures::SinkExt as _;
 use cosmic::prelude::*;
 use cosmic::widget::icon;
-use torq::agent::client::{Client, Status, Unreachable};
+use torq::agent::client::{Client, Sessions, Status, Unreachable};
 use torq::agent::conversation::Fate;
 use torq::agent::setup::{self, Engine};
 use torq::agent::conversation::Mood;
 use torq::agent::Event;
+use torq::agent::Session;
 
 /// A colour as SVG writes it.
 fn hex(c: Srgba) -> String {
@@ -119,12 +120,14 @@ pub struct Look {
     pub engine: Option<Engine>,
     /// What became of the proposals the conversation named.
     pub fates: Vec<(u64, Fate)>,
+    /// The conversations kept, and which is current, asked only of a service that runs (none: not running).
+    pub sessions: Result<Option<Sessions>, Unreachable>,
 }
 
 /// Look at the agent, off the drawing thread: `client` as it was, `seqs` the proposals to look up, `known` the fates
 /// found before (a final one is not looked up again, and with none to look up the ledger is not read).
 pub async fn look(client: Result<Client, Unreachable>, seqs: Vec<u64>, known: Vec<(u64, Fate)>) -> Look {
-    let failed = |e: String| Look { client: Err(Unreachable::Broken(e.clone())), reach: Err(Unreachable::Broken(e)), engine: None, fates: vec![] };
+    let failed = |e: String| Look { client: Err(Unreachable::Broken(e.clone())), reach: Err(Unreachable::Broken(e.clone())), engine: None, fates: vec![], sessions: Err(Unreachable::Broken(e)) };
     off(move || {
         let client = client.or_else(|_| Client::mine());
         let reach = match &client {
@@ -142,7 +145,12 @@ pub async fn look(client: Result<Client, Unreachable>, seqs: Vec<u64>, known: Ve
             todo.iter().map(|&s| (s, Fate::Unread)).collect()
         });
         let fates = torq::app::merge_fates(&seqs, &known, looked);
-        Look { client, reach, engine: setup::engine(), fates }
+        // The conversations are asked only of a service that runs: looking never starts one.
+        let sessions = match (&client, &reach) {
+            (Ok(c), Ok(Some(_))) => c.sessions().map(Some),
+            _ => Ok(None),
+        };
+        Look { client, reach, engine: setup::engine(), fates, sessions }
     })
     .await
     .unwrap_or_else(failed)
@@ -168,6 +176,17 @@ impl Reply {
 
 /// What heads the agent's answer wherever it is drawn: the words are its, not TorqOS's.
 pub const AGENTS_WORDS: &str = "Your agent wrote:";
+
+/// What a conversation is called: its own name, or what an unnamed one is (ADR-067).
+pub fn session_title(s: &Session) -> String {
+    if s.title.is_empty() { "A new conversation".into() } else { s.title.clone() }
+}
+
+/// Under a conversation's title: how many questions, and how recently it was last spoken in (ADR-067).
+pub fn session_caption(s: &Session) -> String {
+    let now = torq::app::now().max(0) as u64;
+    format!("{} question{} · {}", s.questions, if s.questions == 1 { "" } else { "s" }, torq::agent::sessions::ago(s.updated_unix, now))
+}
 
 /// Decline proposal `seq`: `request system decline <n>`, run as TorqOS Settings runs its lines (torqcli's
 /// session). torqcli shows the proposal and asks first: its question goes to the program as `asked`, and the
