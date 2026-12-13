@@ -5,7 +5,7 @@
 //! access under `ProtectHome=true`), the service emits `Event::FileRequest` and waits for the person's client
 //! to confirm and send `Request::FileResponse` on the same connection. Every request ends with a last frame, on
 //! every way it can go: `done` (an ask; and any refusal or error, exit 1), `status` (status, stop), `forgotten`
-//! (forget) or `sessions` (list, new, select, rename, delete; ADR-066).
+//! (forget) or `sessions` (list, new, select, rename, delete; ADR-067).
 //!
 //! Who is asking is never in a request: the service takes it from the kernel (SO_PEERCRED) and answers
 //! only the person it serves.
@@ -34,7 +34,7 @@ pub enum FileOp {
     Edit,
 }
 
-/// One conversation of a person's agent, as `Request::List` and its like say it (ADR-066).
+/// One conversation of a person's agent, as `Request::List` and its like say it (ADR-067).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     /// Its id: `torq-<unix>-<n>`, and the model proxy's tag for what it asked (`x-torq-session`).
@@ -156,7 +156,7 @@ pub enum Request {
     Status,
     /// End the conversation: the next question starts a new one.
     Forget,
-    /// The conversations this person's agent keeps, and which one is current (ADR-066).
+    /// The conversations this person's agent keeps, and which one is current (ADR-067).
     List,
     /// Start a new conversation and make it current. Refused while a question is being answered, and where no
     /// conversation may be dropped to make room.
@@ -261,7 +261,7 @@ mod tests {
     }
 
 
-    /// The conversations a person's agent keeps (ADR-066): new frames only, so an older client and an older
+    /// The conversations a person's agent keeps (ADR-067): new frames only, so an older client and an older
     /// service keep working as they did (the old service refuses `list` as "not a request"; the new client says
     /// so in plain words).
     #[test]

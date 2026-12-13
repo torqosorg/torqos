@@ -250,7 +250,7 @@ pub fn build_body(provider: Provider, model: &str, system: &str, messages: &[Mes
     }
 }
 
-/// The most tokens naming a conversation may take: one short call, after its first answered turn (ADR-066).
+/// The most tokens naming a conversation may take: one short call, after its first answered turn (ADR-067).
 pub const TITLE_TOKENS: u32 = 24;
 /// How much of the answer the naming call is shown, in characters.
 const TITLE_CONTEXT: usize = 1200;

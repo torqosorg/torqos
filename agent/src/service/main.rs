@@ -136,7 +136,7 @@ struct Agent {
     /// The home TorqOS's own tools run with (torqcli, its Nix): in the service's state, out of every command's reach.
     tools_home: PathBuf,
     now: Mutex<Now>,
-    /// One naming call at a time (a new conversation, after its first answer: ADR-066).
+    /// One naming call at a time (a new conversation, after its first answer: ADR-067).
     naming: AtomicBool,
     procs: Option<PathBuf>,
     /// torq-agent-scope, beside this program: every command the agent runs is started through it.
@@ -312,7 +312,7 @@ impl Agent {
     }
 
     /// Name a conversation after its first answered turn: one bounded call, no tools, recorded like every other
-    /// under the same session id (ADR-066). It runs after the answer is sent, so the answer is never delayed; one
+    /// under the same session id (ADR-067). It runs after the answer is sent, so the answer is never delayed; one
     /// at a time. On no model, an error, or a result that cleans to nothing, the first question names it instead.
     /// A person's name, or a conversation deleted while the call runs, is left alone (checked under the lock).
     fn name(&self, id: &str, question: &str, answer: &str) {
@@ -587,7 +587,7 @@ impl Agent {
                 }
             };
             out.send(&Event::Done { exit });
-            // After the answer is sent: naming it never delays the answer (ADR-066).
+            // After the answer is sent: naming it never delays the answer (ADR-067).
             if let Some((question, answer)) = to_name {
                 agent.name(&session_id, &question, &answer);
             }
@@ -620,7 +620,7 @@ impl Agent {
 
     fn forget(&self) -> Result<()> {
         self.stop(None);
-        // The current conversation is deleted, and a new one takes its place (a file each: ADR-066).
+        // The current conversation is deleted, and a new one takes its place (a file each: ADR-067).
         if let Some(id) = self.kept.current_id() {
             self.kept.delete(&id)?;
         }

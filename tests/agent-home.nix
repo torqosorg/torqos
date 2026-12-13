@@ -152,7 +152,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a conversation untouched longer than `torq agent history days` is not continued; a younger one is"):
         def kept_since(days, current):
-            # The conversation as the service keeps it (agent/src/service/kept.rs, ADR-066), last touched `days` ago;
+            # The conversation as the service keeps it (agent/src/service/kept.rs, ADR-067), last touched `days` ago;
             # and, when it is not the one selected, a young one that is.
             now = int(time.time())
             c = {"v": 1, "id": "torq-1-1", "title": "hello", "title_from": "question",

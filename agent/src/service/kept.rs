@@ -1,4 +1,4 @@
-//! What the internal agent service keeps between starts (ADR-060, ADR-064, ADR-066): one file for each of a
+//! What the internal agent service keeps between starts (ADR-060, ADR-064, ADR-067): one file for each of a
 //! person's conversations, which one is current, and the counters the service needs.
 //!
 //! ```text

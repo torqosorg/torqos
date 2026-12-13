@@ -499,7 +499,7 @@ impl State {
                     .into(),
             );
         }
-        // Deleting the one being answered stops the answer first: one question, then both (ADR-066).
+        // Deleting the one being answered stops the answer first: one question, then both (ADR-067).
         if let Some(id) = &self.deleting {
             let answering = self.working() && self.current_id.as_deref() == Some(id.as_str());
             let (title, body) = if answering {

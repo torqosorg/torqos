@@ -85,7 +85,7 @@ fn check() -> std::process::ExitCode {
     }
 }
 
-/// A key of the window's own (ADR-066).
+/// A key of the window's own (ADR-067).
 #[derive(Clone, Copy)]
 enum Key {
     New,

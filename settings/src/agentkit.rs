@@ -177,12 +177,12 @@ impl Reply {
 /// What heads the agent's answer wherever it is drawn: the words are its, not TorqOS's.
 pub const AGENTS_WORDS: &str = "Your agent wrote:";
 
-/// What a conversation is called: its own name, or what an unnamed one is (ADR-066).
+/// What a conversation is called: its own name, or what an unnamed one is (ADR-067).
 pub fn session_title(s: &Session) -> String {
     if s.title.is_empty() { "A new conversation".into() } else { s.title.clone() }
 }
 
-/// Under a conversation's title: how many questions, and how recently it was last spoken in (ADR-066).
+/// Under a conversation's title: how many questions, and how recently it was last spoken in (ADR-067).
 pub fn session_caption(s: &Session) -> String {
     let now = torq::app::now().max(0) as u64;
     format!("{} question{} · {}", s.questions, if s.questions == 1 { "" } else { "s" }, torq::agent::sessions::ago(s.updated_unix, now))

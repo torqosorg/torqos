@@ -2398,7 +2398,7 @@ Its §5 lists claims without a test.
    - **Claude Code is pinned by `modules/claude-code-manifest.json`** (as dev mode pins it): a new upstream build needs
      that file refreshed (`modules/dev.nix` says how), or the VM's Claude Code lags it.
 
-6zzze. **Several conversations (ADR-066): what is open (built 2026-12-12 on `work/agent-sessions`).**
+6zzze. **Several conversations (ADR-067): what is open (built 2026-12-12 on `work/agent-sessions`).**
    - **A conversation's id is printed whole** by `show system agent sessions`, not its first eight characters as the
      plan proposed: ids are `torq-<unix>-<n>`, and two made in the same second share their first eight, so a person
      could not pick one. The service still accepts the beginning of an id when exactly one matches.

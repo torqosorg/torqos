@@ -410,7 +410,7 @@ const ASK_USAGE: &str = "usage: torq ask \"<question>\" | torq ask (then type th
 
 /// `ask "<question>"`, `ask -- <words…>`, `ask [--session <id> | --new] …`, `ask --forget`, or `ask` alone
 /// (the question from standard input). The conversation is the person's current one, whichever program asked
-/// last: `--session` or `--new` choose another first (ADR-066).
+/// last: `--session` or `--new` choose another first (ADR-067).
 pub(crate) fn parse_ask(args: &[String]) -> Result<Asked> {
     let (mut session, mut new) = (None, false);
     let mut at = 0;
@@ -875,7 +875,7 @@ mod tests {
     }
 
     /// Which conversation `torq ask` asks in: the current one by default, another with `--session`, a new one
-    /// with `--new`. The two together are refused; after `--`, nothing is an option (ADR-066).
+    /// with `--new`. The two together are refused; after `--`, nothing is an option (ADR-067).
     #[test]
     fn which_conversation_ask_is_in() {
         assert_eq!(parse_ask(&a("--new q")).unwrap(), Asked::Question { text: "q".into(), session: None, new: true });

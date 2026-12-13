@@ -80,7 +80,7 @@ pub enum Op {
     ShowAgent,
     /// `show system agent activity [day <day> | conversation <id>]`: what your agent did, asked and read (ADR-057).
     ShowAgentActivity(crate::agent::activity::View),
-    /// `show system agent sessions`: the conversations your agent keeps, newest first (ADR-066).
+    /// `show system agent sessions`: the conversations your agent keeps, newest first (ADR-067).
     ShowAgentSessions,
     /// `show system secrets waiting`: your agent's uses that wait for your answer.
     ShowSecretsWaiting,
@@ -179,7 +179,7 @@ pub enum Request {
     Update { all: bool, detail: bool },
     /// Erase what one's own agent remembers of the conversation (ADR-051 9), as `torq ask --forget`.
     AgentForget,
-    /// Start a new conversation and make it current (ADR-066).
+    /// Start a new conversation and make it current (ADR-067).
     AgentNew,
     /// Make another of the kept conversations current.
     AgentSelect { id: String },

@@ -70,7 +70,7 @@ struct Applet {
     declining: torq::app::DeclineFlow<agentkit::Reply>,
     /// The agent asks to read or edit a file of the person's (ADR-064): waiting for their yes or no.
     file_ask: Option<agentkit::FileAsk>,
-    /// The conversations kept, newest first, and which one the service says is current (ADR-066).
+    /// The conversations kept, newest first, and which one the service says is current (ADR-067).
     sessions: Option<Sessions>,
     current_id: Option<String>,
 }
@@ -134,7 +134,7 @@ impl Applet {
         if let Some(e) = &self.engine {
             col = col.push(widget::text::caption(e.line()).width(Length::Fill));
         }
-        // The current conversation, and the last three to switch to (ADR-066): one current conversation for the
+        // The current conversation, and the last three to switch to (ADR-067): one current conversation for the
         // person, whichever of their programs asks. A click is that selection.
         if let Some(list) = &self.sessions {
             if let Some(s) = list.sessions.iter().find(|s| s.id == list.current) {

@@ -4538,7 +4538,7 @@ content at the next), and a proposal must be judged on what it does, not on what
   clear close button and Escape that work at once; a faint handle to find; the dock off by default, because
   the owner does not like it.
 
-## ADR-066 — A person's agent keeps several conversations: one file each, a cap, and a name of its own
+## ADR-067 — A person's agent keeps several conversations: one file each, a cap, and a name of its own
 - **Status:** accepted, 2026-12-12 (owner decisions). Extends ADR-060 and ADR-064's one conversation.
 - **Context:** the service kept one conversation (`history.json`) and `Forget` deleted it. A person who wants to ask
   about two things, or come back to one, lost the other; the window could show only the one. Yet what the model proxy

@@ -85,7 +85,7 @@ pub struct Status {
     pub conversation: u64,
 }
 
-/// The conversations a person's agent keeps, and which one is current (ADR-066).
+/// The conversations a person's agent keeps, and which one is current (ADR-067).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sessions {
     pub current: String,

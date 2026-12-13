@@ -1,4 +1,4 @@
-//! `show system agent sessions` (ADR-066): the conversations a person's agent keeps, newest first, with which one
+//! `show system agent sessions` (ADR-067): the conversations a person's agent keeps, newest first, with which one
 //! is current, what each is called, how many questions it has had and when it was last spoken in — and the cap the
 //! setting gives them (`torq.agent.sessions.max`), so a person knows why older ones went.
 
