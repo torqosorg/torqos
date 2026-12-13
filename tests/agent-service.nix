@@ -369,7 +369,7 @@ pkgs.testers.runNixOSTest {
         w = json.loads(machine.succeed("cat /run/torq-agent-home/alice.json"))
         assert w["state"] == "unlimited" and "TorqOS can limit an agent's home only on btrfs" in w["why"], w
         out = as_user("alice", "torqcli -c 'show system agent'")
-        assert "  Space:      No limit: the disk it is on is ext2/ext3, and TorqOS can limit an agent's home only on btrfs" in out, out
+        assert "  Space:        No limit: the disk it is on is ext2/ext3, and TorqOS can limit an agent's home only on btrfs" in out, out
 
     with subtest("each person's socket, theirs alone; the service started by it, not before"):
         machine.wait_for_unit("torq-agent@alice.socket")
