@@ -38,6 +38,8 @@ const WRITE_WAIT: Duration = Duration::from_secs(10);
 const FILE_ASK_WAIT: Duration = Duration::from_secs(300);
 /// Wait for an active ask thread to finish unwinding after cancellation.
 const STOP_WAIT: Duration = Duration::from_secs(5);
+/// How long naming a conversation may take after its first answer (then the call is cancelled).
+const TITLE_WAIT: Duration = Duration::from_secs(30);
 /// Exit code when stopped by user (128 + SIGKILL).
 const STOPPED: i32 = 137;
 /// Default path to the service configuration written by `modules/agent.nix`.
@@ -134,6 +136,8 @@ struct Agent {
     /// The home TorqOS's own tools run with (torqcli, its Nix): in the service's state, out of every command's reach.
     tools_home: PathBuf,
     now: Mutex<Now>,
+    /// One naming call at a time (a new conversation, after its first answer: ADR-066).
+    naming: AtomicBool,
     procs: Option<PathBuf>,
     /// torq-agent-scope, beside this program: every command the agent runs is started through it.
     scope: Option<PathBuf>,
@@ -285,6 +289,44 @@ impl Agent {
         now.generation = generation;
         now.conversation = next;
         Ok(())
+    }
+
+    /// Name a conversation after its first answered turn: one bounded call, no tools, recorded like every other
+    /// under the same session id (ADR-066). It runs after the answer is sent, so the answer is never delayed; one
+    /// at a time. On no model, an error, or a result that cleans to nothing, the first question names it instead.
+    /// A person's name, or a conversation deleted while the call runs, is left alone (checked under the lock).
+    fn name(&self, id: &str, question: &str, answer: &str) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.naming.swap(true, Relaxed) {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let cancel = cancel.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(TITLE_WAIT);
+                cancel.store(true, Relaxed);
+            });
+        }
+        let raw = api::name_conversation(self.proxy_addr, self.provider, &self.model, id, question, answer, &cancel);
+        if let Err(e) = &raw {
+            eprintln!("torq-agent-service: naming the conversation: {e:#}");
+        }
+        let named = raw.ok().and_then(|t| kept::clean_title(&t)).map(|t| (t, torq_wire::agent::TitleFrom::Model));
+        let (title, from) = named.or_else(|| kept::clean_title(question).map(|t| (t, torq_wire::agent::TitleFrom::Question))).map_or((None, torq_wire::agent::TitleFrom::Question), |(t, f)| (Some(t), f));
+        let mut now = self.now();
+        if now.conversation.id == id && now.conversation.title_from == torq_wire::agent::TitleFrom::Question && now.conversation.title.is_empty() {
+            if let Some(t) = title {
+                now.conversation.title = t;
+                now.conversation.title_from = from;
+                let snapshot = now.conversation.clone();
+                drop(now);
+                if let Err(e) = self.kept.store(&snapshot) {
+                    eprintln!("torq-agent-service: saving a conversation's name: {e:#}");
+                }
+            }
+        }
+        self.naming.store(false, Relaxed);
     }
 
     fn serve(self: &Arc<Self>, conn: UnixStream, id: u64) -> Result<()> {
@@ -483,6 +525,12 @@ impl Agent {
 
             let result = harness::run_turn(&cfg, &mut messages, &text, context.as_deref(), instructions.as_deref());
             let stopped = cancel.load(Ordering::Relaxed);
+            // The answer's last words, for the name its first turn may be given (never sent to the person again).
+            let answer = messages.iter().rev().find_map(|m| match m {
+                api::Message::Assistant { text, .. } if !text.is_empty() => Some(text.clone()),
+                api::Message::User { .. } | api::Message::Assistant { .. } | api::Message::Tool { .. } => None,
+            });
+            let mut to_name = None;
             let exit = match result {
                 Ok(true) if !stopped => {
                     let mut now = agent.now();
@@ -491,6 +539,13 @@ impl Agent {
                     // Bounded in memory as on the disk: a conversation flooded by a tool's output does not grow without end.
                     now.conversation.trim();
                     now.conversation.questions += 1;
+                    // Its first answered turn, and no one has named it yet: the model may, after this answer.
+                    if now.conversation.questions == 1
+                        && now.conversation.title_from == torq_wire::agent::TitleFrom::Question
+                        && now.conversation.title.is_empty()
+                    {
+                        to_name = answer.clone().map(|a| (text.clone(), a));
+                    }
                     let snapshot = now.conversation.clone();
                     drop(now);
                     if let Err(e) = agent.kept.save(&snapshot) {
@@ -512,6 +567,10 @@ impl Agent {
                 }
             };
             out.send(&Event::Done { exit });
+            // After the answer is sent: naming it never delays the answer (ADR-066).
+            if let Some((question, answer)) = to_name {
+                agent.name(&session_id, &question, &answer);
+            }
         });
         Ok(())
     }
@@ -656,6 +715,7 @@ fn build_agent(args: &[String]) -> Result<Agent> {
         kept,
         tools_home,
         now: Mutex::new(Now { conversation, generation, asking: None, removed }),
+        naming: AtomicBool::new(false),
         procs: unit_procs(&format!("/torq-agent@{person}.service")),
         scope: std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("torq-agent-scope"))).filter(|p| p.is_file()),
     })
@@ -741,6 +801,7 @@ mod tests {
             kept,
             tools_home: state.join("tools-home"),
             now: Mutex::new(Now { conversation, generation, asking: None, removed }),
+            naming: AtomicBool::new(false),
             procs: None,
             scope: None,
         });
@@ -870,5 +931,129 @@ mod tests {
         line.clear();
         r.read_line(&mut line).unwrap();
         assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), Event::Status { running: false, turns: 0, conversation: 2 });
+    }
+
+    fn listed(agent: &Agent) -> (String, Vec<torq_wire::agent::Session>, usize) {
+        match agent.sessions() {
+            Event::Sessions { current, sessions, removed } => (current, sessions, removed),
+            other => panic!("not a list: {other:?}"),
+        }
+    }
+
+    /// A port nothing listens on: the model is unreachable at once.
+    fn no_model() -> SocketAddr {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    }
+
+    /// New, select, rename and delete: each is the service's, one current conversation for the person, and the
+    /// selection counter moves so every window knows to look again. New/select and deleting another are refused
+    /// while a question is answered; deleting the one being answered stops it first.
+    #[test]
+    fn conversations_are_new_selected_renamed_and_deleted() {
+        let (agent, _sock, dir) = start_test_agent(no_model(), Provider::OpenAi);
+        let first = agent.now().conversation.id.clone();
+        assert_eq!(agent.now().generation, 1);
+        let (current, list, removed) = listed(&agent);
+        assert_eq!((current.as_str(), list.len(), removed), (first.as_str(), 1, 0));
+
+        agent.new_session().unwrap();
+        let (current, list, _) = listed(&agent);
+        assert_ne!(current, first);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, current, "newest first");
+        assert_eq!(agent.now().generation, 2);
+
+        agent.select(&first).unwrap();
+        assert_eq!(agent.now().conversation.id, first);
+        assert_eq!(agent.now().generation, 3);
+        agent.select(&first).unwrap();
+        assert_eq!(agent.now().generation, 3, "selecting the current one changes nothing");
+
+        // A person's name: cleaned, and a model never writes over it.
+        agent.rename(&first, "  # `Reading logs`  ").unwrap();
+        let s = agent.now().conversation.clone();
+        assert_eq!((s.title.as_str(), s.title_from), ("Reading logs", torq_wire::agent::TitleFrom::Person));
+        let on_disk = kept::Kept::new(&dir.path().join("state")).get(&first).unwrap().unwrap();
+        assert_eq!((on_disk.title.as_str(), on_disk.title_from), ("Reading logs", torq_wire::agent::TitleFrom::Person));
+        assert!(agent.rename(&first, " \u{7} ").is_err(), "a name cannot be empty");
+        assert!(agent.rename("torq-0-0", "x").is_err(), "no such conversation");
+        assert!(agent.select("torq-0-0").is_err());
+
+        // While a question is answered, the selection may not move, and another may not be deleted.
+        let cancel = Arc::new(AtomicBool::new(false));
+        agent.now().asking = Some(Asking { conn: 99, cancel: cancel.clone(), pending_file: None });
+        for e in [agent.new_session().unwrap_err(), agent.select(&list[0].id).unwrap_err()] {
+            assert!(format!("{e:#}").contains("stop it first"), "{e:#}");
+        }
+        assert!(format!("{:#}", agent.delete(&list[0].id).unwrap_err()).contains("stop it first"));
+        agent.now().asking = None;
+
+        // Deleting the current one makes the newest kept one current, and moves the counter.
+        agent.rename(&list[0].id, "the other one").unwrap();
+        agent.select(&first).unwrap();
+        let before = agent.now().generation;
+        agent.delete(&first).unwrap();
+        assert_eq!(agent.now().conversation.id, list[0].id);
+        assert_eq!(agent.now().generation, before + 1);
+        assert_eq!(listed(&agent).1.len(), 1);
+
+        // Deleting the one being answered stops it first (the answer thread clears `asking` at the stop).
+        let current = agent.now().conversation.id.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        agent.now().asking = Some(Asking { conn: 7, cancel: cancel.clone(), pending_file: None });
+        let watcher = {
+            let agent = agent.clone();
+            let cancel = cancel.clone();
+            std::thread::spawn(move || {
+                while !cancel.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                agent.now().asking = None;
+            })
+        };
+        agent.delete(&current).unwrap();
+        watcher.join().unwrap();
+        assert!(cancel.load(Ordering::Relaxed), "it was stopped");
+        assert_ne!(agent.now().conversation.id, current);
+        assert!(kept::Kept::new(&dir.path().join("state")).get(&current).unwrap().is_none());
+    }
+
+    /// A conversation is named once, after its first answer: the model's words, recorded as such; or, when the
+    /// model cannot be asked, the first question. A person's name is never overwritten, nor a deleted one named.
+    #[test]
+    fn a_conversation_is_named_after_its_first_answer_or_by_its_question() {
+        // No model at all: the first question names it.
+        let (agent, _sock, dir) = start_test_agent(no_model(), Provider::OpenAi);
+        let id = agent.now().conversation.id.clone();
+        agent.name(&id, "why is my wifi flaky?", "The driver resets…");
+        let s = agent.now().conversation.clone();
+        assert_eq!((s.title.as_str(), s.title_from), ("why is my wifi flaky?", torq_wire::agent::TitleFrom::Question));
+        assert_eq!(kept::Kept::new(&dir.path().join("state")).get(&id).unwrap().unwrap().title, "why is my wifi flaky?");
+
+        // A model that answers: its name is the title, from it.
+        let body = r#"{"choices":[{"message":{"role":"assistant","content":"\"The flaky Wi-Fi\""}}]}"#;
+        let addr = mock_http(vec![body.to_string()]);
+        let (agent, _sock, dir) = start_test_agent(addr, Provider::OpenAi);
+        let id = agent.now().conversation.id.clone();
+        agent.name(&id, "why is my wifi flaky?", "The driver resets…");
+        let s = agent.now().conversation.clone();
+        assert_eq!((s.title.as_str(), s.title_from), ("The flaky Wi-Fi", torq_wire::agent::TitleFrom::Model));
+        let on_disk = kept::Kept::new(&dir.path().join("state")).get(&id).unwrap().unwrap();
+        assert_eq!((on_disk.title.as_str(), on_disk.title_from), ("The flaky Wi-Fi", torq_wire::agent::TitleFrom::Model));
+
+        // A person's name is kept: the model is not asked at all (and could not take it back).
+        agent.rename(&id, "Mine").unwrap();
+        agent.name(&id, "why is my wifi flaky?", "again");
+        assert_eq!(agent.now().conversation.title, "Mine");
+        assert_eq!(agent.now().conversation.title_from, torq_wire::agent::TitleFrom::Person);
+
+        // A conversation deleted meanwhile (not current): nothing is named.
+        let other_kept = kept::Kept::new(&dir.path().join("state"));
+        let other = other_kept.create(50).unwrap().0;
+        other_kept.delete(&other.id).unwrap();
+        agent.name(&other.id, "a deleted question", "…");
+        assert_eq!(agent.now().conversation.title, "Mine");
+        assert!(kept::Kept::new(&dir.path().join("state")).get(&other.id).unwrap().is_none());
     }
 }

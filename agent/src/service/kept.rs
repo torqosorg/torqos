@@ -411,7 +411,11 @@ impl Kept {
                         s
                     }
                     None => match self.fresh() {
-                        Ok(s) => s,
+                        Ok(s) => {
+                            // It is kept at once: a window lists it before its first question.
+                            let _ = self.store(&s);
+                            s
+                        }
                         Err(e) => {
                             eprintln!("torq-agent-service: {e:#}");
                             return (Session::fresh(format!("torq-{}-0", now_unix())), removed);
@@ -735,7 +739,7 @@ mod tests {
         let id = "torq-1-1";
         std::os::unix::fs::symlink(&elsewhere, k.session_file(id)).unwrap();
         assert!(k.get(id).is_err(), "symlinks must not be followed");
-        assert!(k.list().is_empty());
+        assert!(k.list().iter().all(|s| s.id != id));
         std::fs::remove_file(k.session_file(id)).unwrap();
         rustix::fs::mknodat(rustix::fs::CWD, k.session_file(id), rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).unwrap();
         assert!(k.get(id).is_err(), "FIFOs must not block or be read");
