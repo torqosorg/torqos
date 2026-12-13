@@ -84,6 +84,24 @@ pkgs.testers.runNixOSTest {
         # In the panel by default, running there: a new machine has it without anyone adding it.
         machine.wait_until_succeeds("pgrep -u alice -fx torq-applet", timeout=60)
 
+    with subtest("Markdown documents are first-class (ADR-066)"):
+        machine.succeed("test -e /run/current-system/sw/share/applications/org.torqos.Markdown.desktop")
+        machine.succeed("grep -q '^MimeType=.*text/markdown' /run/current-system/sw/share/applications/org.torqos.Markdown.desktop")
+        machine.succeed("grep -qx 'Exec=torq-markdown %F' /run/current-system/sw/share/applications/org.torqos.Markdown.desktop")
+        machine.succeed("test -x /run/current-system/sw/bin/torq-markdown")
+        # The system's default handler (the lowest priority: a person's own mimeapps.list wins).
+        machine.succeed(
+            "su - alice -c 'XDG_CONFIG_HOME=/tmp/md-config ${pkgs.xdg-utils}/bin/xdg-mime query default text/markdown'"
+            " | grep -qx org.torqos.Markdown.desktop"
+        )
+        # COSMIC Files' one file-aware hook: a context action run with the path (its Space is a gallery).
+        machine.succeed("grep -q 'torq-markdown --peek %f' /run/current-system/sw/share/cosmic/com.system76.CosmicFiles/v1/context_actions")
+        # The parse, counted, without a window or a display.
+        machine.succeed(
+            "su - alice -c 'printf \"# Title\\n\\n[site](https://example.com) and [notes](other.md)\\n\\n![picture](picture.png)\\n\" > /tmp/document.md"
+            " && torq-markdown --check /tmp/document.md' | grep -q 'headings 1'"
+        )
+
     with subtest("COSMIC's own first-run wizard is not offered: TorqOS has its setup"):
         machine.fail("test -e /run/current-system/sw/bin/cosmic-initial-setup")
 

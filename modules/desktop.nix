@@ -89,6 +89,13 @@ in
       internal = true;
       description = "TorqOS Settings (ADR-045 2), built from the nixpkgs COSMIC comes from (flake.nix).";
     };
+    markdown = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Markdown files open in TorqOS Markdown by default, and COSMIC Files offers Quick Look on them (ADR-066): formatted, links to other Markdown files open in it, images from the file's own folder, live reload. A person's own default application and context actions still win.";
+      };
+    };
   };
 
   # COSMIC's module from the newer nixpkgs sets `security.polkit.enablePkexecWrapper` (true), an option the
@@ -205,6 +212,12 @@ in
       icons.enable = true;
       mime.enable = true;
       sounds.enable = true;
+      # Markdown files open in TorqOS Markdown (ADR-066). This is /etc/xdg/mimeapps.list, the lowest
+      # priority: a person's own ~/.config/mimeapps.list still wins.
+      mime.defaultApplications = lib.mkIf cfg.markdown.enable {
+        "text/markdown" = "org.torqos.Markdown.desktop";
+        "text/x-markdown" = "org.torqos.Markdown.desktop";
+      };
     };
 
     # A person's SSH tunnels (ADR-050): `torq-tunnel@<name>.service`, a user unit each person starts from the
@@ -264,6 +277,23 @@ in
       cfg.settingsPackage
       # Super+Shift+A (see shortcutDefaults).
       shortcutDefaults
+    ] ++ lib.optionals cfg.markdown.enable [
+      # COSMIC Files has no previewer hook and its Space opens a gallery of images or raw text
+      # (cosmic-files key_bind.rs:46), so Quick Look is a context action it runs with the selected
+      # file (app.rs: the action's Exec gets `%f`). A system default of `com.system76.CosmicFiles`
+      # v1: the person's own `context_actions` replaces it whole, as all cosmic-config does.
+      (pkgs.runCommand "torq-cosmic-files-markdown" { } ''
+        install -Dm644 /dev/stdin $out/share/cosmic/com.system76.CosmicFiles/v1/context_actions <<'RON'
+        [
+            (
+                name: "Quick Look",
+                confirm: false,
+                selection: Files,
+                steps: ["torq-markdown --peek %f"],
+            ),
+        ]
+        RON
+      '')
     ];
   };
 }

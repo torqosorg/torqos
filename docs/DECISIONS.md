@@ -4537,3 +4537,44 @@ content at the next), and a proposal must be judged on what it does, not on what
 - **Owner's decisions:** the pill's theme background at the dock's opacity but the drawer's near-opaque; a
   clear close button and Escape that work at once; a faint handle to find; the dock off by default, because
   the owner does not like it.
+
+## ADR-066 — Markdown documents are first-class, and Quick Look where COSMIC allows it
+- **Status:** accepted, 2026-12-12 (the owner's request). Desktop only: the viewer is a program in the
+  desktop's package set, and the base has no graphic stack (ADR-034).
+- **Context:** The person's documents (a repository's `README.md`, a project's notes) open in COSMIC Files.
+  Its Space is a gallery, not a previewer: `bind!([], Key::Character(" ".into()), Gallery)`
+  (cosmic-files `key_bind.rs:46`), and Ctrl+Space toggles the Details pane (`Preview`, `dialog.rs:1700`).
+  Neither draws Markdown: a text/`*` file is read as raw text (first 256 KiB, `tab.rs:2137`,
+  `TEXT_PREVIEW_MAX_BYTES`) into a `text_editor`, in the Details pane (`tab.rs:2360`) and in the gallery
+  (`tab.rs:5161`). There is no previewer plugin or hook: `thumbnailer.rs` runs external programs only to
+  write an icon cache for the grid (`%i`, `%o`, `%s`), which a Space press does not use. The one thing
+  COSMIC Files runs with a *selected file* is a configured context action (`context_action.rs`;
+  its `Exec` gets `%f`, `mime_app.rs:113`), a system default of `com.system76.CosmicFiles` v1 that a
+  person's own `context_actions` replaces whole (cosmic-config's per-key fallback).
+- **What exists:** `torq-markdown` (`settings/src/markdown_viewer.rs`) on `settings/src/markdown.rs`, the
+  one Markdown parse-and-draw path the agent's answers already use (the parse cache included: one
+  document is turn 0). A window shows the file as iced draws Markdown — headings, lists, tables, inline
+  code, code blocks in monospace — in a readable 860 px column, with a **Source** toggle; a relative
+  link to another Markdown file opens in the same window (**Back** returns), `https` opens through
+  `torq::app::open_url`, and any other link is shown and not opened. An image is shown only when it is a
+  real file inside the document's folder (symlinks resolved, `..` and remote URLs refused): nothing is
+  fetched. The file is watched with inotify (a `notify` subscription, no polling) and redrawn when it
+  changes. No file: the portal's file chooser asks. Each launch is its own window: a Quick Look must open
+  beside a document already open. `--check <file>` prints the parse stats with no window and no display.
+  `--peek <file>` is Quick Look: the same document, borderless, closed by Space or Escape.
+- **Integration:** the desktop entry "TorqOS Markdown" (`MimeType=text/markdown;text/x-markdown;`,
+  `Exec=torq-markdown %F`, a Quick Look action) comes with the settings package like the other entries.
+  `torq.desktop.markdown.enable` (true) makes it the default handler through
+  `xdg.mime.defaultApplications` — `/etc/xdg/mimeapps.list`, the lowest priority, so a person's own
+  `~/.config/mimeapps.list` still wins — and installs a COSMIC Files context action **Quick Look**, which
+  is the only file-aware hook COSMIC Files has. A global COSMIC shortcut is deliberately not faked: a
+  shortcut is not file-aware, so it cannot mean "this file".
+- **What a person can do now:** double-click a `.md` (or Open With → TorqOS Markdown) to read it
+  formatted, with live reload; right-click one in COSMIC Files → **Quick Look** to see it in a compact
+  window and Space or Escape to close. Space in COSMIC Files itself still opens its gallery: it cannot be
+  rebound per file.
+- **Not built:** a previewer inside COSMIC Files (it has no hook; its gallery and Details pane are its
+  own code), Space in COSMIC Files, Ctrl+F find, remote images (never fetched by design), and selecting
+  text in the Source view.
+- **Owner's request:** "add markdown files as first class docs in TorqOS; I want Space to quick look at
+  files etc. to show the formatted markdown; might just need a simple binary for markdowns".
