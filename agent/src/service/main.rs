@@ -55,12 +55,18 @@ struct ServiceConfig {
     journal: bool,
     #[serde(default = "default_history_days")]
     history_days: u32,
+    #[serde(default = "default_sessions_max")]
+    sessions_max: usize,
     #[serde(default = "default_proxy_port")]
     proxy_port: u16,
 }
 
 fn default_history_days() -> u32 {
     30
+}
+
+fn default_sessions_max() -> usize {
+    50
 }
 
 fn read_home_state(file: &Path) -> torq_wire::home::Home {
@@ -103,9 +109,11 @@ struct Asking {
 }
 
 struct Now {
-    conversation: kept::Conversation,
+    conversation: kept::Session,
     generation: u64,
     asking: Option<Asking>,
+    /// How many older conversations the service has had to drop to stay within its cap (said in the window).
+    removed: usize,
 }
 
 struct Agent {
@@ -117,6 +125,8 @@ struct Agent {
     proxy_addr: SocketAddr,
     journal: bool,
     history_days: u32,
+    /// The most conversations the person keeps (`torq.agent.sessions.max`).
+    sessions_max: usize,
     home_file: PathBuf,
     schema: PathBuf,
     proxy_env: Vec<(String, String)>,
@@ -169,6 +179,112 @@ impl Agent {
     fn status(&self) -> Event {
         let now = self.now();
         Event::Status { running: now.asking.is_some(), turns: now.conversation.questions, conversation: now.generation }
+    }
+
+    /// The conversations kept, newest first, the current one, and how many older ones the cap has dropped.
+    fn sessions(&self) -> Event {
+        let now = self.now();
+        let sessions = self
+            .kept
+            .list()
+            .into_iter()
+            .map(|s| torq_wire::agent::Session {
+                running: now.asking.is_some() && s.id == now.conversation.id,
+                id: s.id,
+                title: s.title,
+                title_from: s.title_from,
+                updated_unix: s.updated_unix,
+                questions: s.questions,
+            })
+            .collect();
+        Event::Sessions { current: now.conversation.id.clone(), sessions, removed: now.removed }
+    }
+
+    fn stop_first(&self) -> Result<()> {
+        anyhow::ensure!(self.now().asking.is_none(), "your agent is answering a question: stop it first");
+        Ok(())
+    }
+
+    /// A new conversation, current; the oldest go to make room (never the current one: refused instead).
+    fn new_session(&self) -> Result<()> {
+        self.stop_first()?;
+        let (fresh, dropped) = self.kept.create(self.sessions_max)?;
+        let next = self.kept.bump_generation()?;
+        let mut now = self.now();
+        now.generation = next;
+        now.conversation = fresh;
+        now.removed = now.removed.saturating_add(dropped);
+        Ok(())
+    }
+
+    fn select(&self, id: &str) -> Result<()> {
+        self.stop_first()?;
+        if self.now().conversation.id == id {
+            return Ok(());
+        }
+        let Some(session) = self.kept.get(id)? else {
+            bail!("no conversation of yours has the id {id}: `show system agent sessions` lists them");
+        };
+        self.kept.set_current(id)?;
+        let next = self.kept.bump_generation()?;
+        let mut now = self.now();
+        now.generation = next;
+        now.conversation = session;
+        Ok(())
+    }
+
+    fn rename(&self, id: &str, title: &str) -> Result<()> {
+        let Some(clean) = kept::clean_title(title) else {
+            bail!("a conversation's name cannot be empty");
+        };
+        let Some(mut session) = self.kept.get(id)? else {
+            bail!("no conversation of yours has the id {id}: `show system agent sessions` lists them");
+        };
+        // The person's words: the model never writes over them.
+        session.title = clean.clone();
+        session.title_from = torq_wire::agent::TitleFrom::Person;
+        self.kept.store(&session)?;
+        let mut now = self.now();
+        if now.conversation.id == id {
+            now.conversation.title = clean;
+            now.conversation.title_from = torq_wire::agent::TitleFrom::Person;
+        }
+        Ok(())
+    }
+
+    /// Delete a conversation. The one being answered is stopped first; deleting the current one makes the newest
+    /// kept one current, or starts a new one. A window showing it resets (the generation moves).
+    fn delete(&self, id: &str) -> Result<()> {
+        let Some(_) = self.kept.get(id)? else {
+            bail!("no conversation of yours has the id {id}: `show system agent sessions` lists them");
+        };
+        let (current, asking) = {
+            let now = self.now();
+            (now.conversation.id == id, now.asking.is_some())
+        };
+        if asking && !current {
+            bail!("your agent is answering a question: stop it first");
+        }
+        if asking {
+            self.stop(None);
+        }
+        self.kept.delete(id)?;
+        if !current {
+            return Ok(());
+        }
+        // The displayed conversation is gone: what is shown must be another one, or a new one.
+        let next = match self.kept.list().into_iter().next().and_then(|s| self.kept.get(&s.id).ok().flatten()) {
+            Some(s) => {
+                self.kept.set_current(&s.id)?;
+                s
+            }
+            None => self.kept.create(self.sessions_max)?.0,
+        };
+        let generation = self.kept.bump_generation()?;
+        let mut now = self.now();
+        now.generation = generation;
+        now.conversation = next;
+        Ok(())
     }
 
     fn serve(self: &Arc<Self>, conn: UnixStream, id: u64) -> Result<()> {
@@ -239,6 +355,23 @@ impl Agent {
                     Ok(()) => out.send(&Event::Forgotten),
                     Err(e) => refuse(format!("{e:#}")),
                 },
+                Ok(Request::List) => out.send(&self.sessions()),
+                Ok(Request::New) => match self.new_session() {
+                    Ok(()) => out.send(&self.sessions()),
+                    Err(e) => refuse(format!("{e:#}")),
+                },
+                Ok(Request::Select { id }) => match self.select(&id) {
+                    Ok(()) => out.send(&self.sessions()),
+                    Err(e) => refuse(format!("{e:#}")),
+                },
+                Ok(Request::Rename { id, title }) => match self.rename(&id, &title) {
+                    Ok(()) => out.send(&self.sessions()),
+                    Err(e) => refuse(format!("{e:#}")),
+                },
+                Ok(Request::Delete { id }) => match self.delete(&id) {
+                    Ok(()) => out.send(&self.sessions()),
+                    Err(e) => refuse(format!("{e:#}")),
+                },
             }
         }
         self.stop(Some(id));
@@ -273,7 +406,7 @@ impl Agent {
             }
             let cancel = Arc::new(AtomicBool::new(false));
             now.asking = Some(Asking { conn, cancel: cancel.clone(), pending_file: None });
-            (cancel, now.conversation.messages.clone(), now.conversation.session_id.clone())
+            (cancel, now.conversation.messages.clone(), now.conversation.id.clone())
         };
 
         let agent = self.clone();
@@ -408,10 +541,15 @@ impl Agent {
 
     fn forget(&self) -> Result<()> {
         self.stop(None);
-        let next = self.kept.forget()?;
+        // The current conversation is deleted, and a new one takes its place (a file each: ADR-066).
+        if let Some(id) = self.kept.current_id() {
+            self.kept.delete(&id)?;
+        }
+        let (fresh, _) = self.kept.create(self.sessions_max)?;
+        let next = self.kept.bump_generation()?;
         let mut now = self.now();
         now.generation = next;
-        now.conversation = kept::Conversation::fresh(next);
+        now.conversation = fresh;
         Ok(())
     }
 }
@@ -495,7 +633,7 @@ fn build_agent(args: &[String]) -> Result<Agent> {
     std::fs::create_dir_all(&tools_home).context("making the home of TorqOS's own tools")?;
     std::fs::set_permissions(&tools_home, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     let generation = kept.generation();
-    let conversation = kept.load(generation, cfg.history_days);
+    let (conversation, removed) = kept.load(cfg.history_days, cfg.sessions_max);
     let proxy_env = ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"]
         .into_iter()
         .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
@@ -511,12 +649,13 @@ fn build_agent(args: &[String]) -> Result<Agent> {
         proxy_addr,
         journal: cfg.journal,
         history_days: cfg.history_days,
+        sessions_max: cfg.sessions_max.clamp(1, 1000),
         home_file: PathBuf::from(torq_wire::home::path(person)),
         schema: PathBuf::from(SCHEMA_PATH),
         proxy_env,
         kept,
         tools_home,
-        now: Mutex::new(Now { conversation, generation, asking: None }),
+        now: Mutex::new(Now { conversation, generation, asking: None, removed }),
         procs: unit_procs(&format!("/torq-agent@{person}.service")),
         scope: std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("torq-agent-scope"))).filter(|p| p.is_file()),
     })
@@ -585,7 +724,7 @@ mod tests {
         let uid = rustix::process::getuid().as_raw();
         let kept = kept::Kept::new(&state);
         let generation = kept.generation();
-        let conversation = kept.load(generation, 30);
+        let (conversation, removed) = kept.load(30, 50);
         let agent = Arc::new(Agent {
             person: "alice".into(),
             uid,
@@ -595,12 +734,13 @@ mod tests {
             proxy_addr,
             journal: false,
             history_days: 30,
+            sessions_max: 50,
             home_file: dir.path().join("home-state.json"),
             schema,
             proxy_env: vec![],
             kept,
             tools_home: state.join("tools-home"),
-            now: Mutex::new(Now { conversation, generation, asking: None }),
+            now: Mutex::new(Now { conversation, generation, asking: None, removed }),
             procs: None,
             scope: None,
         });
