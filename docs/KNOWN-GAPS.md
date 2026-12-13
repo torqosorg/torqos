@@ -551,8 +551,9 @@ Its §5 lists claims without a test.
    still carries niri until M4 rewrites it.
 8. ~~Template hard-codes user `casey`.~~ Fixed: `torq user` (nixos/torq.json) is the one place
    (asserted set and well-formed); per-user apps are `users/<name>/packages.json`.
-9. **An applet a signal ends is started again by the panel, through a wrapper; the wrapper itself is not** (2026-11-10;
-   rewritten 2026-11-13, built; the VM subtest in `tests/desktop.nix` passed in the full check of 2026-11-14). COSMIC 1.11's panel starts an applet again only after an exit with a
+9. **An applet a signal ends is started again by the panel, through a wrapper — and, since COSMIC 1.12, the
+   wrapper itself too** (2026-11-10; rewritten 2026-11-13, built; the VM subtest in `tests/desktop.nix` passed in
+   the full check of 2026-11-14; the wrapper's own death is a start again since 2026-12-12). COSMIC 1.11's panel starts an applet again only after an exit with a
    code, never one a signal ended (an abort, a segfault, a kill). Read in the source (cosmic-panel 1.11.0
    `space/wrapper_space.rs`, launch-pad `5b516ee`): launch-pad gives the panel's `on_exit` the exit code, None for a
    death by a signal, and the panel restarts only `is_restarting && err_code.is_some()`, else stops the process; no
@@ -562,10 +563,12 @@ Its §5 lists claims without a test.
    line is `torq-applet-run torq-applet`; the applet's own stays `torq-applet`. Descriptors (the panel's Wayland socket
    among them) and the environment pass to the child untouched; a Wayland socket is new at each start, which is why
    the panel, not the wrapper, must start it again. What this does not cover:
-   - **The wrapper itself killed by a signal** is the old gap: the panel does not start it again. The applet goes with
-     it (it asks the kernel for a SIGTERM when its parent dies, `app::with_wrapper`), and TorqOS is gone from the panel,
-     and the approval dialog's restart after polkit is replaced with it, until the panel restarts or the person logs in
-     again. `tests/desktop.nix` asserts this, so a COSMIC that changes it shows.
+   - **The wrapper itself killed by a signal: no longer a gap.** COSMIC 1.11's panel did not start a process a
+     signal ended again, so the wrapper's death took TorqOS (and the approval dialog's restart after polkit) out of
+     the panel until it restarted or the person logged in. COSMIC 1.12's panel starts it again (seen in
+     `tests/desktop.nix` on 2026-12-12: the applet comes back after the wrapper's SIGKILL, and the test now asserts
+     that). The applet still goes with the wrapper (it asks the kernel for a signal when its parent dies,
+     `app::with_wrapper`).
    - **A stop by the panel** (an applet taken out of it) is a SIGTERM to the wrapper alone, then a SIGKILL if it takes
      longer than the panel's timeout; the wrapper has no handler, so it ends at once, and the applet by the signal it
      asked for. launch-pad passes `is_restarting = false` on that path, so nothing is started again (read, not run).
@@ -581,7 +584,7 @@ Its §5 lists claims without a test.
      was about); one in a library task (tokio's, zbus's executor, iced's SVG drawing) is caught by that library, which
      carries on, as it means to: ending the whole applet on any panic was tried and dropped for that reason.
    - **Not run on a real machine, or for the panel's stop path:** the wrapper has been tested as functions and as a child of the test (`app::wrapper_tests`: the exit
-     mapping, a descriptor passing, the allow-list), and, in `tests/desktop.nix` (passed in the full check of 2026-11-14), started by COSMIC's panel as the applet's Exec, restarted after KILL, SEGV and TERM of the applet, and not restarted after the wrapper's own death. The parent-death
+     mapping, a descriptor passing, the allow-list), and, in `tests/desktop.nix` (passed in the full check of 2026-11-14; with COSMIC 1.12 the wrapper's own death is a start again, 2026-12-12), started by COSMIC's panel as the applet's Exec, restarted after KILL, SEGV and TERM of the applet and after the wrapper's SIGKILL. The parent-death
      signal is seen only as the applet going when the wrapper is killed; the stop path is reasoned from the sources. torqcli's own retry (cli/src/run.rs, `NO_APPROVAL_AGENT`)
      still starts the dialog again for a terminal's command.
 10. **Desktop VM tests on .52 (nested ESXi, software rendering).** COSMIC's launcher, app library and portal panic

@@ -109,15 +109,14 @@ pkgs.testers.runNixOSTest {
             assert machine.succeed(f"cat /proc/{wrapper}/cmdline | tr '\\0' ' '").strip() == "torq-applet-run torq-applet", wrapper
             machine.succeed(f"kill -{sig} {applet}")
             machine.wait_until_succeeds(f"pgrep -u alice -fx torq-applet | grep -vx {applet}", timeout=300)
-        # The wrapper itself killed: the applet goes with it (it asks for that), and the panel, which reads a
-        # death by a signal as no reason to start again, does not. The known gap, for the wrapper only: if this
-        # fails because the applet comes back, COSMIC changed, and the gap in KNOWN-GAPS is no longer one.
+        # The wrapper itself killed: the applet goes with it (it asks for that), and the panel starts the
+        # wrapper again. COSMIC 1.11's panel did not start a process a signal ended (KNOWN-GAPS 9, which this
+        # test asserted until 2026-12-12); 1.12's does, so TorqOS is not gone from the panel after a kill.
         applet = machine.succeed("pgrep -u alice -fx torq-applet").strip()
         wrapper = machine.succeed(f"ps -o ppid= -p {applet}").strip()
         machine.succeed(f"kill -KILL {wrapper}")
         machine.wait_until_fails(f"kill -0 {applet}", timeout=30)
-        machine.sleep(30)
-        machine.fail("pgrep -u alice -fx torq-applet")
+        machine.wait_until_succeeds(f"pgrep -u alice -fx torq-applet | grep -vx {applet}", timeout=300)
         # The panel starting again brings it back, as a log-in does (the subtest above).
         panel = machine.succeed("pgrep -u alice -fx cosmic-panel").strip()
         machine.succeed("pkill -u alice -fx cosmic-panel")
