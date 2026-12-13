@@ -519,23 +519,11 @@ pkgs.testers.runNixOSTest {
         assert "deleted" in out, out
         machine.fail(f"test -e {mem}/sessions/{second}.json")
         assert machine.succeed(f"cat {mem}/current").strip() == third
-        # The cap's oldest-first, and the current one never: both dated long ago, only the other is pruned at the
-        # next start of the service.
-        old = "${pkgs.python3}/bin/python3"
-        machine.succeed(f"""cat > /tmp/age.py <<'EOF'
-import json
-for f in ["{mem}/sessions/{third}.json", "{mem}/sessions/{second}.json"]:
-    try:
-        d = json.load(open(f))
-    except FileNotFoundError:
-        continue
-    d["updated_unix"] = 1
-    d["questions"] = max(1, d["questions"])
-    json.dump(d, open(f, "w"))
-EOF
-{old} /tmp/age.py""")
+        # The cap's oldest-first, and the current one never: the one just made is current, and the one before it is
+        # dated long ago, so only that one is pruned at the next start of the service.
         as_user("alice", "torqcli request system agent new")
         fourth = machine.succeed(f"cat {mem}/current").strip()
+        machine.succeed(f"jq '.updated_unix = 1 | .questions = ([1, .questions] | max)' {mem}/sessions/{third}.json > /tmp/aged && chown torq-agent-alice:torq-agent-alice /tmp/aged && chmod 600 /tmp/aged && mv /tmp/aged {mem}/sessions/{third}.json")
         machine.succeed(f"systemctl restart {unit}")
         machine.wait_until_succeeds(f"test -e {mem}/current")
         listed = as_user("alice", "torqcli show system agent sessions")
