@@ -197,7 +197,7 @@ pkgs.testers.runNixOSTest {
         unchecked.succeed(f"su - alice -c \"tmux new-session -d -s a -x 250 -y 50 'torqcli request system apply {p['seq']}; sleep 600'\"")
         unchecked.wait_until_succeeds("su - alice -c 'tmux capture-pane -p -t a' | grep -q 'Apply?'", timeout=60)
         pane = unchecked.succeed("su - alice -c 'tmux capture-pane -p -J -t a'")
-        assert f"TorqOS could not check this change beforehand ({why}): if it is not valid, applying it fails and changes nothing." in " ".join(pane.split()), pane
+        assert f"Not checked before recording: {why}. If it is invalid, applying it fails and changes nothing." in " ".join(pane.split()), pane
         unchecked.succeed("su - alice -c 'tmux send-keys -t a n Enter'")
   '';
 }
