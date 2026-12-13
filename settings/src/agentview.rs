@@ -6,9 +6,10 @@ use cosmic::iced::{Alignment, Length};
 use cosmic::prelude::*;
 use cosmic::{theme, widget, Element};
 use std::time::Duration;
-use torq::agent::client::{Client, Status, Unreachable};
+use torq::agent::client::{Client, Sessions, Status, Unreachable};
 use torq::agent::conversation::{self, Conversation, Ended, Fate, Turn};
 use torq::agent::setup::Engine;
+use torq::agent::Session;
 use torq::agent::Event;
 
 /// How often the agent's state is looked at while the conversation is shown (its service asked only
@@ -43,6 +44,18 @@ pub struct State {
     forgetting: bool,
     /// Something said beside the answer (what failed, what it did not keep).
     pub(crate) note: Option<(String, bool)>,
+    /// The conversations kept, newest first, as the service last said them (none: not asked yet).
+    sessions: Option<Sessions>,
+    /// Which conversation the service said was current: a change is another program's (a switch, or a delete).
+    pub(crate) current_id: Option<String>,
+    /// The sidebar drawn (the window's: the dock's drawer is too narrow for it).
+    sidebar: bool,
+    /// The conversation whose Rename/Delete choices are open; and closing them.
+    row_menu: Option<String>,
+    /// The conversation being renamed, and the words typed.
+    renaming: Option<(String, String)>,
+    /// The conversation a delete is confirmed for.
+    deleting: Option<String>,
     /// What an entry point attached (an alarm, a crash's summary…): sent with the next question, and then gone.
     pub(crate) attached: Option<String>,
     /// The Decline in flight and torqcli's question for it, waiting for the person's answer.
@@ -77,6 +90,22 @@ pub enum Message {
     FileAsked(crate::agentkit::FileAsk),
     FileAnswer(bool),
     Declined(u64, Result<String, String>),
+    /// A conversation picked in the sidebar, a new one, a name, a deletion: and what the service said after.
+    Select(String),
+    New,
+    Selected(Result<Sessions, String>),
+    Started(Result<Sessions, String>),
+    ToggleSessions,
+    RowMenu(String),
+    MenuClose,
+    RenameOpen(String),
+    RenameEdit(String),
+    RenameSave,
+    RenameCancel,
+    Renamed(Result<Sessions, String>),
+    DeleteOpen(String),
+    DeleteConfirm(bool),
+    Deleted(Result<Sessions, String>),
     /// A link in an answer: opened in the person's browser.
     Link(String),
     /// The mark was pressed: the dock closes its drawer. The window has no drawer, so it does nothing.
@@ -95,6 +124,12 @@ impl Default for State {
             talk: Conversation::default(),
             markdown: MarkdownCache::default(),
             question: String::new(),
+            sessions: None,
+            current_id: None,
+            sidebar: true,
+            row_menu: None,
+            renaming: None,
+            deleting: None,
             forgetting: false,
             note: None,
             attached: None,
@@ -126,6 +161,64 @@ impl State {
         self.talk.working() || matches!(self.reach, Ok(Some(Status { running: true, .. })))
     }
 
+    /// The list after a switch, a new conversation or a delete: this window shows the current one now, its talk
+    /// cleared (another conversation's); the look after settles what it is called.
+    fn took(&mut self, r: Result<Sessions, String>) -> Result<Sessions, String> {
+        let list = r?;
+        self.sessions = Some(list.clone());
+        self.current_id = Some(list.current.clone());
+        self.talk.clear();
+        self.sync_markdown();
+        self.remembered = Some(conversation::Seen::empty());
+        self.note = None;
+        Ok(list)
+    }
+
+    fn current(&self) -> Option<&Session> {
+        let list = self.sessions.as_ref()?;
+        list.sessions.iter().find(|s| s.id == list.current)
+    }
+
+    /// The window's sidebar: a new conversation, then the ones kept (the current one marked), and what the cap
+    /// made the service drop. A row is display only; the … beside it opens Rename and Delete.
+    fn sidebar(&self) -> Element<'_, Message> {
+        let spacing = theme::spacing();
+        let mut col = widget::column::with_capacity(6).spacing(spacing.space_xxs).width(Length::Fill);
+        let new = widget::row::with_capacity(2)
+            .spacing(spacing.space_xs)
+            .align_y(Alignment::Center)
+            .push(widget::icon::from_name("list-add-symbolic").size(16))
+            .push(widget::text::body("New conversation"));
+        col = col.push(widget::button::custom(new).width(Length::Fill).padding([8, 8]).on_press(Message::New));
+        col = col.push(widget::divider::horizontal::light());
+        match &self.sessions {
+            None => col = col.push(widget::text::caption("Looking for your conversations…").width(Length::Fill)),
+            Some(list) => {
+                if list.removed > 0 {
+                    col = col.push(widget::text::caption(format!("Older conversations removed ({} kept)", list.sessions.len())).width(Length::Fill));
+                }
+                if list.sessions.is_empty() {
+                    col = col.push(widget::text::body("No conversations yet. Ask something to begin.").width(Length::Fill));
+                }
+                for s in &list.sessions {
+                    let current = s.id == list.current;
+                    let words = widget::column::with_capacity(2)
+                        .spacing(spacing.space_xxxs)
+                        .push(widget::text::body(crate::agentkit::session_title(s)).width(Length::Fill))
+                        .push(widget::text::caption(crate::agentkit::session_caption(s)).width(Length::Fill));
+                    let choose = widget::button::custom(words).width(Length::Fill).padding([6, 8]).selected(current).on_press(Message::Select(s.id.clone()));
+                    let more = widget::button::icon(widget::icon::from_name("view-more-symbolic")).tooltip("Rename or delete").on_press(Message::RowMenu(s.id.clone()));
+                    col = col.push(widget::row::with_capacity(2).spacing(2.0).align_y(Alignment::Center).push(choose).push(more));
+                }
+            }
+        }
+        widget::container(widget::scrollable(col).height(Length::Fill))
+            .width(Length::Fixed(240.0))
+            .height(Length::Fill)
+            .padding(spacing.space_xs)
+            .into()
+    }
+
     pub fn update(&mut self, message: Message) -> Task<cosmic::Action<Message>> {
         match message {
             Message::Look => {
@@ -138,12 +231,29 @@ impl State {
             }
             Message::Looked(l) => {
                 self.looking = false;
-                if let Ok(Some(st)) = &l.reach {
-                    // Forgotten elsewhere (the Agent page, torq ask --forget): not shown as current any more.
+                let list = l.sessions.as_ref().ok().and_then(|s| s.as_ref()).cloned();
+                let now_current = list.as_ref().map(|s| s.current.clone());
+                let was = self.current_id.clone();
+                // The conversation the service says is current is not this window's: another program switched
+                // (the talk is cleared, nothing is said), or deleted it (the note). The generation counter alone
+                // moves for both, so the conversations' own list decides.
+                if let (Some(list), Some(was), Some(now)) = (&list, &was, &now_current) {
+                    if was != now {
+                        self.talk.clear();
+                        self.sync_markdown();
+                        self.remembered = Some(conversation::Seen::empty());
+                        self.note = list.sessions.iter().all(|s| &s.id != was).then(|| (torq::agent::FORGOTTEN_ELSEWHERE.into(), false));
+                    }
+                } else if let Ok(Some(st)) = &l.reach {
+                    // An older agent that names no conversations: forgotten when the counter moves.
                     if conversation::at_look(&mut self.remembered, st, self.talk.working()) {
                         self.talk.clear();
                         self.note = Some((torq::agent::FORGOTTEN_ELSEWHERE.into(), false));
                     }
+                }
+                if let Some(list) = list {
+                    self.sessions = Some(list);
+                    self.current_id = now_current;
                 }
                 self.client = l.client;
                 self.reach = l.reach;
@@ -239,6 +349,87 @@ impl State {
                 // Its row then says "declined", from the ledger.
                 return self.update(Message::Look);
             }
+            Message::Select(id) => {
+                let Ok(client) = self.client.clone() else { return Task::none() };
+                self.row_menu = None;
+                return cosmic::task::future(async move {
+                    Message::Selected(crate::agentkit::off(move || client.select(&id).map_err(|e| e.to_string())).await.and_then(|r| r))
+                });
+            }
+            Message::New => {
+                let Ok(client) = self.client.clone() else { return Task::none() };
+                return cosmic::task::future(async move {
+                    Message::Started(crate::agentkit::off(move || client.new_session().map_err(|e| e.to_string())).await.and_then(|r| r))
+                });
+            }
+            Message::Selected(r) => {
+                if let Err(e) = self.took(r) {
+                    self.note = Some((e, true));
+                }
+                return self.update(Message::Look);
+            }
+            Message::Started(r) => {
+                match self.took(r) {
+                    Ok(_) => self.note = Some(("A new conversation. Ask something to begin.".into(), false)),
+                    Err(e) => self.note = Some((e, true)),
+                }
+                return self.update(Message::Look);
+            }
+            Message::ToggleSessions => self.sidebar = !self.sidebar,
+            Message::RowMenu(id) => self.row_menu = Some(id),
+            Message::MenuClose => self.row_menu = None,
+            Message::RenameOpen(id) => {
+                self.row_menu = None;
+                let title = self.sessions.as_ref().and_then(|l| l.sessions.iter().find(|s| s.id == id)).map(|s| s.title.clone()).unwrap_or_default();
+                self.renaming = Some((id, title));
+            }
+            Message::RenameEdit(text) => {
+                if let Some((_, typed)) = &mut self.renaming {
+                    *typed = text;
+                }
+            }
+            Message::RenameSave => {
+                let Some((id, title)) = self.renaming.take() else { return Task::none() };
+                let Ok(client) = self.client.clone() else { return Task::none() };
+                return cosmic::task::future(async move {
+                    Message::Renamed(crate::agentkit::off(move || client.rename(&id, &title).map_err(|e| e.to_string())).await.and_then(|r| r))
+                });
+            }
+            Message::RenameCancel => self.renaming = None,
+            Message::Renamed(r) => {
+                match r {
+                    Ok(list) => {
+                        self.sessions = Some(list);
+                        self.note = Some(("Named. Your words are kept: the model does not write over them.".into(), false));
+                    }
+                    Err(e) => self.note = Some((e, true)),
+                }
+                return self.update(Message::Look);
+            }
+            Message::DeleteOpen(id) => {
+                self.row_menu = None;
+                self.deleting = Some(id);
+            }
+            Message::DeleteConfirm(yes) => {
+                let Some(id) = self.deleting.take() else { return Task::none() };
+                if !yes {
+                    return Task::none();
+                }
+                let Ok(client) = self.client.clone() else { return Task::none() };
+                return cosmic::task::future(async move {
+                    Message::Deleted(crate::agentkit::off(move || client.delete(&id).map_err(|e| e.to_string())).await.and_then(|r| r))
+                });
+            }
+            Message::Deleted(r) => {
+                match self.took(r) {
+                    Ok(list) => {
+                        let short: String = list.current.chars().take(8).collect();
+                        self.note = Some((format!("The conversation is deleted. You are in {short}."), false));
+                    }
+                    Err(e) => self.note = Some((e, true)),
+                }
+                return self.update(Message::Look);
+            }
             Message::Settings => self.said_if_not(torq::app::open_settings("agent")),
             Message::Link(url) => self.said_if_not(torq::app::open_url(&url)),
             Message::Toggle => (),
@@ -269,6 +460,45 @@ impl State {
                     .control(body)
                     .primary_action(widget::button::destructive("Decline").on_press(Message::Answer(true)))
                     .secondary_action(widget::button::standard("Cancel").on_press(Message::Answer(false)))
+                    .into(),
+            );
+        }
+        // What may be done with one conversation (the … beside its row): nothing happens until one is chosen.
+        if let Some(id) = &self.row_menu {
+            let title = self.sessions.as_ref().and_then(|l| l.sessions.iter().find(|s| &s.id == id)).map(crate::agentkit::session_title).unwrap_or_else(|| "The conversation".into());
+            let spacing = theme::spacing();
+            let choices = widget::column::with_capacity(3)
+                .spacing(spacing.space_xs)
+                .push(widget::button::standard("Rename…").on_press(Message::RenameOpen(id.clone())).width(Length::Fill))
+                .push(widget::button::destructive("Delete…").on_press(Message::DeleteOpen(id.clone())).width(Length::Fill))
+                .push(widget::button::standard("Cancel").on_press(Message::MenuClose).width(Length::Fill));
+            return Some(widget::dialog().title(title).control(choices).into());
+        }
+        if let Some((_, typed)) = &self.renaming {
+            return Some(
+                widget::dialog()
+                    .title("Rename the conversation")
+                    .body("Your words, one line: the model never writes over them.")
+                    .control(widget::text_input("Its name", typed).on_input(Message::RenameEdit).width(Length::Fill))
+                    .primary_action(widget::button::suggested("Save").on_press(Message::RenameSave))
+                    .secondary_action(widget::button::standard("Cancel").on_press(Message::RenameCancel))
+                    .into(),
+            );
+        }
+        // Deleting the one being answered stops the answer first: one question, then both (ADR-066).
+        if let Some(id) = &self.deleting {
+            let answering = self.working() && self.current_id.as_deref() == Some(id.as_str());
+            let (title, body) = if answering {
+                ("Stop the answer and delete this conversation?", "What it has said so far is not kept.")
+            } else {
+                ("Delete this conversation?", "What is in it is gone; the others are kept.")
+            };
+            return Some(
+                widget::dialog()
+                    .title(title)
+                    .body(body)
+                    .primary_action(widget::button::destructive("Delete").on_press(Message::DeleteConfirm(true)))
+                    .secondary_action(widget::button::standard("Cancel").on_press(Message::DeleteConfirm(false)))
                     .into(),
             );
         }
@@ -307,12 +537,22 @@ impl State {
             said = said.push(widget::text::body(e.line()).class(theme::Text::Color(theme.cosmic().warning_color().into())));
         }
         head = head.push(said);
+        if !close_on_mark {
+            let list: Element<'_, Message> = widget::button::icon(widget::icon::from_name("view-list-symbolic")).tooltip("Conversations").on_press(Message::ToggleSessions).into();
+            head = head.push(list);
+        }
         head = head.push(widget::button::text("Open settings").on_press(Message::Settings));
         if close_on_mark {
             let close: Element<'_, Message> = widget::button::icon(widget::icon::from_name("window-close-symbolic")).tooltip("Close").on_press(Message::Toggle).into();
             head = head.push(close);
         }
         page = page.push(head);
+        if close_on_mark {
+            // The drawer has no room for the sidebar: the current conversation is named here instead.
+            if let Some(s) = self.current() {
+                page = page.push(widget::text::caption(format!("{} · {}", crate::agentkit::session_title(s), crate::agentkit::session_caption(s))).width(Length::Fill));
+            }
+        }
         if let Err(e) = &self.client {
             page = page.push(widget::text::body(e.to_string()).width(Length::Fill));
             return widget::container(page).padding(spacing.space_m).center_x(Length::Fill).into();
@@ -365,7 +605,15 @@ impl State {
         if self.talk.last().is_some_and(|t| t.ended == Ended::Working) {
             page = page.push(widget::text::caption("Answering. Stop ends the answer and its tools. Closing the window does too."));
         }
-        widget::container(page).padding(spacing.space_m).center_x(Length::Fill).into()
+        let content: Element<'_, Message> = widget::container(page).padding(spacing.space_m).center_x(Length::Fill).into();
+        if self.sidebar && !close_on_mark {
+            widget::row::with_capacity(2)
+                .push(self.sidebar())
+                .push(widget::container(content).width(Length::Fill).height(Length::Fill))
+                .into()
+        } else {
+            content
+        }
     }
 }
 
@@ -446,4 +694,77 @@ pub fn ask_box<'a, M: Clone + 'static>(
     }
     row = row.push(widget::button::standard("Forget…").on_press_maybe((!working).then_some(forget)));
     row.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use torq::agent::TitleFrom;
+
+    fn session(id: &str, title: &str) -> Session {
+        Session { id: id.into(), title: title.into(), title_from: TitleFrom::Model, updated_unix: 100, questions: 1, running: false }
+    }
+
+    fn listed(current: &str, sessions: Vec<Session>) -> Sessions {
+        Sessions { current: current.into(), sessions, removed: 0 }
+    }
+
+    fn looked(list: Sessions) -> Message {
+        Message::Looked(crate::agentkit::Look {
+            client: Err(Unreachable::Broken("a test".into())),
+            reach: Ok(None),
+            engine: None,
+            fates: vec![],
+            sessions: Ok(Some(list)),
+        })
+    }
+
+    /// A list from the service says which conversation is current: another program switched (the window's talk
+    /// is cleared, nothing said), or deleted the one it showed (the note). Its own switches land the same way.
+    #[test]
+    fn a_switch_or_a_delete_from_elsewhere_sets_what_is_shown() {
+        let mut state = State::default();
+        state.sessions = Some(listed("a", vec![session("a", "A"), session("b", "B")]));
+        state.current_id = Some("a".into());
+        state.talk.asked("why?");
+        state.update(looked(listed("b", vec![session("a", "A"), session("b", "B")])));
+        assert_eq!(state.current_id.as_deref(), Some("b"));
+        assert_eq!(state.talk.turns().count(), 0, "another conversation's talk is not shown");
+        assert!(state.note.is_none(), "a switch says nothing");
+
+        // The conversation it showed is gone: the existing note.
+        state.talk.asked("again?");
+        state.update(looked(listed("c", vec![session("c", "C")])));
+        assert!(state.note.as_ref().is_some_and(|(t, _)| t == torq::agent::FORGOTTEN_ELSEWHERE));
+
+        // Its own switch clears the talk the same way and keeps the current it was given.
+        state.talk.asked("still here?");
+        state.took(Ok(listed("a", vec![session("a", "A"), session("b", "B")]))).unwrap();
+        assert_eq!(state.current_id.as_deref(), Some("a"));
+        assert_eq!(state.talk.turns().count(), 0);
+    }
+
+    /// Rename and delete are offered per conversation: choosing one asks the question first, cancelling it
+    /// leaves everything as it was (and the words typed are the conversation's own name to begin with).
+    #[test]
+    fn rename_and_delete_ask_first() {
+        let mut state = State::default();
+        state.sessions = Some(listed("a", vec![session("a", "Wi-Fi drops")]));
+        state.update(Message::RowMenu("a".into()));
+        assert_eq!(state.row_menu.as_deref(), Some("a"));
+        state.update(Message::RenameOpen("a".into()));
+        assert_eq!(state.renaming, Some(("a".into(), "Wi-Fi drops".into())));
+        state.update(Message::RenameEdit("My own name".into()));
+        assert_eq!(state.renaming, Some(("a".into(), "My own name".into())));
+        state.update(Message::RenameCancel);
+        assert!(state.renaming.is_none());
+
+        state.update(Message::DeleteOpen("a".into()));
+        assert_eq!(state.deleting.as_deref(), Some("a"));
+        state.update(Message::DeleteConfirm(false));
+        assert!(state.deleting.is_none());
+        state.update(Message::RowMenu("a".into()));
+        state.update(Message::MenuClose);
+        assert!(state.row_menu.is_none());
+    }
 }

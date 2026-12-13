@@ -21,7 +21,7 @@ use cosmic::prelude::*;
 use cosmic::surface::action::{app_popup, destroy_popup};
 use cosmic::widget;
 use std::time::Duration;
-use torq::agent::client::{Client, Status, Unreachable};
+use torq::agent::client::{Client, Sessions, Status, Unreachable};
 use torq::agent::conversation::{self, Conversation, Fate};
 use torq::agent::setup::Engine;
 use torq::agent::Event;
@@ -70,6 +70,9 @@ struct Applet {
     declining: torq::app::DeclineFlow<agentkit::Reply>,
     /// The agent asks to read or edit a file of the person's (ADR-064): waiting for their yes or no.
     file_ask: Option<agentkit::FileAsk>,
+    /// The conversations kept, newest first, and which one the service says is current (ADR-066).
+    sessions: Option<Sessions>,
+    current_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -93,6 +96,9 @@ enum Message {
     FileAsked(agentkit::FileAsk),
     FileAnswer(bool),
     Declined(u64, Result<String, String>),
+    /// A conversation picked in the popup: and the service's list after it.
+    Select(String),
+    Selected(Result<Sessions, String>),
     /// A link in an answer: opened in the person's browser.
     Link(String),
     Settings,
@@ -127,6 +133,22 @@ impl Applet {
         }
         if let Some(e) = &self.engine {
             col = col.push(widget::text::caption(e.line()).width(Length::Fill));
+        }
+        // The current conversation, and the last three to switch to (ADR-066): one current conversation for the
+        // person, whichever of their programs asks. A click is that selection.
+        if let Some(list) = &self.sessions {
+            if let Some(s) = list.sessions.iter().find(|s| s.id == list.current) {
+                col = col.push(widget::text::caption(format!("{} · {}", agentkit::session_title(s), agentkit::session_caption(s))).width(Length::Fill));
+            }
+            if !list.sessions.is_empty() {
+                let mut rows = widget::column::with_capacity(3).spacing(spacing.space_xxxs);
+                for s in list.sessions.iter().take(3) {
+                    let current = s.id == list.current;
+                    let title = if current { format!("• {}", agentkit::session_title(s)) } else { agentkit::session_title(s) };
+                    rows = rows.push(widget::button::text(title).width(Length::Fill).on_press_maybe((!current).then(|| Message::Select(s.id.clone()))));
+                }
+                col = col.push(rows);
+            }
         }
         // The conversation scrolls; the ask box stays pinned under it.
         let mut talk = widget::column::with_capacity(10).spacing(spacing.space_s).width(Length::Fill);
@@ -254,7 +276,7 @@ impl cosmic::Application for Applet {
 
     fn init(core: cosmic::Core, _flags: ()) -> (Self, Task<cosmic::Action<Message>>) {
         let client = Client::mine();
-        let app = Applet { core, popup: None, client: client.clone(), reach: Ok(None), engine: None, fates: vec![], looking: true, talk: Conversation::default(), markdown: markdown::MarkdownCache::default(), question: String::new(), note: None, remembered: None, tokens: None, declining: Default::default(), file_ask: None };
+        let app = Applet { core, popup: None, client: client.clone(), reach: Ok(None), engine: None, fates: vec![], looking: true, talk: Conversation::default(), markdown: markdown::MarkdownCache::default(), question: String::new(), note: None, remembered: None, tokens: None, declining: Default::default(), file_ask: None, sessions: None, current_id: None };
         (app, cosmic::task::future(async move { Message::Looked(agentkit::look(client, vec![], vec![]).await) }))
     }
 
@@ -281,7 +303,19 @@ impl cosmic::Application for Applet {
             }
             Message::Looked(l) => {
                 self.looking = false;
-                if let Ok(Some(st)) = &l.reach {
+                let list = l.sessions.as_ref().ok().and_then(|s| s.as_ref()).cloned();
+                let now_current = list.as_ref().map(|s| s.current.clone());
+                let was = self.current_id.clone();
+                // The current conversation changed elsewhere: a switch (the talk is cleared, nothing said) or a
+                // delete (the note). The generation counter alone moves for both; the list decides.
+                if let (Some(list), Some(was), Some(now)) = (&list, &was, &now_current) {
+                    if was != now {
+                        self.talk.clear();
+                        self.sync_markdown();
+                        self.remembered = Some(conversation::Seen::empty());
+                        self.note = list.sessions.iter().all(|s| &s.id != was).then(|| torq::agent::FORGOTTEN_ELSEWHERE.into());
+                    }
+                } else if let Ok(Some(st)) = &l.reach {
                     if conversation::at_look(&mut self.remembered, st, self.talk.working()) {
                         self.talk.clear();
                         self.sync_markdown();
@@ -291,8 +325,32 @@ impl cosmic::Application for Applet {
                 self.client = l.client;
                 self.reach = l.reach;
                 self.engine = l.engine;
+                if let Some(list) = list {
+                    self.sessions = Some(list);
+                    self.current_id = now_current;
+                }
                 self.fates = l.fates;
                 self.sync_markdown();
+            }
+            Message::Select(id) => {
+                let Ok(client) = self.client.clone() else { return Task::none() };
+                return cosmic::task::future(async move {
+                    Message::Selected(agentkit::off(move || client.select(&id).map_err(|e| e.to_string())).await.and_then(|r| r))
+                });
+            }
+            Message::Selected(r) => {
+                match r {
+                    Ok(list) => {
+                        self.talk.clear();
+                        self.sync_markdown();
+                        self.remembered = Some(conversation::Seen::empty());
+                        self.current_id = Some(list.current.clone());
+                        self.sessions = Some(list);
+                        self.note = None;
+                    }
+                    Err(e) => self.note = Some(e),
+                }
+                return self.update(Message::Look);
             }
             Message::Question(s) => self.question = s,
             Message::Ask => {
