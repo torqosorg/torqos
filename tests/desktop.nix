@@ -107,9 +107,13 @@ pkgs.testers.runNixOSTest {
 
     with subtest("COSMIC starts its panel again by itself, with the applet in it: what a switch relies on"):
         panel = machine.succeed("pgrep -u alice -fx cosmic-panel").strip()
+        applet = machine.succeed("pgrep -u alice -fx torq-applet").strip()
         machine.succeed("pkill -u alice -fx cosmic-panel")
         machine.wait_until_succeeds(f"pgrep -u alice -fx cosmic-panel | grep -vx {panel}", timeout=60)
-        machine.wait_until_succeeds("pgrep -u alice -fx torq-applet", timeout=60)
+        # The old panel's applet outlives it for a while (on 2026-12-13 it was still there when the new panel
+        # was up): only an applet that is not that one is the new panel's, and the next subtest kills that one.
+        machine.wait_until_fails(f"kill -0 {applet}", timeout=60)
+        machine.wait_until_succeeds(f"pgrep -u alice -fx torq-applet | grep -vx {applet}", timeout=60)
         machine.succeed("pgrep -u alice -fx cosmic-comp")
 
     with subtest("an applet a signal ends is started again by the panel, through its wrapper; the wrapper's own death is the known gap"):
