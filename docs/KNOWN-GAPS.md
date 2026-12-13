@@ -466,6 +466,20 @@ Its §5 lists claims without a test.
    other restrictions (kexec, `/dev/mem`, debugfs, …) do on this kernel has not been gone through.
    "Signed modules only" (SECURITY-MODEL.md) is true for the initrd's and the system's modules; an
    out-of-tree module TorqOS does not ship is not.
+6a. **With lockdown on, TorqOS forces the boot kernel to nixpkgs' default, rebuilt** (`dfb2495`,
+   2026-12-12). `modules/security.nix` sets `boot.kernelPackages` with `lib.mkForce` to
+   `pkgs.linuxPackages`' kernel rebuilt as the image that trusts its signed module certificates, for
+   nixpkgs of 2026-12 (`CONFIG_MODULE_SIG`; without that image the initrd could load no module, see 6).
+   A configuration that chooses another kernel (`boot.kernelPackages = pkgs.linuxPackages_latest`, a
+   vendor kernel) is **overridden silently** while `torq.security.lockdown` is anything but `none`:
+   its definition has a lower priority and nothing warns. Today the ways to get another kernel are
+   `torq.security.lockdown = "none"` (which gives up the signed-module enforcement this image exists
+   for), or waiting for the rebuild to be made per kernel (not built: the image would have to be
+   made from the chosen build's module tree, as `dfb2495` does for the default). No warning is raised
+   for a lower-priority definition because the module system does not expose one cleanly:
+   `definitionsWithLocations` gives a definition's file and value but not its priority, and
+   `highestPrio` is the force's own (50). The open proof is the first boot on real hardware (the
+   owner's laptop); the VM tests (`strict`, `boot`, `image`) boot the image and load its modules.
 
 ## Upstreams (ADR-039)
 6zv. **`cache.nixos.org` and `github.com/NixOS/nixpkgs` are a bet, not a right.** Every machine
