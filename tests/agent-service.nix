@@ -341,6 +341,11 @@ pkgs.testers.runNixOSTest {
         """What `who`'s agent asked its model, as the proxy recorded it."""
         return [r for r in records(who) if r["kind"] == "request"]
 
+    def answered(who, session):
+        """The proxy's records of the words asked and answered in `session`: its naming call says "Name this
+        conversation" as its system, and is not one of them (ADR-067)."""
+        return [r for r in lines(who) if r["session"] == session and not r.get("system", {}).get("text", "").startswith("Name this conversation")]
+
     def in_tmux(session, question):
         machine.succeed(f"printf '%s' {shlex.quote(question)} > /tmp/q-{session} && chmod 644 /tmp/q-{session}")
         machine.succeed(f"su - alice -c \"tmux new-session -d -s {session} -x 220 -y 50 'torq-test-ask-file /tmp/q-{session}; echo exit=\\$?; sleep 600'\"")
@@ -444,7 +449,7 @@ pkgs.testers.runNixOSTest {
         assert body["system"].startswith("You are TorqOS's internal system agent for alice."), body["system"]
         assert sorted(t["name"] for t in body["tools"]) == sorted(["hardware_facts", "show_configuration", "show_ledger", "show_alarms", "nixos_option_docs", "propose_change", "run_command", "read_file", "edit_file"]), body["tools"]
         # Recorded by the proxy, as alice's agent's (named by the kernel), with the secret it added named, never its value.
-        r = lines("alice")[-1]
+        r = answered("alice", got["session"])[-1]
         assert (r["agent"], r["person"], r["session"], r["key"], r["status"], r["model"]) == ("torq-agent-alice", "alice", got["session"], "system/shared", 200, "stand-in-model"), r
         assert r["new"] == [{"kind": "text", "text": "hello"}], r
         # Streamed: the same, in pieces.
