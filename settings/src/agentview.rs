@@ -363,8 +363,16 @@ impl State {
                 });
             }
             Message::Selected(r) => {
-                if let Err(e) = self.took(r) {
-                    self.note = Some((e, true));
+                match r {
+                    // The one shown already: its talk is not another conversation's, so it stays.
+                    Ok(list) if self.current_id.as_deref() == Some(list.current.as_str()) => {
+                        self.sessions = Some(list);
+                        self.note = None;
+                    }
+                    Ok(list) => {
+                        let _ = self.took(Ok(list));
+                    }
+                    Err(e) => self.note = Some((e, true)),
                 }
                 return self.update(Message::Look);
             }
@@ -421,9 +429,15 @@ impl State {
                 });
             }
             Message::Deleted(r) => {
-                match self.took(r) {
+                match r {
+                    // Another conversation went: the one shown, and its talk, stay as they were.
+                    Ok(list) if self.current_id.as_deref() == Some(list.current.as_str()) => {
+                        self.sessions = Some(list);
+                        self.note = Some(("The conversation is deleted.".into(), false));
+                    }
                     Ok(list) => {
                         let short: String = list.current.chars().take(8).collect();
+                        let _ = self.took(Ok(list));
                         self.note = Some((format!("The conversation is deleted. You are in {short}."), false));
                     }
                     Err(e) => self.note = Some((e, true)),
@@ -742,6 +756,13 @@ mod tests {
         state.took(Ok(listed("a", vec![session("a", "A"), session("b", "B")]))).unwrap();
         assert_eq!(state.current_id.as_deref(), Some("a"));
         assert_eq!(state.talk.turns().count(), 0);
+
+        // Picking the one shown, or deleting another, leaves its talk where it was.
+        state.talk.asked("kept?");
+        state.update(Message::Selected(Ok(listed("a", vec![session("a", "A"), session("b", "B")]))));
+        assert_eq!(state.talk.turns().count(), 1, "the same conversation: nothing to clear");
+        state.update(Message::Deleted(Ok(listed("a", vec![session("a", "A")]))));
+        assert_eq!(state.talk.turns().count(), 1, "another conversation went: this one stays");
     }
 
     /// Rename and delete are offered per conversation: choosing one asks the question first, cancelling it

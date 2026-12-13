@@ -102,9 +102,11 @@ fn keys(current: Option<String>) -> Subscription<Message> {
         },
         _ => None,
     })
-    .map(move |key| match (key, &current) {
+    // `with` carries the shown conversation out of the subscription's recipe: `map` may not capture it.
+    .with(current)
+    .map(|(current, key)| match (key, current) {
         (Key::New, _) => Message::New,
-        (Key::Rename, Some(id)) => Message::RenameOpen(id.clone()),
+        (Key::Rename, Some(id)) => Message::RenameOpen(id),
         // Nothing is shown to rename: nothing to do (MenuClose closes a menu that is not open).
         (Key::Rename, None) => Message::MenuClose,
     })
