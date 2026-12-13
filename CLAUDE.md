@@ -78,7 +78,7 @@ release/               allowed_signers: the keys a machine trusts a release from
 .github/workflows/     test (pull requests, by hand, each release), image (by hand, each release), weekly nixpkgs bump, release on a v* tag
 branding/              the TorqOS logo, icons, terminal logos and palette (modules/branding.nix)
 secrets/               Rust crate: torq-secrets, the secrets daemon (ADR-052; modules/secrets.nix)
-scripts/               bump-version (the release) and bump-cosmic
+scripts/               bump-version (the release)
 settings/              Rust crate: torq-settings (TorqOS Settings, ADR-045 2; its Agent and Secrets pages), torq-applet (the panel, ADR-049), torq-tunnel(s) (SSH tunnels, ADR-050),
                        torq-agent-applet, torq-agent-ui and torq-crash-watch (the person's agent: panel, window, crashes offered, ADR-051 4),
                        torq-agent-dock (the AI dock at the screen's edge, ADR-065; off by default),

@@ -251,8 +251,9 @@ Hardware guidance: integrated-graphics machines are lowest risk for removing Mic
 
 ## Hardening defaults (initial list, expand with care)
 
-- Kernel lockdown is asked for (integrity), but this kernel has no lockdown module loaded, so it does
-  nothing yet (KNOWN-GAPS 6); modules are not signature-checked.
+- Kernel lockdown is asked for (integrity); with nixpkgs' signed modules and the certificate-carrying
+  boot image (`modules/security.nix`), an unsigned module is refused, in the initrd and after it. What
+  post-init lockdown's other restrictions do is not measured (KNOWN-GAPS 6).
 - No display server in the base; the opt-in desktop (COSMIC) adds one.
 - Minimal enabled services. TorqOS's own services are not yet sandboxed beyond what systemd does by
   default (`torq-broker-init` only; audit N5).

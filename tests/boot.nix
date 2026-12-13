@@ -69,14 +69,16 @@ pkgs.testers.runNixOSTest {
         return machine.succeed("readlink -f /run/booted-system").strip()
     def which():
         return machine.succeed("cat /etc/torq-test/which").strip()
-    # The boot menu as systemd-boot sees it (`bootctl list`), whichever writer made it: NixOS's
-    # (`loader/entries/nixos-generation-N.conf`) or Lanzaboote's (`EFI/Linux/nixos-generation-N-….efi`).
+    # The boot menu as systemd-boot sees it (`bootctl list`), whichever writer made it. NixOS's writer
+    # names an entry by the hash of its contents (it named them `nixos-generation-N.conf` until nixpkgs
+    # of 2026-12), so a generation is read from the title its writer gives it: a generation's own entry has
+    # nothing between the machine's name and "(Generation N …)", a specialisation's has its name.
     def menu():
         return json.loads(machine.succeed("bootctl list --json=short 2>/dev/null"))
     def generation(e):
         # A generation's own entry (not a specialisation's): its number, else None.
-        m = re.match(r"nixos-generation-(\d+)(?:-[0-9a-z]+)?\.(?:conf|efi)$", e["id"])
-        return int(m.group(1)) if m and "specialisation" not in e["id"] else None
+        m = re.match(r"TorqOS \(Generation (\d+) ", e.get("title", ""))
+        return int(m.group(1)) if m else None
     def generations():
         return sorted(g for g in map(generation, menu()) if g is not None)
     def entry(n):

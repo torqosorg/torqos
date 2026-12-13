@@ -30,12 +30,6 @@ let
         ;;
     esac
   '';
-  # COSMIC from the nixpkgs that has its latest release (ADR-045, amended); the release's nixpkgs keeps
-  # the version it shipped with for six months, while COSMIC releases every few weeks.
-  cosmicPkgs = import cfg.cosmicNixpkgs { localSystem = config.nixpkgs.hostPlatform.system; };
-  # COSMIC's own packages and what its modules take with them; the rest of the system stays the release's.
-  fromCosmic = lib.filter (n: lib.hasPrefix "cosmic-" n) (lib.attrNames cosmicPkgs)
-    ++ [ "xdg-desktop-portal-cosmic" "pop-launcher" "pop-icon-theme" ];
   # TorqOS's own keys, added to COSMIC's default shortcuts (ADR-051 4). cosmic-comp reads the `defaults` key and
   # the person's `custom` key and puts the second over the first (cosmic-settings-config, shortcuts(): one map
   # extended by the other), and COSMIC Settings only ever writes `custom`. So a key here reaches a person
@@ -79,15 +73,10 @@ in
       default = false;
       description = "More touchpad gestures (ADR-054): three fingers up for the workspace overview (down closes it), three fingers down for the window switcher, four fingers pinched in for the app library. A change to COSMIC's compositor: needs `torq desktop customCompile true`.";
     };
-    cosmicNixpkgs = lib.mkOption {
-      type = lib.types.path;
-      internal = true;
-      description = "The nixpkgs COSMIC's packages, its NixOS modules and Mesa come from (flake.nix).";
-    };
     settingsPackage = lib.mkOption {
       type = lib.types.package;
       internal = true;
-      description = "TorqOS Settings (ADR-045 2), built from the nixpkgs COSMIC comes from (flake.nix).";
+      description = "TorqOS Settings (ADR-045 2), built against the same COSMIC as the desktop (flake.nix).";
     };
     markdown = {
       enable = lib.mkOption {
@@ -98,33 +87,18 @@ in
     };
   };
 
-  # COSMIC's module from the newer nixpkgs sets `security.polkit.enablePkexecWrapper` (true), an option the
-  # release's polkit module does not have: it installs setuid pkexec whenever polkit is on. Declared here
-  # for that release only, and only as what it does: anything but true is refused.
-  options.security = lib.optionalAttrs (lib.versionOlder lib.trivial.release "26.11") {
-    polkit.enablePkexecWrapper = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      internal = true;
-      description = "On NixOS 26.05, pkexec is installed setuid whenever polkit is on; this cannot change it.";
-    };
-  };
-
   config = lib.mkIf cfg.enable {
-    assertions = lib.optional (lib.versionOlder lib.trivial.release "26.11") {
-      assertion = config.security.polkit.enablePkexecWrapper;
-      message = "security.polkit.enablePkexecWrapper = false has no effect on NixOS 26.05: pkexec is installed with polkit.";
-    } ++ [{
+    assertions = [{
       # A custom COSMIC feature never turns on the machine's compiling COSMIC by itself (ADR-054).
       assertion = cfg.touchpadGestures -> cfg.customCompile;
       message = "torq desktop touchpadGestures changes COSMIC's compositor, which this machine then compiles itself at almost every update: turn that on first, `set torq desktop customCompile true`.";
     }];
-    nixpkgs.overlays = [ (_: _: lib.genAttrs fromCosmic (n: cosmicPkgs.${n}) // lib.optionalAttrs (cfg.customCompile && cfg.touchpadGestures) {
+    nixpkgs.overlays = lib.optional (cfg.customCompile && cfg.touchpadGestures) (_final: prev: {
       # Touchpad gestures COSMIC leaves to do: three fingers up for the workspace overview (down closes it),
       # down for the window switcher, four fingers pinched in for the app library. In the compositor, which
       # has the touchpad already, so no program needs the `input` group (it reads every keyboard too, the
       # owner's password with it). Built here, not taken from the cache; checked again at each COSMIC bump.
-      cosmic-comp = cosmicPkgs.cosmic-comp.overrideAttrs (old: {
+      cosmic-comp = prev.cosmic-comp.overrideAttrs (old: {
         patches = (old.patches or [ ]) ++ [ ./cosmic/cosmic-comp-gestures.patch ];
         # Built on the machine itself, a laptop as often as not: upstream's whole-program optimisation (`lto =
         # "fat"`, for its own build servers) with every core froze one with 22 GB until a reboot, twice. Thin
@@ -134,9 +108,7 @@ in
           if [ "$NIX_BUILD_CORES" -eq 0 ] || [ "$NIX_BUILD_CORES" -gt 8 ]; then NIX_BUILD_CORES=8; fi
         '';
       });
-    }) ];
-    # The graphics driver from the same nixpkgs: COSMIC's compositor and the driver it loads must be one Mesa.
-    hardware.graphics.package = cosmicPkgs.mesa;
+    });
 
     # COSMIC, and only COSMIC (ADR-045), through NixOS's own modules at the version nixpkgs pins. They
     # bring the compositor, the panel and its applets, COSMIC's own terminal, files, editor, launcher

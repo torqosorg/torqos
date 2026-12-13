@@ -83,17 +83,15 @@ in
       lib.replaceStrings [ fastfetchLogo ] [ "${share}/torqos-logo-ascii-fastfetch.txt" ] fastfetch;
   } (lib.mkIf config.torq.shell.sshGreeting (
     let
-      # fastfetch without its optional libraries (13 MB, not 190): what the greeting shows needs none.
-      # Its program alone, copied from NixOS's build (nothing compiled here) and wrapped as NixOS's
-      # package wraps it: the package's shell completions run Python, which would bring all of it
-      # (ADR-032, amended), for a greeting that is never completed. The program's one reference to
-      # its own package (`etc/`, where it would look for a system-wide configuration) is cut: it is
-      # always given its configuration.
-      ff = pkgs.fastfetch.minimal;
-      fastfetch = "${pkgs.runCommand "fastfetch-greeting" { nativeBuildInputs = [ pkgs.makeWrapper pkgs.removeReferencesTo ]; } ''
-        install -Dm755 ${ff}/bin/.fastfetch-wrapped $out/libexec/fastfetch
-        remove-references-to -t ${ff} $out/libexec/fastfetch
-        makeWrapper $out/libexec/fastfetch $out/bin/fastfetch --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath (map (p: p.out or p) ff.buildInputs)}
+      # Its program alone, copied from NixOS's unwrapped build (nothing compiled here): the wrapper
+      # around it carries optional libraries and shell completions that run Python, which a greeting
+      # never completes (ADR-032, amended); what it shows needs neither. Its one reference to its own
+      # package (`etc/`, where it would look for a system-wide configuration) is cut: it is always
+      # given its configuration.
+      ff = pkgs.fastfetch-unwrapped;
+      fastfetch = "${pkgs.runCommand "fastfetch-greeting" { nativeBuildInputs = [ pkgs.removeReferencesTo ]; } ''
+        install -Dm755 ${ff}/bin/fastfetch $out/bin/fastfetch
+        remove-references-to -t ${ff} $out/bin/fastfetch
       ''}/bin/fastfetch";
       greet = ''
         if [ -n "$SSH_CONNECTION" ] && [ -t 0 ] && [ -t 1 ] && [ ! -e "$HOME/.hushlogin" ]; then

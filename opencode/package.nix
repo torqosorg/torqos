@@ -2,10 +2,10 @@
 # its hash, not built here. People run their own opencode in their own accounts (ADR-064); this one is for the
 # projects' micro-VMs alone.
 
-# Why not nixpkgs' opencode (1.15.10 in nixos-26.05, built from source): it does not start on a processor without
-# AVX2 — not even `opencode --version` (SIGILL; the check host's Xeon E5-2690 has AVX and no AVX2). Its runtime,
-# bun, is built for AVX2 by default. Upstream releases a "baseline" build for such processors, and that is the
-# one taken here: it runs on every x86_64 processor TorqOS runs on, with or without AVX2.
+# Why not nixpkgs' opencode (built from source): it does not start on a processor without AVX2 — not even
+# `opencode --version` (SIGILL; the check host's Xeon E5-2690 has AVX and no AVX2). Its runtime, bun, is built
+# for AVX2 by default. Upstream releases a "baseline" build for such processors, and that is the one taken here:
+# it runs on every x86_64 processor TorqOS runs on, with or without AVX2.
 #
 # What it is: one program, bun with opencode's code inside it (`bun build --compile`), linked against glibc
 # alone. Its interpreter and library path are set to this system's glibc (autoPatchelfHook); it is never

@@ -1,5 +1,5 @@
-# TorqOS Settings (ADR-045 2), built as COSMIC's own applications are (libcosmicAppHook), from the nixpkgs
-# the desktop's COSMIC comes from (flake.nix, `nixpkgs-cosmic`).
+# TorqOS Settings (ADR-045 2), built as COSMIC's own applications are (libcosmicAppHook), against the
+# COSMIC the desktop has (the flake's one nixpkgs).
 { lib, rustPlatform, libcosmicAppHook, pkg-config, makeDesktopItem, copyDesktopItems, cosmic-panel, openssh }:
 
 rustPlatform.buildRustPackage {

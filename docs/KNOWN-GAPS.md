@@ -458,9 +458,28 @@ credential lives; the broker checking the `path:` rule itself; the threat table'
 Its §5 lists claims without a test.
 
 ## Security defaults that are not real yet
-6. **`lockdown=integrity` does nothing:** the kernel command line has it, but the lockdown LSM is
-   not active (`/sys/kernel/security/lsm` = `capability,landlock,yama,bpf,ima`). Module signing
-   is not built into the kernel either, so "signed modules only" (SECURITY-MODEL.md) is not true.
+6. **`lockdown=integrity` now enforces module signatures; its other restrictions are not measured.**
+   With nixpkgs of 2026-12 (`CONFIG_MODULE_SIG`, modules signed, a keyring trusting them) and the
+   certificate-carrying boot image (`modules/security.nix`), an unsigned module is refused: seen in a VM
+   (`checks.strict`, `checks.boot` failed on an initrd that could load no signed module, then passed).
+   `/sys/kernel/security/lsm` still does not list lockdown — it is not an LSM — and what lockdown's
+   other restrictions (kexec, `/dev/mem`, debugfs, …) do on this kernel has not been gone through.
+   "Signed modules only" (SECURITY-MODEL.md) is true for the initrd's and the system's modules; an
+   out-of-tree module TorqOS does not ship is not.
+6a. **With lockdown on, TorqOS forces the boot kernel to nixpkgs' default, rebuilt** (`dfb2495`,
+   2026-12-12). `modules/security.nix` sets `boot.kernelPackages` with `lib.mkForce` to
+   `pkgs.linuxPackages`' kernel rebuilt as the image that trusts its signed module certificates, for
+   nixpkgs of 2026-12 (`CONFIG_MODULE_SIG`; without that image the initrd could load no module, see 6).
+   A configuration that chooses another kernel (`boot.kernelPackages = pkgs.linuxPackages_latest`, a
+   vendor kernel) is **overridden silently** while `torq.security.lockdown` is anything but `none`:
+   its definition has a lower priority and nothing warns. Today the ways to get another kernel are
+   `torq.security.lockdown = "none"` (which gives up the signed-module enforcement this image exists
+   for), or waiting for the rebuild to be made per kernel (not built: the image would have to be
+   made from the chosen build's module tree, as `dfb2495` does for the default). No warning is raised
+   for a lower-priority definition because the module system does not expose one cleanly:
+   `definitionsWithLocations` gives a definition's file and value but not its priority, and
+   `highestPrio` is the force's own (50). The open proof is the first boot on real hardware (the
+   owner's laptop); the VM tests (`strict`, `boot`, `image`) boot the image and load its modules.
 
 ## Upstreams (ADR-039)
 6zv. **`cache.nixos.org` and `github.com/NixOS/nixpkgs` are a bet, not a right.** Every machine
@@ -515,7 +534,7 @@ Its §5 lists claims without a test.
 6zzj. **A lock-only change can replace the nixpkgs TorqOS builds with, unsigned** (the second review of
    work/release-alias, 2026-11-12; open, and as old as the releases: 0.3.2 and 0.4.0-rc1 have it too). What the
    release key signs is TorqOS's own tree. The machine's lock also pins the inputs TorqOS takes (`nixpkgs`, which the
-   machine follows as `nixpkgs.follows = "torq/nixpkgs"`, and `nixpkgs-cosmic`), and a change to those nodes, or to
+   machine follows as `nixpkgs.follows = "torq/nixpkgs"`), and a change to those nodes, or to
    the `torq` node's `inputs`, is checked only for its hash (the rev fetched again), never for where it comes from.
    Shown with Nix on 2026-11-12: with `torq` at its locked commit and `flake.nix` as it was, a lock whose `nixpkgs`
    node's `locked` alone is rewritten builds the other nixpkgs. So the source reads as the releases and TorqOS's
@@ -526,14 +545,29 @@ Its §5 lists claims without a test.
    `torq` (its `inputs`, and what the machine follows from it) to be what that lock pins. A change to them is allowed
    only as the declared `request system update all`, and only from the same `original` (the same nixpkgs branch on
    GitHub), the address checked as the releases' is.
+6zzze. **Following nixos-unstable: a breakage arrives at a bump, not at a release** (the owner's decision,
+   2026-12-12; ADR-045's last amendment). TorqOS takes the newest nixpkgs every week, so what a release's six months
+   of testing used to catch is now between two weekly bumps. The gates catch what a check covers: every check
+   evaluates, the packages build, the VM tests boot (the kernel, systemd, btrfs and quotas included), and each Rust
+   crate's tests pass under the new rustc. What no check covers can still break on a machine that takes the bump:
+   a desktop's look or COSMIC's settings keys (the VM boots a session but cannot judge smoothness), a program's
+   behaviour that a test does not run, a pinned upstream source whose hash a new nixpkgs makes stale, a package
+   renamed in nixpkgs that a person's own `packages.json` names. A machine takes a bump only through its
+   configuration, ledgered and reversible, and a bump is a pull request a person merges after its tests; the cost of
+   following unstable is the next bump's work, not a lost machine. The pins that stay put: `system.stateVersion`
+   (26.05), the local-model catalogue, opencode, and Claude Code's manifest — a bump that changes what they build
+   against is fixed then, not silently. Unstable is also not a stable channel's guarantee: the branch can carry a
+   regression for a day or two (nixpkgs reverts what is caught), so a bump's tests passing says what TorqOS checks,
+   not that nothing upstream is broken.
 
 ## Desktop (off in the base; the torqos-desktop configuration's, ADR-034, M4)
 7. ~~niri runs its stock config.~~ Moot: the desktop is COSMIC (ADR-045); `modules/desktop.nix`
    still carries niri until M4 rewrites it.
 8. ~~Template hard-codes user `casey`.~~ Fixed: `torq user` (nixos/torq.json) is the one place
    (asserted set and well-formed); per-user apps are `users/<name>/packages.json`.
-9. **An applet a signal ends is started again by the panel, through a wrapper; the wrapper itself is not** (2026-11-10;
-   rewritten 2026-11-13, built; the VM subtest in `tests/desktop.nix` passed in the full check of 2026-11-14). COSMIC 1.11's panel starts an applet again only after an exit with a
+9. **An applet a signal ends is started again by the panel, through a wrapper — and, since COSMIC 1.12, the
+   wrapper itself too** (2026-11-10; rewritten 2026-11-13, built; the VM subtest in `tests/desktop.nix` passed in
+   the full check of 2026-11-14; the wrapper's own death is a start again since 2026-12-12). COSMIC 1.11's panel starts an applet again only after an exit with a
    code, never one a signal ended (an abort, a segfault, a kill). Read in the source (cosmic-panel 1.11.0
    `space/wrapper_space.rs`, launch-pad `5b516ee`): launch-pad gives the panel's `on_exit` the exit code, None for a
    death by a signal, and the panel restarts only `is_restarting && err_code.is_some()`, else stops the process; no
@@ -543,10 +577,12 @@ Its §5 lists claims without a test.
    line is `torq-applet-run torq-applet`; the applet's own stays `torq-applet`. Descriptors (the panel's Wayland socket
    among them) and the environment pass to the child untouched; a Wayland socket is new at each start, which is why
    the panel, not the wrapper, must start it again. What this does not cover:
-   - **The wrapper itself killed by a signal** is the old gap: the panel does not start it again. The applet goes with
-     it (it asks the kernel for a SIGTERM when its parent dies, `app::with_wrapper`), and TorqOS is gone from the panel,
-     and the approval dialog's restart after polkit is replaced with it, until the panel restarts or the person logs in
-     again. `tests/desktop.nix` asserts this, so a COSMIC that changes it shows.
+   - **The wrapper itself killed by a signal: no longer a gap.** COSMIC 1.11's panel did not start a process a
+     signal ended again, so the wrapper's death took TorqOS (and the approval dialog's restart after polkit) out of
+     the panel until it restarted or the person logged in. COSMIC 1.12's panel starts it again (seen in
+     `tests/desktop.nix` on 2026-12-12: the applet comes back after the wrapper's SIGKILL, and the test now asserts
+     that). The applet still goes with the wrapper (it asks the kernel for a signal when its parent dies,
+     `app::with_wrapper`).
    - **A stop by the panel** (an applet taken out of it) is a SIGTERM to the wrapper alone, then a SIGKILL if it takes
      longer than the panel's timeout; the wrapper has no handler, so it ends at once, and the applet by the signal it
      asked for. launch-pad passes `is_restarting = false` on that path, so nothing is started again (read, not run).
@@ -562,7 +598,7 @@ Its §5 lists claims without a test.
      was about); one in a library task (tokio's, zbus's executor, iced's SVG drawing) is caught by that library, which
      carries on, as it means to: ending the whole applet on any panic was tried and dropped for that reason.
    - **Not run on a real machine, or for the panel's stop path:** the wrapper has been tested as functions and as a child of the test (`app::wrapper_tests`: the exit
-     mapping, a descriptor passing, the allow-list), and, in `tests/desktop.nix` (passed in the full check of 2026-11-14), started by COSMIC's panel as the applet's Exec, restarted after KILL, SEGV and TERM of the applet, and not restarted after the wrapper's own death. The parent-death
+     mapping, a descriptor passing, the allow-list), and, in `tests/desktop.nix` (passed in the full check of 2026-11-14; with COSMIC 1.12 the wrapper's own death is a start again, 2026-12-12), started by COSMIC's panel as the applet's Exec, restarted after KILL, SEGV and TERM of the applet and after the wrapper's SIGKILL. The parent-death
      signal is seen only as the applet going when the wrapper is killed; the stop path is reasoned from the sources. torqcli's own retry (cli/src/run.rs, `NO_APPROVAL_AGENT`)
      still starts the dialog again for a terminal's command.
 10. **Desktop VM tests on .52 (nested ESXi, software rendering).** COSMIC's launcher, app library and portal panic
@@ -641,10 +677,11 @@ Its §5 lists claims without a test.
    component only takes what is left; 2000 planted one-file components, 16 files of `MAX_VALUE` (exactly
    `MAX_TOTAL`) and a flood under every known name all leave each known component's settings kept. Still
    open: a program writing under a known name is saved as COSMIC's (up to an equal turn); a COSMIC component
-   missing from the list is kept only while room is left. `scripts/bump-cosmic` now checks the list against the
-   `share/cosmic` directories of the pinned packages (test `the_known_components_cover_those_cosmic_ships_defaults_for`,
-   cache-only fetch, a loud warning when nothing can be fetched), but only the few components that ship defaults
-   appear there; the rest are found from a running session and added by hand
+   missing from the list is kept only while room is left. The list can be checked against the `share/cosmic`
+   directories of the pinned packages by setting `TORQ_COSMIC_SHARE` and running the test
+   `the_known_components_cover_those_cosmic_ships_defaults_for` (as `scripts/bump-cosmic` did while there was a
+   separate COSMIC nixpkgs; since 2026-12-12 the bump is a person's to run it after), but only the few components
+   that ship defaults appear there; the rest are found from a running session and added by hand
    (2026-11-14).
 6zzb. **COSMIC's own settings can be personal, and the saved desktop is readable by every account** (6r; the
    review of work/autosave). Kept on purpose, as the person's desktop, but not harmless: the wallpaper's path

@@ -21,6 +21,9 @@ let
     };
     rules.account.torq-faillock = { order = 10900; control = "required"; modulePath = faillock; args = [ "dir=${faillockDir}" ]; };
   };
+  # The kernel build TorqOS's boot image is made from (the config below). Lazy: a machine with lockdown
+  # off never reads it.
+  kernelPlain = pkgs.linuxPackages.kernel;
   # Each /etc entry whose name or target climbs, is empty, or lands in torq/ under another name.
   etcAstray = lib.attrNames (lib.filterAttrs (name: e:
     let
@@ -110,6 +113,35 @@ in
 
     (lib.mkIf (cfg.lockdown != "none") {
       boot.kernelParams = [ "lockdown=${cfg.lockdown}" ];
+      # Lockdown refuses an unsigned module. nixpkgs' kernel signs its modules, but its keyring trusts their
+      # certificates only in the image rebuilt with them (nixpkgs' own kernel-module-verification test); the
+      # plain image trusts none, so the initrd could not load the disk's driver and a machine would not boot
+      # (`CONFIG_MODULE_SIG`, nixpkgs unstable since 2026-12). So the kernel a boot uses *is* that rebuilt
+      # image — a relink of the same kernel (its modules and their certificates are already built), not a
+      # compile of it — with the plain build's module tree as its `modules` output (NixOS takes the tree
+      # from there) and everything else NixOS asks of it. `override` keeps NixOS's own kernel arguments
+      # (randstruct's seed, patches, features): it rebuilds the image over the kernel those produce.
+      boot.kernelPackages = let
+        built = pkgs.linuxPackages;
+        modulesOf = k: lib.getOutput "modules" k;
+        imageOf = k: (built.rebuildImage.override { kernel = k; }) { modulesTree = modulesOf k; };
+        wrap = k: (imageOf k).overrideAttrs (old: {
+          outputs = (old.outputs or [ "out" ]) ++ [ "modules" ];
+          postInstall = (old.postInstall or "") + ''
+            mkdir -p "$modules"
+            ln -s ${modulesOf k} "$modules"
+          '';
+          # Everything NixOS or an out-of-tree module asks the kernel package for, from the build it is
+          # an image of; the derivation's own paths, outputs and name stay the image's.
+          passthru = (old.passthru or { }) // builtins.removeAttrs k [
+            "outPath" "drvPath" "outputs" "name" "meta" "override" "overrideAttrs" "passthru"
+          ] // {
+            modules = modulesOf k;
+            override = f: wrap (k.override f);
+          };
+        });
+      in
+        lib.mkForce (built.extend (_final: _prev: { kernel = wrap kernelPlain; }));
     })
 
     (lib.mkIf cfg.hardening.enable {

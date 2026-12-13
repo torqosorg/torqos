@@ -820,8 +820,8 @@ mod tests {
     }
 
     /// Every component COSMIC ships default settings for (a directory under `share/cosmic`) is in the list. The
-    /// directory is `$TORQ_COSMIC_SHARE` (`scripts/bump-cosmic` points it at the pinned packages'), else the
-    /// installed system's; skipped when neither exists. It is a subset check: a component with no shipped defaults
+    /// directory is `$TORQ_COSMIC_SHARE` (point it at the COSMIC packages' `share/cosmic` when checking a bump), else
+    /// the installed system's; skipped when neither exists. It is a subset check: a component with no shipped defaults
     /// (most of them) is only known from a session, so the list still needs hand additions.
     #[test]
     fn the_known_components_cover_those_cosmic_ships_defaults_for() {
