@@ -27,13 +27,13 @@ fn title(s: &Session) -> String {
     }
 }
 
-/// One line: the id's first eight characters, the title, whether it is being answered, its questions and when it
-/// was last spoken in. `*` marks the current one.
+/// One line: the id (whole: the first eight characters are not unique within one second), the title, whether it
+/// is being answered, its questions and when it was last spoken in. `*` marks the current one.
 fn line(s: &Session, current: bool, now: u64) -> String {
-    let id: String = s.id.chars().take(8).collect();
     format!(
-        "  {} {id:<8}  {}{}  {} question{} · {}",
+        "  {} {}  {}{}  {} question{} · {}",
         if current { "*" } else { " " },
+        s.id,
         title(s),
         if s.running { " (working)" } else { "" },
         s.questions,
@@ -96,8 +96,8 @@ mod tests {
         let out = shown_at(&list, 50, now);
         assert!(out.starts_with("Your agent keeps at most 50 conversations (`torq.agent.sessions.max`)"), "{out}");
         assert!(out.contains("Older conversations removed (2 kept)."), "{out}");
-        assert!(out.contains("* torq-176  Wi-Fi drops (working)  2 questions · 1m ago"), "{out}");
-        assert!(out.contains("    torq-176  A new conversation  0 questions · 1d ago"), "{out}");
+        assert!(out.contains("* torq-1765500000-2  Wi-Fi drops (working)  2 questions · 1m ago"), "{out}");
+        assert!(out.contains("  torq-1765400000-1  A new conversation  0 questions · 1d ago"), "{out}");
         assert_eq!(out.lines().filter(|l| l.starts_with("  ")).count(), 2);
 
         // Past a week, the date; the current one is still the marked one.
