@@ -5090,6 +5090,7 @@ version = "0.3.2"
 dependencies = [
  "anyhow",
  "libcosmic",
+ "notify",
  "serde",
  "torq",
  "zbus",

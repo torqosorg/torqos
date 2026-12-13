@@ -17,7 +17,7 @@ rustPlatform.buildRustPackage {
   # libcosmic and its own git dependencies, each at the revision Cargo.lock names, vendored as nixpkgs does
   # COSMIC's own applications (two git sources give crates of one name and version, which cargoLock refuses).
   # Changing Cargo.lock changes this hash: build once, and take the one Nix reports.
-  cargoHash = "sha256-2HB6RQ6xQUhqhXZgclD9BFWDthVVKGJj13JjHf8lg60=";
+  cargoHash = "sha256-RljWaSXiuZwIcaR7CNe9aNbihy+BjsXqMXi2pJPJ51s=";
 
   nativeBuildInputs = [ pkg-config libcosmicAppHook copyDesktopItems ];
 
@@ -116,6 +116,26 @@ rustPlatform.buildRustPackage {
       categories = [ "Settings" "System" ];
       keywords = [ "torq" "configuration" "history" "ledger" "rollback" ];
       startupWMClass = "org.torqos.Settings";
+    })
+    # Markdown documents (ADR-066): a person's `.md` opens here by default on a desktop
+    # (modules/desktop.nix, `torq.desktop.markdown.enable`). Quick Look is the action COSMIC Files
+    # runs with the file; its own Space is a gallery, and its previewer has no hook (ADR-066).
+    (makeDesktopItem {
+      name = "org.torqos.Markdown";
+      desktopName = "TorqOS Markdown";
+      comment = "Read Markdown files: formatted, links and images, live reload";
+      exec = "torq-markdown %F";
+      icon = "x-office-document";
+      mimeTypes = [ "text/markdown" "text/x-markdown" ];
+      categories = [ "Utility" "TextTools" ];
+      keywords = [ "markdown" "md" "document" "read" "preview" "quick look" ];
+      startupWMClass = "org.torqos.Markdown";
+      actions = {
+        QuickLook = {
+          name = "Quick Look";
+          exec = "torq-markdown --peek %f";
+        };
+      };
     })
   ];
 

@@ -143,7 +143,7 @@ impl Applet {
                 answer = answer.push(widget::text::caption(crate::agentkit::AGENTS_WORDS));
                 let at = self.talk.turns().count().saturating_sub(1);
                 let drawn: Element<'_, Message> = match self.markdown.items(at) {
-                    Some(items) if !items.is_empty() => markdown::answer(items).map(Message::Link).into(),
+                    Some(items) if !items.is_empty() => markdown::document(items, markdown::settings(14), |_| None).map(Message::Link).into(),
                     _ => widget::text::body(conversation::shown(&t.answer, SHOWN)).width(Length::Fill).into(),
                 };
                 answer = answer.push(drawn);
