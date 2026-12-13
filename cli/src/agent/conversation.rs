@@ -108,7 +108,7 @@ impl Conversation {
                     _ => Ended::Failed,
                 }
             }
-            Event::Status { .. } | Event::Forgotten | Event::FileRequest { .. } => {}
+            Event::Status { .. } | Event::Forgotten | Event::FileRequest { .. } | Event::Sessions { .. } => {}
         }
     }
 

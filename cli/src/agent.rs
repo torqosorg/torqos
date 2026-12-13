@@ -720,7 +720,7 @@ fn show(e: torq_wire::agent::Event, error_ends: bool, failed: &mut bool, open: &
             writeln!(out, "{FORGOTTEN}")?;
             return Ok(Some(0));
         }
-        Event::Status { .. } | Event::FileRequest { .. } => {}
+        Event::Status { .. } | Event::FileRequest { .. } | Event::Sessions { .. } => {}
     }
     Ok(None)
 }
