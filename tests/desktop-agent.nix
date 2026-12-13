@@ -123,13 +123,14 @@ pkgs.testers.runNixOSTest {
         in_session(f"torqcli request system agent rename {second} 'A desktop test'")
         listed = in_session("torqcli show system agent sessions")
         assert f"* {second}" in listed and "A desktop test" in listed and "1 question" in listed, listed
-        # The proxy's record groups what was asked by conversation: both ids are in it (the naming call too).
+        # The proxy's record groups what was asked by conversation: the asked-in one is in it, its naming call
+        # too; the empty one it replaced was never asked in.
         seen = set()
         for line in machine.succeed("cat /var/lib/torq-model-proxy/alice/*.jsonl 2>/dev/null || true").splitlines():
             r = json.loads(line)
             if r.get("kind") == "request" and r.get("session"):
                 seen.add(r["session"])
-        assert {first, second} <= seen, seen
+        assert second in seen, seen
         assert "deleted" in in_session(f"torqcli request system agent delete {first}")
         listed = in_session("torqcli show system agent sessions")
         assert first not in listed and second in listed, listed
