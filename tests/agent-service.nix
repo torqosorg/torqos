@@ -613,13 +613,14 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a command cannot stop the service, nor change the conversation it keeps; the service answers after"):
         main = prop("MainPID")
-        out, _ = ask(f"run: echo parent=$PPID; kill -STOP $PPID; echo stop=$?; kill -STOP {main}; echo stop2=$?; echo MARK$((1+1))ED > {mem}/history.json; echo write=$?; echo MARK$((1+1))ED > {mem}/planted; echo new=$?")
+        current = machine.succeed(f"cat {mem}/current").strip()
+        out, _ = ask(f"run: echo parent=$PPID; kill -STOP $PPID; echo stop=$?; kill -STOP {main}; echo stop2=$?; echo MARK$((1+1))ED > {mem}/sessions/{current}.json; echo write=$?; echo MARK$((1+1))ED > {mem}/planted; echo new=$?")
         assert f"parent={main}" in out, out
         assert re.search(r"^stop=[1-9]", out, re.M) and re.search(r"^stop2=[1-9]", out, re.M), out
         assert re.search(r"^write=[1-9]", out, re.M) and re.search(r"^new=[1-9]", out, re.M), out
         assert machine.succeed(f"grep State: /proc/{main}/status").split()[1] != "T", "the service was stopped"
         machine.fail(f"test -e {mem}/planted")
-        kept = machine.succeed(f"cat {mem}/history.json")
+        kept = machine.succeed(f"cat {mem}/sessions/{current}.json")
         assert "MARK2ED" not in kept and json.loads(kept)["questions"] > 0, kept
         answers("hello", "Hello alice.")
         # What a command leaves running is ended after it, not left in the unit.
