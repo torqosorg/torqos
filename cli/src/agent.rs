@@ -29,6 +29,7 @@ pub mod handoff;
 pub mod instructions;
 pub mod launcher;
 pub mod projects;
+pub mod sessions;
 pub mod setup;
 /// What the agent says, as its service streams it (torq-wire's, for the programs built on this library).
 pub use torq_wire::agent::{Event, Request};
@@ -395,31 +396,58 @@ pub(crate) fn shared_line(dir: &Path, agent: &str) -> String {
     format!("Shared with your agent ({agent}): {} — it can now read and change what is in this folder, and nothing else of yours. To take that back: setfacl -R -P -x u:{agent},d:u:{agent} -- {}", dir.display(), dir.display())
 }
 
-/// What `torq ask` was asked: a question for the person's agent, or to forget the conversation.
+/// What `torq ask` was asked: a question for the person's agent in one of its conversations, a new one,
+/// or to forget the current one.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Asked {
-    Question(String),
+    Question { text: String, session: Option<String>, new: bool },
     Forget,
     /// No words: the question is one line read from standard input, so it needs no quoting.
-    FromInput,
+    FromInput { session: Option<String>, new: bool },
 }
 
-const ASK_USAGE: &str = "usage: torq ask \"<question>\" | torq ask (then type the question) | torq ask --forget — e.g. torq ask \"why is my wifi flaky?\"";
+const ASK_USAGE: &str = "usage: torq ask \"<question>\" | torq ask (then type the question) | torq ask [--session <id> | --new] \"<question>\" | torq ask --forget — e.g. torq ask \"why is my wifi flaky?\"";
 
-/// `ask "<question>"`, `ask -- <words…>`, `ask --forget`, or `ask` alone (the question from standard input).
+/// `ask "<question>"`, `ask -- <words…>`, `ask [--session <id> | --new] …`, `ask --forget`, or `ask` alone
+/// (the question from standard input). The conversation is the person's current one, whichever program asked
+/// last: `--session` or `--new` choose another first (ADR-066).
 pub(crate) fn parse_ask(args: &[String]) -> Result<Asked> {
-    let words = match args {
-        [] => return Ok(Asked::FromInput),
-        [f] if f == "--forget" => return Ok(Asked::Forget),
-        [d, rest @ ..] if d == "--" => rest,
-        [first, ..] if first.starts_with('-') => bail!("unknown option {first}\n{ASK_USAGE}"),
-        rest => rest,
-    };
-    let q = words.join(" ");
-    if q.trim().is_empty() {
-        bail!("{ASK_USAGE}");
+    let (mut session, mut new) = (None, false);
+    let mut at = 0;
+    while at < args.len() {
+        match args[at].as_str() {
+            "--" => {
+                at += 1;
+                break;
+            }
+            "--forget" if args.len() == 1 => return Ok(Asked::Forget),
+            "--new" => {
+                if session.is_some() {
+                    bail!("--new and --session are two conversations: give one\n{ASK_USAGE}");
+                }
+                new = true;
+                at += 1;
+            }
+            "--session" => {
+                if new {
+                    bail!("--new and --session are two conversations: give one\n{ASK_USAGE}");
+                }
+                let Some(id) = args.get(at + 1) else { bail!("--session needs a conversation's id\n{ASK_USAGE}") };
+                session = Some(id.clone());
+                at += 2;
+            }
+            word if word.starts_with('-') => bail!("unknown option {word}\n{ASK_USAGE}"),
+            _ => break,
+        }
     }
-    Ok(Asked::Question(q))
+    let text = args[at..].join(" ");
+    if text.trim().is_empty() {
+        if session.is_none() && !new {
+            return Ok(Asked::FromInput { session: None, new: false });
+        }
+        return Ok(Asked::FromInput { session, new });
+    }
+    Ok(Asked::Question { text, session, new })
 }
 
 /// One line read as the question (`ask` alone): whatever it holds, no shell reads it. At most 8 KiB: a longer
@@ -734,7 +762,7 @@ pub(crate) fn ask(args: &[String]) -> Result<i32> {
     use torq_wire::agent::Event;
     let asked = parse_ask(args)?;
     let agent = client::Client::mine()?;
-    let text = match asked {
+    let (text, session, new) = match asked {
         Asked::Forget => {
             return match agent.forget() {
                 Ok(()) => show(Event::Forgotten, true, &mut false, &mut false, &looked_up, &mut std::io::stdout(), &mut std::io::stderr()).map(|c| c.unwrap_or(0)).map_err(Into::into),
@@ -742,15 +770,21 @@ pub(crate) fn ask(args: &[String]) -> Result<i32> {
                 Err(e) => Err(e.into()),
             };
         }
-        Asked::Question(text) => text,
-        Asked::FromInput => {
+        Asked::Question { text, session, new } => (text, session, new),
+        Asked::FromInput { session, new } => {
             use std::io::IsTerminal;
             if std::io::stdin().is_terminal() {
                 eprint!("Ask your agent: ");
             }
-            question_from(&mut std::io::stdin().lock())?
+            (question_from(&mut std::io::stdin().lock())?, session, new)
         }
     };
+    if new {
+        agent.new_session()?;
+    }
+    if let Some(id) = &session {
+        agent.select(id)?;
+    }
     // Held before any thread starts (a thread started earlier would take them, and end with the terminal raw), and
     // only now: at the question's prompt, Ctrl-C ends torq ask as it always does. Until the key thread reads them (just
     // below) they are held unread for as long as agent.ask takes to return its stream: bounded, its connect and its
@@ -838,6 +872,21 @@ mod tests {
         assert!(parse(&a("run --share")).is_err());
         assert!(parse(&a("run --shar /x")).is_err(), "no other option");
         assert!(parse(&a("start")).is_err());
+    }
+
+    /// Which conversation `torq ask` asks in: the current one by default, another with `--session`, a new one
+    /// with `--new`. The two together are refused; after `--`, nothing is an option (ADR-066).
+    #[test]
+    fn which_conversation_ask_is_in() {
+        assert_eq!(parse_ask(&a("--new q")).unwrap(), Asked::Question { text: "q".into(), session: None, new: true });
+        assert_eq!(parse_ask(&a("--session torq-1-1 why?")).unwrap(), Asked::Question { text: "why?".into(), session: Some("torq-1-1".into()), new: false });
+        assert_eq!(parse_ask(&a("--new")).unwrap(), Asked::FromInput { session: None, new: true });
+        assert_eq!(parse_ask(&[]).unwrap(), Asked::FromInput { session: None, new: false });
+        assert_eq!(parse_ask(&a("-- q --with -dashes")).unwrap(), Asked::Question { text: "q --with -dashes".into(), session: None, new: false });
+        assert_eq!(parse_ask(&a("--forget")).unwrap(), Asked::Forget);
+        for bad in ["--new --session x q", "--session", "--frog"] {
+            assert!(parse_ask(&a(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -941,15 +990,15 @@ mod tests {
 
     #[test]
     fn what_torq_ask_is_asked() {
-        assert_eq!(parse_ask(&a("why is it slow?")).unwrap(), Asked::Question("why is it slow?".into()));
+        assert_eq!(parse_ask(&a("why is it slow?")).unwrap(), Asked::Question { text: "why is it slow?".into(), session: None, new: false });
         assert_eq!(parse_ask(&a("--forget")).unwrap(), Asked::Forget);
-        assert_eq!(parse_ask(&a("-- --forget me")).unwrap(), Asked::Question("--forget me".into()), "after --, words");
-        assert_eq!(parse_ask(&a("forget --forget")).unwrap(), Asked::Question("forget --forget".into()));
-        assert_eq!(parse_ask(&[]).unwrap(), Asked::FromInput, "no words: the question from standard input");
+        assert_eq!(parse_ask(&a("-- --forget me")).unwrap(), Asked::Question { text: "--forget me".into(), session: None, new: false }, "after --, words");
+        assert_eq!(parse_ask(&a("forget --forget")).unwrap(), Asked::Question { text: "forget --forget".into(), session: None, new: false });
+        assert_eq!(parse_ask(&[]).unwrap(), Asked::FromInput { session: None, new: false }, "no words: the question from standard input");
         let mut typed = std::io::Cursor::new("why is my wifi slow? it's $HOME * \"odd\"\nnext line\n");
         assert_eq!(question_from(&mut typed).unwrap(), "why is my wifi slow? it's $HOME * \"odd\"", "one line, as typed");
         assert!(question_from(&mut std::io::Cursor::new("\n")).is_err(), "nothing typed");
-        for bad in ["--", "--stop", "-x why"] {
+        for bad in ["--stop", "-x why"] {
             assert!(parse_ask(&a(bad)).is_err(), "{bad:?}");
         }
         assert!(format!("{:#}", parse_ask(&a("--stop")).unwrap_err()).contains("unknown option --stop"));

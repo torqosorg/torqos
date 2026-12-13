@@ -80,6 +80,12 @@ pub fn of(person: &str) -> Home {
     }
 }
 
+/// The most conversations an agent keeps (`torq.agent.sessions.max`, 1 to 1000), as the configuration wrote
+/// it (`sessionsMax` in /etc/torq/agent-service.json); 50 when not said or out of bounds.
+pub fn sessions_max(tools: &str) -> usize {
+    serde_json::from_str::<serde_json::Value>(tools).ok().and_then(|v| v["sessionsMax"].as_u64()).filter(|n| (1..=1000).contains(n)).map_or(50, |n| n as usize)
+}
+
 /// How many days a conversation no one has touched is kept (`torq agent history days`, 1 to 365), as the
 /// configuration wrote it in `tools` (/etc/torq/agent-service.json's text, modules/agent.nix): the agent's service
 /// starts afresh past it, and the person's programs say it. Not said, not read, or out of bounds: 30, the
@@ -220,6 +226,16 @@ mod tests {
     }
 
     /// How long a conversation is kept, as the configuration wrote it; 30 where it says nothing, or nothing it may.
+    /// The most conversations kept, as the configuration wrote it; 50 where it says nothing, or nothing it may.
+    #[test]
+    fn sessions_max_as_written() {
+        assert_eq!(sessions_max(r#"{"sessionsMax":1}"#), 1);
+        assert_eq!(sessions_max(r#"{"sessionsMax":1000}"#), 1000);
+        for other in ["", "{}", r#"{"sessionsMax":0}"#, r#"{"sessionsMax":1001}"#, r#"{"sessionsMax":"50"}"#, r#"{"sessionsMax":-1}"#] {
+            assert_eq!(sessions_max(other), 50, "{other}");
+        }
+    }
+
     #[test]
     fn history_days_as_written() {
         assert_eq!(history_days(r#"{"tools":[],"historyDays":7}"#), 7);

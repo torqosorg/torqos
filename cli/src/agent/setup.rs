@@ -76,6 +76,11 @@ pub struct Setup {
     pub history_days: u32,
 }
 
+/// The most conversations an agent keeps (`torq.agent.sessions.max`), as the configuration wrote it.
+pub fn sessions_max() -> usize {
+    torq_wire::home::sessions_max(&std::fs::read_to_string(SERVICE_JSON).unwrap_or_default())
+}
+
 /// How long the agent keeps a conversation, in a line.
 pub fn history_line(days: u32) -> String {
     format!("A conversation untouched for {days} days is deleted (`torq agent history days`)")

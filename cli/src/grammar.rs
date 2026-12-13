@@ -289,7 +289,8 @@ static SHOW_SYSTEM: &[Node] = &[
     fixed("agent", "Your agent (torq-agent-<you>): what answers, its home and how full it is, how long it keeps a conversation", In::Op).whole(|_| Ok(Op::ShowAgent)).pipes(Pipes::Filters).then(&[fixed("activity", "What your agent asked its model, what it read and the sites it asked for, by day: from the model proxy's record, which only you (and root) can read", In::Op).whole(activity).pipes(Pipes::Filters).then(&[
         fixed("conversation", "One conversation in order: each question, each tool's name and what it returned, each answer", In::Op).then(&[value(Value::Conversation, "Its id, from show system agent activity (its first characters are enough)").whole(activity).pipes(Pipes::Filters)]),
         fixed("day", "One day's conversations and sites", In::Op).then(&[value(Value::Day, "The day: YYYY-MM-DD, in UTC as the record keeps them").whole(activity).pipes(Pipes::Filters)]),
-    ])]),
+    ]),
+    fixed("sessions", "The conversations your agent keeps, newest first: what each is called, how many questions, when last spoken in, and which is current", In::Op).whole(|_| Ok(Op::ShowAgentSessions)).pipes(Pipes::Filters)]),
     fixed("alarms", "Whether this machine is as its history says", In::Op).whole(|r| Ok(Op::ShowAlarms { display: r.display })).pipes(Pipes::Views(DETAIL)),
     fixed("backups", "The backups the configuration declares: whether each has its key, its snapshots, its last run", In::Op).whole(|_| Ok(Op::ShowBackups)).pipes(Pipes::Filters),
     fixed("commit", "The configurations so far, newest first", In::Op).whole(|r| Ok(Op::ShowCommits { display: r.display })).pipes(Pipes::Views(DETAIL)),
@@ -382,7 +383,13 @@ static REQUEST_SECRET: &[Node] = &[
 ];
 
 static REQUEST_SYSTEM: &[Node] = &[
-    fixed("agent", "Your agent (torq-agent-<you>): its conversation with you", In::Op).then(&[fixed("forget", "Delete your conversation with your agent (as torq ask --forget): your next question starts a new one", In::Op).whole(|_| Ok(Op::Request(Request::AgentForget)))]),
+    fixed("agent", "Your agent (torq-agent-<you>): its conversations with you", In::Op).then(&[
+        fixed("forget", "Delete the current conversation with your agent (as torq ask --forget): your next question starts a new one", In::Op).whole(|_| Ok(Op::Request(Request::AgentForget))),
+        fixed("new", "Start a new conversation and make it current (as torq ask --new)", In::Op).whole(|_| Ok(Op::Request(Request::AgentNew))),
+        fixed("session", "Make another conversation current (as torq ask --session <id>)", In::Op).then(&[value(Value::Conversation, "Its id, from show system agent sessions").whole(|r| Ok(Op::Request(Request::AgentSelect { id: r.value(Value::Conversation).unwrap_or_default().into() })))]),
+        fixed("rename", "Name a conversation: your words, which the model never overwrites", In::Op).then(&[value(Value::Conversation, "Its id, from show system agent sessions").then(&[node(Word::Terms, "The name, one line, up to 60 characters", In::Op).whole(|r| Ok(Op::Request(Request::AgentRename { id: r.value(Value::Conversation).unwrap_or_default().into(), title: r.terms.join(" ") })))])]),
+        fixed("delete", "Delete a conversation (the one being answered is stopped first; the window asks)", In::Op).then(&[value(Value::Conversation, "Its id, from show system agent sessions").whole(|r| Ok(Op::Request(Request::AgentDelete { id: r.value(Value::Conversation).unwrap_or_default().into() })))]),
+    ]),
     fixed("apply", "Apply a change someone else proposed (the agent's): it shows it and asks first", In::Op).then(&[value(Value::Change, "The proposal's number, from show system proposals").whole(|r| Ok(Op::Request(Request::Apply { proposal: r.value(Value::Change).map(|c| c.trim_start_matches('#')).unwrap_or_default().parse()? })))]),
     fixed("backup", "A backup the configuration declares (services restic backups)", In::Op).then(&[fixed("key", "Give its key, typed here: kept root's alone, outside the configuration, never in the ledger (it asks your password)", In::Op).then(&[value(Value::Backup, "The backup's name, from show system backups").whole(|r| Ok(Op::Request(Request::BackupKey { name: r.value(Value::Backup).unwrap_or_default().into() })))])]),
     fixed("decline", "Decline a waiting proposal: it is never applied after (your own folder's, or your agent's; anyone else's asks an administrator's password)", In::Op).then(&[value(Value::Change, "The proposal's number, from show system proposals").whole(|r| Ok(Op::Request(Request::Decline { proposal: r.value(Value::Change).map(|c| c.trim_start_matches('#')).unwrap_or_default().parse()? })))]),
