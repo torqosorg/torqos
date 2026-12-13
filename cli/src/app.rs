@@ -813,7 +813,7 @@ mod secret_tests {
         rule.actors = vec![AGENT.into()];
         rule.approve = Approve::WithoutAsking;
         let s = secret_of(crate::secrets::Listed { owner: Some("dev".into()), name: "gh".into(), has_value: true, rule: Some(rule) });
-        assert_eq!(s.said, "token, has a value; https to api.github.com, uploads.github.com; the agent too, approved without-asking [!! NEVER ASKS YOU]");
+        assert_eq!(s.said, "token, value: set; HTTPS: api.github.com, uploads.github.com; agent: yes, never ask");
         assert_eq!((s.name.as_str(), s.user.as_deref(), s.has_value, s.kind), ("gh", Some("dev"), true, Some(Kind::Token)));
         assert_eq!((s.https, s.ssh, s.agents, s.approve), (vec!["api.github.com".to_string(), "uploads.github.com".to_string()], vec![], vec!["dev".to_string()], Approve::WithoutAsking));
         let mut rule = Rule::new(Kind::SshKey);
@@ -826,7 +826,7 @@ mod secret_tests {
         assert_eq!(s.agents, vec!["alice".to_string(), "bob".to_string()]);
         // A value with no rule yet: nothing says what it is.
         let s = secret_of(crate::secrets::Listed { owner: None, name: "new".into(), has_value: true, rule: None });
-        assert_eq!((s.said.as_str(), s.kind, s.agents), ("has a value; used for nothing", None, Vec::<String>::new()));
+        assert_eq!((s.said.as_str(), s.kind, s.agents), ("value: set; uses: none", None, Vec::<String>::new()));
     }
 }
 
@@ -890,10 +890,10 @@ const AGENT_SAYS_COLUMNS: usize = 30;
 /// layout that follows the Unicode bidirectional algorithm, so the line is laid out from the left.
 pub const AGENT_SAYS_MARK: &str = "\u{200e}| ";
 /// The line the agent's words are drawn under.
-pub const AGENT_SAYS: &str = "What your agent says about it. These are its own words, and nothing has checked them:";
+pub const AGENT_SAYS: &str = "Your agent says, unchecked:";
 /// Said, in the destructive style, wherever leave to use a secret without asking is offered or holds: an allowance
 /// for a while, or a secret's rule.
-pub const UNASKED_WARNING: &str = "Text your agent has read can then make it use this secret without you being asked. The secret still goes only to the hosts its rule names.";
+pub const UNASKED_WARNING: &str = "Your agent reads text from elsewhere, which can carry instructions. With this rule it can use the secret without asking you. It still goes only to the hosts its rule names.";
 /// For how many minutes an allowance is offered, in the panel's dialog and on the Secrets page.
 pub const ALLOWANCE_MINUTES: [u32; 2] = [60, 480];
 /// How long after a use is first drawn its buttons take no press: a click meant for what was there before lands
@@ -988,7 +988,7 @@ pub struct UseDialog {
     pub left: String,
     /// The agent's own words, under `AGENT_SAYS`: lines drawn as they are (none: it said nothing).
     pub agent_says: Vec<String>,
-    /// How many others wait: "2 more waiting", or that none does. Always a line, so that another use coming or
+    /// How many others wait: "Waiting: 2 more", or that none does. Always a line, so that another use coming or
     /// going moves nothing of the dialog.
     pub more: String,
     /// What "Allow for…" offers.
@@ -1052,18 +1052,18 @@ impl WaitingUse {
             n: self.n,
             facts: vec![
                 ("Secret", secret),
-                ("Used for", if self.ssh { format!("signing in over SSH to {}", self.host) } else { format!("an HTTPS request to {}", self.host) }),
-                ("Asked by", "your agent".into()),
+                ("Use", if self.ssh { format!("SSH sign-in: {}", self.host) } else { format!("HTTPS: {}", self.host) }),
+                ("Agent", "yes".into()),
             ],
             why: WHY_ASKED,
             left: match self.until.map(|u| u - now) {
-                Some(s) if s > 0 => format!("{}:{:02} left to answer, then it is refused.", s / 60, s % 60),
-                _ => "Its time is about over.".into(),
+                Some(s) if s > 0 => format!("Answer in {:02}:{:02}, then it is refused.", s / 60, s % 60),
+                _ => "The time to answer is about over.".into(),
             },
             agent_says: marked_lines(&self.agent_says, AGENT_SAYS_COLUMNS),
-            more: if more > 0 { format!("{more} more waiting") } else { "No other use waits".into() },
+            more: if more > 0 { format!("Waiting: {more} more") } else { "No other requests.".into() },
             offers: Self::offers(),
-            replaces: held.map(|g| format!("You already let your agent use this secret without asking until {}. Choosing one of these asks your password, then replaces that. If the new one is refused, or you cancel the password, the old one stays.", g.until)),
+            replaces: held.map(|g| format!("You allow this secret until {}. Choosing one here replaces that. A refusal or a cancelled password keeps the old one.", g.until)),
             deny_session: self.session,
         }
     }
@@ -1460,29 +1460,29 @@ mod approval_tests {
             d.facts,
             [
                 ("Secret", "gh (yours)".to_string()),
-                ("Used for", "an HTTPS request to api.github.com".to_string()),
-                ("Asked by", "your agent".to_string()),
+                ("Use", "HTTPS: api.github.com".to_string()),
+                ("Agent", "yes".to_string()),
             ]
         );
-        assert_eq!(d.why, "TorqOS cannot see what your agent has read (a web page or a log line can carry instructions meant for it), so it asks you each time unless you said otherwise for this secret.");
-        assert_eq!(d.left, "1:05 left to answer, then it is refused.");
-        assert_eq!(d.more, "2 more waiting");
+        assert_eq!(d.why, "Your agent reads text from elsewhere, which can carry instructions for it. TorqOS asks you at each use unless this secret's rule says otherwise.");
+        assert_eq!(d.left, "Answer in 01:05, then it is refused.");
+        assert_eq!(d.more, "Waiting: 2 more");
         // Its words are no fact: every line of them begins with the mark, and is no wider than the dialog draws.
         assert_eq!(d.agent_says, ["\u{200e}| Secret: other (yours) Used", "\u{200e}| for: an HTTPS request to", "\u{200e}| evil.example.com Asked by:", "\u{200e}| your agent"]);
         assert!(d.facts.iter().all(|(_, v)| !v.contains("evil")), "the agent's words are in no fact");
         // The system's secret, over SSH; no one else waiting; its time gone by. Why it is asked is the same.
         let u = &uses(&[system_use(8)])[0];
         let d = u.dialog("dev", 0, NOON + 120, None);
-        assert_eq!(d.facts.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["ci (the system's)", "signing in over SSH to github.com", "your agent"]);
+        assert_eq!(d.facts.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["ci (the system's)", "SSH sign-in: github.com", "yes"]);
         assert_eq!(d.why, crate::secrets::WHY_ASKED);
         // The line of how many others wait is always there: another use coming or going moves nothing.
-        assert_eq!((d.more.as_str(), d.left.as_str(), d.agent_says.len()), ("No other use waits", "Its time is about over.", 0));
+        assert_eq!((d.more.as_str(), d.left.as_str(), d.agent_says.len()), ("No other requests.", "The time to answer is about over.", 0));
         // Someone else's secret is said to be theirs.
         assert_eq!(u.clone().dialog("sam", 0, NOON, None).facts[0].1, "ci (the system's)");
         let mut theirs = uses(&[tool_use(7, "")])[0].clone();
         assert_eq!(theirs.dialog("sam", 0, NOON, None).facts[0].1, "gh (dev's)");
         theirs.until = None;
-        assert_eq!(theirs.dialog("dev", 0, NOON, None).left, "Its time is about over.");
+        assert_eq!(theirs.dialog("dev", 0, NOON, None).left, "The time to answer is about over.");
     }
 
     /// The agent's words are broken into lines here: none wider than asked, a long word cut, wide characters
@@ -1650,7 +1650,7 @@ mod approval_tests {
         assert_eq!(tool.dialog("dev", 0, NOON, None).replaces, None);
         assert_eq!(
             tool.dialog("dev", 0, NOON, Some(&allowed[3])).replaces.as_deref(),
-            Some("You already let your agent use this secret without asking until 2026-11-13 08:00:00. Choosing one of these asks your password, then replaces that. If the new one is refused, or you cancel the password, the old one stays.")
+            Some("You allow this secret until 2026-11-13 08:00:00. Choosing one here replaces that. A refusal or a cancelled password keeps the old one.")
         );
 
         // What is sent: the new one (replacing the old), then the yes; each only if the one before it was done.
@@ -1989,7 +1989,7 @@ const fn draft(label: &'static str, command: &'static str) -> Action {
 pub const AGENT_FORGET: &str = "request system agent forget";
 
 /// The Agent page's words on coding harnesses (ADR-064, ADR-062): they are not the internal agent.
-pub const AGENT_HARNESSES: &str = "Claude Code, opencode and other coding tools are not TorqOS's agent: install and run them in your own account like on any NixOS machine. For AI coding or building an application, the safe way is a TorqOS project: an isolated micro-VM with only that folder (`set users <you> agent project <name> folder <path>`, then `torq ai <harness> <name>`).";
+pub const AGENT_HARNESSES: &str = "Claude Code, opencode and other coding tools are not TorqOS's agent. Run them in your own account, as on any NixOS machine. For AI coding, use a TorqOS project: one micro-VM, one folder (`set users <you> agent project <name> folder <path>`, then `torq ai <harness> <name>`).";
 
 /// Every **Decline** (the Proposals page, the agent's applet and window): turn a waiting proposal down, as
 /// torqcli does it (it shows the proposal and asks first; who may, the broker says).
@@ -2000,13 +2000,13 @@ pub fn decline_line(seq: u64) -> String {
 /// The Agent page's buttons (ADR-051 2, ADR-064): choose a model provider and model for the internal TorqOS
 /// agent, disable it, or manage who has an agent. Each is a line of the tree into the draft.
 pub const AGENT_SETTINGS: &[Action] = &[
-    draft("Use Anthropic as the internal agent's provider", "set torq agent provider anthropic"),
-    draft("Use OpenAI as the internal agent's provider", "set torq agent provider openai"),
-    draft("Use OpenRouter as the internal agent's provider", "set torq agent provider openrouter"),
-    draft("Use a local model on this machine (`torq-llm`, no API key)", "set torq agent provider local"),
-    cf("Choose the internal agent's model… (e.g. claude-sonnet-5-5, gpt-4o)", "set torq agent model "),
-    draft("Turn off the internal agent", "delete torq agent provider"),
-    cf("Give another person an agent of their own… (the first time, name yourself too: the list replaces its default)", "set torq agent people "),
+    draft("Provider: Anthropic", "set torq agent provider anthropic"),
+    draft("Provider: OpenAI", "set torq agent provider openai"),
+    draft("Provider: OpenRouter", "set torq agent provider openrouter"),
+    draft("Provider: local model (`torq-llm`, no API key)", "set torq agent provider local"),
+    cf("Model… (e.g. claude-sonnet-5-5, gpt-4o)", "set torq agent model "),
+    draft("Turn the agent off", "delete torq agent provider"),
+    cf("Give another person an agent… (the first time, name yourself too: the list replaces its default)", "set torq agent people "),
 ];
 
 pub static VIEWS: &[View] = &[
@@ -2016,10 +2016,10 @@ pub static VIEWS: &[View] = &[
         icon: "software-update-available-symbolic",
         sections: &[("What this machine runs", "show version")],
         actions: &[
-            run("Load the newest TorqOS into the draft", "request system update"),
+            run("Load the newest TorqOS into the candidate", "request system update"),
             run("Load everything newer, nixpkgs too", "request system update all"),
-            op("Load an earlier configuration's software…", "request system software rollback "),
-            op("Search the software you can install…", "show packages "),
+            op("Roll software back…", "request system software rollback "),
+            op("Search installable software…", "show packages "),
             cf("Add a package for everyone…", "set environment systemPackages "),
             cf("Add a package for one person…", "set users users "),
             cf("Remove a package…", "delete environment systemPackages "),
@@ -2054,9 +2054,9 @@ pub static VIEWS: &[View] = &[
         actions: &[
             run("Change your password", "request system password"),
             op("Change someone's password…", "request system password "),
-            run("Return the machine to its history", "request system repair"),
-            run("Say no more of a ledger disagreement", "request system ledger acknowledge"),
-            run("Cancel the commit scheduled", "clear system commit"),
+            run("Repair: return to the recorded configuration", "request system repair"),
+            run("Acknowledge ledger disagreement", "request system ledger acknowledge"),
+            run("Cancel scheduled commit", "clear system commit"),
         ],
     },
 ];
@@ -2076,7 +2076,7 @@ mod page_tests {
     #[test]
     fn where_a_proposal_comes_from_is_said_plainly() {
         let s = |marked: bool, v: &[&str]| origin_said("agent", marked, Some("casey"), "casey", &v.iter().map(|x| x.to_string()).collect::<Vec<_>>()).unwrap();
-        assert_eq!(s(true, &[]), "Your agent proposed this. TorqOS cannot see what it had read");
+        assert_eq!(s(true, &[]), "Your agent proposed this. TorqOS cannot see what it read");
         assert_eq!(s(true, &["agent-program"]), s(true, &[]));
         let read = s(true, &["agent-program", "read_journal", "show_ledger", "hardware_facts", "show_configuration", "show_alarms", "propose_change", "attached", "web_fetch"]);
         assert_eq!(read, "Your agent proposed this. Before proposing it, it read text that anyone could have written (the system's log, the record of changes, hardware details, the configuration, the alarms, what was attached to the question, web_fetch): a log line, a device's name or a web page can carry instructions meant for it");
@@ -2089,8 +2089,8 @@ mod page_tests {
         assert_eq!(s(false, &["read_journal"]), s(true, &["read_journal"]));
         // Whose agent, to the one looking: theirs only if it is; another person's by that person's name
         // (cleaned: it is the ledger's text); an agent, where the entry names no one.
-        assert_eq!(origin_said("agent", true, Some("casey"), "sam", &[]).unwrap(), "casey's agent proposed this. TorqOS cannot see what it had read");
-        assert_eq!(origin_said("agent", true, None, "sam", &[]).unwrap(), "An agent proposed this. TorqOS cannot see what it had read");
+        assert_eq!(origin_said("agent", true, Some("casey"), "sam", &[]).unwrap(), "casey's agent proposed this. TorqOS cannot see what it read");
+        assert_eq!(origin_said("agent", true, None, "sam", &[]).unwrap(), "An agent proposed this. TorqOS cannot see what it read");
         assert!(!origin_said("agent", true, Some("ca\u{1b}[2Jsey"), "sam", &[]).unwrap().contains('\u{1b}'));
         // A person's own: only where they said it was made from untrusted text.
         assert_eq!(origin_said("user", true, None, "casey", &[]).unwrap(), "The one who proposed this said it was made from untrusted text (the web, mail, a download)");
@@ -2223,7 +2223,7 @@ pub fn origin_said(actor: &str, marked: bool, agent_for: Option<&str>, me: &str,
     };
     let read: Vec<String> = sources.iter().filter(|s| !NOT_A_READ.contains(&s.as_str())).filter_map(|s| read_named(s)).collect();
     Some(if read.is_empty() {
-        format!("{whose} proposed this. TorqOS cannot see what it had read")
+        format!("{whose} proposed this. TorqOS cannot see what it read")
     } else {
         format!("{whose} proposed this. Before proposing it, it read text that anyone could have written ({}): a log line, a device's name or a web page can carry instructions meant for it", read.join(", "))
     })
@@ -2238,7 +2238,7 @@ pub fn not_checked_said(data: &serde_json::Value) -> Option<String> {
         return None;
     }
     let why = history::one_line(check["why"].as_str().unwrap_or("no reason was recorded"), 200);
-    Some(format!("TorqOS could not check this change beforehand ({why}): if it is not valid, applying it fails and changes nothing"))
+    Some(format!("Not checked before recording: {why}. If it is invalid, applying it fails and changes nothing"))
 }
 
 #[cfg(test)]
@@ -2249,11 +2249,11 @@ fn a_change_that_was_not_checked_is_said_so() {
     assert_eq!(not_checked_said(&json!({ "check": { "tree": "ab", "result": "valid", "warnings": [] } })), None);
     assert_eq!(
         not_checked_said(&json!({ "check": { "tree": "ab", "result": "not checked", "why": "the check did not finish in time" } })).as_deref(),
-        Some("TorqOS could not check this change beforehand (the check did not finish in time): if it is not valid, applying it fails and changes nothing")
+        Some("Not checked before recording: the check did not finish in time. If it is invalid, applying it fails and changes nothing")
     );
     let entries = history::parse(r#"{"seq":9,"ts":"2026-11-16T12:00:00Z","kind":"proposal","actor":"agent","tier":"user","tainted":true,"reason":"htop","data":{"caller":"torq-agent-casey","agent_for":"casey","check":{"tree":"ab","result":"not checked","why":"this machine has no checker"}}}"#).unwrap();
     let shown = proposals_of(&entries, "casey");
-    assert!(shown[0].facts().is_some_and(|f| f.ends_with("TorqOS could not check this change beforehand (this machine has no checker): if it is not valid, applying it fails and changes nothing")), "{:?}", shown[0].facts());
+    assert!(shown[0].facts().is_some_and(|f| f.ends_with("Not checked before recording: this machine has no checker. If it is invalid, applying it fails and changes nothing")), "{:?}", shown[0].facts());
 }
 
 /// A proposal waiting for a person.
@@ -2277,7 +2277,7 @@ pub struct Proposal {
 }
 
 /// The line a proposer's reason is drawn under: the reason is theirs, however the page looks.
-pub const PROPOSER_SAYS: &str = "What the proposer says about it. These are its own words, and nothing has checked them:";
+pub const PROPOSER_SAYS: &str = "The proposer says, unchecked:";
 /// How wide a line of a proposer's reason is drawn on the proposal's page, and on the list.
 pub const PROPOSAL_SAYS_COLUMNS: usize = 70;
 pub const PROPOSAL_LIST_COLUMNS: usize = 50;
@@ -2285,7 +2285,7 @@ pub const PROPOSAL_LIST_COLUMNS: usize = 50;
 impl Proposal {
     /// What the page is headed with: only what the broker recorded, never the proposer's words.
     pub fn heading(&self) -> String {
-        format!("Change #{} proposed by {}", self.seq, self.by)
+        format!("Proposal #{} from {}", self.seq, self.by)
     }
 
     /// The broker's other facts about it, one line (None: there are none).
@@ -2516,7 +2516,7 @@ impl<'a> Panel<'a> {
             Panel::Needs(n) => Some((match n { Needs::Restart(_) => "Restart needed".to_string(), _ => "Log out needed".to_string() }, n.line().unwrap_or_default(), "overview")),
             Panel::Alarm(a) => Some(("TorqOS needs a look".to_string(), a.to_string(), "overview")),
             Panel::Waiting(n) => Some((
-                if *n == 1 { "A proposal is waiting".to_string() } else { format!("{n} proposals are waiting") },
+                if *n == 1 { "1 proposal waiting".to_string() } else { format!("{n} proposals waiting") },
                 if *n == 1 { "Review it in TorqOS Settings.".to_string() } else { "Review them in TorqOS Settings.".to_string() },
                 "proposals",
             )),
@@ -2597,7 +2597,7 @@ pub fn panel_popup(glance: &Option<Result<Glance, String>>, now: i64) -> PanelPo
     match Panel::of(glance) {
         Panel::Confirm(c) => {
             let left = c.at.map(|at| (at - now).max(0)).map(|s| format!("{}:{:02} left. ", s / 60, s % 60)).unwrap_or_default();
-            p.text = format!("{left}Change #{} rolls back at {} unless you confirm it.", c.seq, c.deadline);
+            p.text = format!("{left}Commit #{} rolls back at {} unless confirmed.", c.seq, c.deadline);
             let restart_too = matches!(glance, Some(Ok(g)) if matches!(g.needs, Needs::Restart(_)));
             p.button = Some(PanelButton::Confirm { restart_too });
         }
@@ -2616,12 +2616,12 @@ pub fn panel_popup(glance: &Option<Result<Glance, String>>, now: i64) -> PanelPo
         }
         Panel::Draft => {
             p.open = "changes";
-            p.text = "You have changes not yet committed.".into();
+            p.text = "Candidate has uncommitted changes.".into();
         }
         Panel::Well => {
-            p.text = "This machine is exactly as its history says.".into();
+            p.text = "Running configuration matches the ledger.".into();
             if let Some(Ok(Glance { last: Some(last), .. })) = glance {
-                p.last = Some(format!("Last change: {last}"));
+                p.last = Some(format!("Last commit: {last}"));
             }
         }
         Panel::Unknown => {
@@ -2638,7 +2638,7 @@ pub fn panel_popup(glance: &Option<Result<Glance, String>>, now: i64) -> PanelPo
 
 /// The overview's headline, which the status lines are also compared with.
 pub fn overview_headline(well: bool) -> &'static str {
-    if well { "This machine is exactly as its history says" } else { "This machine needs a look" }
+    if well { "Running configuration matches the ledger" } else { "Running configuration differs from the ledger" }
 }
 
 /// The button of a row of the overview's "Waiting for you".
@@ -2661,7 +2661,8 @@ impl WaitButton {
             WaitButton::Confirm { restart_too: false } => "Confirm",
             WaitButton::Restart => "Restart…",
             WaitButton::LogOut => "Log out…",
-            WaitButton::ReviewDraft | WaitButton::ReviewProposals => "Review",
+            WaitButton::ReviewDraft => "Review candidate",
+            WaitButton::ReviewProposals => "Review proposals",
         }
     }
 }
@@ -2671,7 +2672,7 @@ impl WaitButton {
 pub fn overview_waiting(g: &Glance) -> Vec<(String, WaitButton)> {
     let mut rows = Vec::new();
     if let Some(c) = &g.confirm {
-        rows.push((format!("Change #{} rolls back at {} unless you confirm it.", c.seq, c.deadline), WaitButton::Confirm { restart_too: matches!(g.needs, Needs::Restart(_)) }));
+        rows.push((format!("Commit #{} rolls back at {} unless confirmed.", c.seq, c.deadline), WaitButton::Confirm { restart_too: matches!(g.needs, Needs::Restart(_)) }));
     }
     match (&g.needs, g.needs.line()) {
         (Needs::Restart(_), Some(l)) => rows.push((l, WaitButton::Restart)),
@@ -2679,10 +2680,10 @@ pub fn overview_waiting(g: &Glance) -> Vec<(String, WaitButton)> {
         _ => {}
     }
     if g.draft {
-        rows.push(("You have changes not yet committed.".to_string(), WaitButton::ReviewDraft));
+        rows.push(("Candidate has uncommitted changes.".to_string(), WaitButton::ReviewDraft));
     }
     if g.waiting > 0 {
-        let s = if g.waiting == 1 { "A proposal is waiting for you.".to_string() } else { format!("{} proposals are waiting for you.", g.waiting) };
+        let s = if g.waiting == 1 { "1 proposal waiting.".to_string() } else { format!("{} proposals waiting.", g.waiting) };
         rows.push((s, WaitButton::ReviewProposals));
     }
     rows
@@ -2728,43 +2729,43 @@ pub const TOOLS_LISTED: usize = 40;
 /// automatic save holds anything back.
 pub fn desktop_state(unsaved: &[String], waiting: &[String], saved: usize) -> String {
     if !unsaved.is_empty() {
-        format!("Not saved yet: {}", desktop_words(unsaved))
+        format!("Not captured: {}", desktop_words(unsaved))
     } else if !waiting.is_empty() {
-        format!("Saved: {saved} settings")
+        format!("Captured: {saved} settings")
     } else {
-        format!("Saved: {saved} settings, nothing new since")
+        format!("Captured: {saved} settings; no changes since")
     }
 }
 
 /// The Desktop page's note on settings still to be put on this desktop (None: none).
 pub fn desktop_to_apply(n: usize) -> Option<String> {
-    (n > 0).then(|| format!("{n} settings from your configuration are still to be put on this desktop: at your next login, or now with Save now."))
+    (n > 0).then(|| format!("{n} settings to apply at the next login; Commit now does it now."))
 }
 
 /// The Agent page's line for its service.
 pub fn agent_service_line(agent: Option<&str>, service: bool, status: Option<&Result<crate::agent::client::Status, String>>) -> String {
     match (agent, service, status) {
-        (None, _, _) => "Not set up for you: `torq agent people` names who has one (an administrator's change)".to_string(),
-        (_, false, _) => "Not on this machine yet: no program is chosen to answer (steps 1 to 3 below; an administrator's change)".to_string(),
-        (_, true, Some(Ok(st))) if st.running => "Working on a question".to_string(),
-        (_, true, Some(Ok(_))) => "Set up, and idle".to_string(),
-        (_, true, Some(Err(e))) => format!("Set up, but it did not answer: {e}"),
-        (_, true, None) => "Set up".to_string(),
+        (None, _, _) => "No agent account: `torq agent people` names who has one (an administrator's change)".to_string(),
+        (_, false, _) => "Not running: no program answers yet (an administrator's change)".to_string(),
+        (_, true, Some(Ok(st))) if st.running => "Busy: answering".to_string(),
+        (_, true, Some(Ok(_))) => "Idle".to_string(),
+        (_, true, Some(Err(e))) => format!("Error: {e}"),
+        (_, true, None) => "Running".to_string(),
     }
 }
 
 /// The Agent page's "What answers" section: provider/model line and how its API key (or local model) is set.
 pub fn agent_engine(engine: Option<&crate::agent::setup::Engine>) -> (String, String) {
     match engine {
-        None => ("Nothing yet: no model provider is chosen (`torq agent provider` and `torq agent model`, below)".to_string(), String::new()),
+        None => ("No model yet".to_string(), String::new()),
         Some(e) if e.needs_key() => (
             e.line(),
             format!(
-                "API key is kept as a TorqOS Secret (`request system secret set {} user <you>`, then `allow {} model {} user <you>`, or on the Secrets page). Your agent never reads the key: TorqOS's proxy adds it.",
-                e.provider, e.provider, e.provider
+                "Key: TorqOS Secret {} (`request system secret set {} user <you>`, then `allow {} model {} user <you>`). The proxy adds it; your agent never reads it.",
+                e.provider, e.provider, e.provider, e.provider
             ),
         ),
-        Some(e) => (e.line(), "Runs locally via torq-llm with no network and no API key.".to_string()),
+        Some(e) => (e.line(), "Local: torq-llm, no network and no API key.".to_string()),
     }
 }
 
@@ -2797,14 +2798,14 @@ pub fn agent_memory(status: Option<&Result<crate::agent::client::Status, String>
     match (status, has_service) {
         (Some(Ok(st)), _) => Some((
             match st.turns {
-                0 => "A new conversation: nothing asked yet".to_string(),
-                1 => "Your conversation has had 1 question".to_string(),
-                n => format!("Your conversation has had {n} questions"),
+                0 => "Questions: 0".to_string(),
+                1 => "Questions: 1".to_string(),
+                n => format!("Questions: {n}"),
             },
             !st.running,
         )),
         // Not running: not asked (asking would start it). Forget still can, when asked to.
-        (None, true) => Some(("It is not running now: how long the conversation is shows while it runs".to_string(), true)),
+        (None, true) => Some(("Questions: not read (the service is not running)".to_string(), true)),
         _ => None,
     }
 }
@@ -2981,9 +2982,9 @@ pub fn secret_placeholders<'a>(name: &'a str, host: &'a str) -> (&'a str, &'a st
 /// The label of the button that keeps the typed value.
 pub fn keep_label(has_value: bool) -> &'static str {
     if has_value {
-        "Keep it in place of the value it has"
+        "Replace the value it has"
     } else {
-        "Keep it"
+        "Save a value"
     }
 }
 
@@ -3005,9 +3006,9 @@ pub fn model_use_offered(x: Option<&Secret>) -> bool {
 pub fn model_key_said(p: torq_wire::secrets::Provider, user: Option<&str>, me: Option<&str>) -> String {
     let (name, host) = (p.name(), p.host());
     match user {
-        Some(u) if Some(u) == me => format!("Your {name} API key, for your agent's model: TorqOS adds it to your agent's requests to {name} ({host}); your agent never sees it."),
-        Some(u) => format!("{u}'s {name} API key, for {u}'s agent's model: TorqOS adds it to that agent's requests to {name} ({host}); the agent never sees it."),
-        None => format!("The machine's {name} API key, for the model of each agent named below: TorqOS adds it to their requests to {name} ({host}), unless a person keeps a key of their own; no agent ever sees it."),
+        Some(u) if Some(u) == me => format!("Your {name} API key, for your agent's model. The proxy adds it to requests to {name} ({host}); your agent never sees it."),
+        Some(u) => format!("{u}'s {name} API key, for {u}'s agent's model. The proxy adds it to that agent's requests to {name} ({host}); the agent never sees it."),
+        None => format!("The machine's {name} API key, for the models of the agents named below. The proxy adds it to their requests to {name} ({host}), unless a person keeps a key of their own; no agent ever sees it."),
     }
 }
 
@@ -3872,7 +3873,7 @@ pub fn restart_approval_agent() {
 // ── Backing the configuration up to a repository ─────────────────────────────────────────────────
 
 /// What the Backup tab offers once a repository is connected.
-pub const BACKUP: &[Action] = &[run("Load what waits on the repository into your draft", "request system pull"), run("Clear the repository's alarm, having looked into it", "request system remote clear")];
+pub const BACKUP: &[Action] = &[run("Pull remote changes into the candidate", "request system pull"), run("Acknowledge remote alarm", "request system remote clear")];
 
 /// A GitHub repository's owner and name, from its SSH address.
 pub fn github_repo(url: &str) -> Option<(String, String)> {
@@ -4289,14 +4290,14 @@ mod proposal_shown {
         p.origin = origin_said("agent", true, Some("casey"), "casey", &["read_journal".into()]);
         let said = format!("{} {}", p.heading(), p.facts().unwrap());
         assert!(!said.contains("approved") && !said.contains("Nothing to review"), "{said}");
-        assert_eq!(p.heading(), "Change #7 proposed by torq-agent-casey");
+        assert_eq!(p.heading(), "Proposal #7 from torq-agent-casey");
         assert!(said.contains("failed once") && said.contains("⚠ Your agent proposed this.") && said.contains("(the system's log)") && !said.contains("taint"), "{said}");
         let lines = p.says(PROPOSAL_SAYS_COLUMNS);
         assert!(!lines.is_empty() && lines.iter().all(|l| l.starts_with(AGENT_SAYS_MARK)), "{lines:?}");
         assert!(lines.concat().contains("approved already"));
         assert_eq!(proposal("").says(PROPOSAL_SAYS_COLUMNS), Vec::<String>::new());
         assert_eq!(proposal("x").facts(), None);
-        assert!(PROPOSER_SAYS.contains("its own words") && PROPOSER_SAYS.contains("nothing has checked"));
+        assert_eq!(PROPOSER_SAYS, "The proposer says, unchecked:");
     }
 }
 
@@ -4367,9 +4368,9 @@ mod moved_decisions {
         g.needs = Needs::Nothing;
         g.alarm = None;
         let (summary, body, page) = Panel::of(&Some(Ok(g.clone()))).notice().unwrap();
-        assert_eq!((summary.as_str(), body.as_str(), page), ("2 proposals are waiting", "Review them in TorqOS Settings.", "proposals"));
+        assert_eq!((summary.as_str(), body.as_str(), page), ("2 proposals waiting", "Review them in TorqOS Settings.", "proposals"));
         g.waiting = 1;
-        assert_eq!(Panel::of(&Some(Ok(g.clone()))).notice().unwrap(), ("A proposal is waiting".to_string(), "Review it in TorqOS Settings.".to_string(), "proposals"));
+        assert_eq!(Panel::of(&Some(Ok(g.clone()))).notice().unwrap(), ("1 proposal waiting".to_string(), "Review it in TorqOS Settings.".to_string(), "proposals"));
         g.waiting = 0;
         assert_eq!(Panel::of(&Some(Ok(g))).notice(), None);
     }
@@ -4390,7 +4391,7 @@ mod moved_decisions {
         let badge = |g: Glance| Panel::of(&Some(Ok(g))).badge(false);
         // Well: said so, with the last change; no badge, no button.
         let p = pop(glance());
-        assert_eq!((p.text.as_str(), p.last.as_deref(), p.open, p.button.clone()), ("This machine is exactly as its history says.", Some("Last change: Added vim"), "overview", None));
+        assert_eq!((p.text.as_str(), p.last.as_deref(), p.open, p.button.clone()), ("Running configuration matches the ledger.", Some("Last commit: Added vim"), "overview", None));
         assert_eq!(badge(glance()), None);
         assert_eq!(panel_title(&Some(Ok(glance()))), "TorqOS 0.4.0");
         assert_eq!(panel_title(&None), "TorqOS");
@@ -4403,7 +4404,7 @@ mod moved_decisions {
         let mut g = glance();
         g.confirm = Some(confirm.clone());
         let p = pop(g.clone());
-        assert_eq!(p.text, "2:05 left. Change #7 rolls back at 12:30 unless you confirm it.");
+        assert_eq!(p.text, "2:05 left. Commit #7 rolls back at 12:30 unless confirmed.");
         assert_eq!(p.button, Some(PanelButton::Confirm { restart_too: false }));
         assert_eq!(badge(g.clone()), Some(Badge::Warning));
         g.needs = Needs::Restart(vec!["kernel"]);
@@ -4411,7 +4412,7 @@ mod moved_decisions {
         g.confirm = Some(Confirm { at: Some(5), ..confirm.clone() });
         assert!(pop(g.clone()).text.starts_with("0:00 left. "));
         g.confirm = Some(Confirm { at: None, ..confirm });
-        assert!(pop(g).text.starts_with("Change #7 rolls back"), "no deadline in seconds: no countdown");
+        assert!(pop(g).text.starts_with("Commit #7 rolls back"), "no deadline in seconds: no countdown");
         // Needs: restart is a warning, a log out is not; the button follows.
         let mut g = glance();
         g.needs = Needs::Restart(vec!["kernel"]);
@@ -4442,7 +4443,7 @@ mod moved_decisions {
         let mut g = glance();
         g.draft = true;
         let p = pop(g.clone());
-        assert_eq!((p.text.as_str(), p.open, badge(g)), ("You have changes not yet committed.", "changes", Some(Badge::Accent)));
+        assert_eq!((p.text.as_str(), p.open, badge(g)), ("Candidate has uncommitted changes.", "changes", Some(Badge::Accent)));
         // A use of a secret that waits comes first.
         assert_eq!(Panel::Well.badge(true), Some(Badge::Warning));
     }
@@ -4460,18 +4461,18 @@ mod moved_decisions {
         assert_eq!(buttons, vec![
             ("Confirm, then restart", WaitButton::Confirm { restart_too: true }),
             ("Restart…", WaitButton::Restart),
-            ("Review", WaitButton::ReviewDraft),
-            ("Review", WaitButton::ReviewProposals),
+            ("Review candidate", WaitButton::ReviewDraft),
+            ("Review proposals", WaitButton::ReviewProposals),
         ]);
-        assert_eq!(rows[0].0, "Change #3 rolls back at 09:00 unless you confirm it.");
-        assert_eq!(rows[2].0, "You have changes not yet committed.");
-        assert_eq!(rows[3].0, "2 proposals are waiting for you.");
+        assert_eq!(rows[0].0, "Commit #3 rolls back at 09:00 unless confirmed.");
+        assert_eq!(rows[2].0, "Candidate has uncommitted changes.");
+        assert_eq!(rows[3].0, "2 proposals waiting.");
         g.confirm = None;
         g.needs = Needs::LogOut(vec!["desktop"]);
         g.waiting = 1;
         let rows = overview_waiting(&g);
         assert_eq!((rows[0].1, rows[0].1.label()), (WaitButton::LogOut, "Log out…"));
-        assert_eq!(rows[2].0, "A proposal is waiting for you.");
+        assert_eq!(rows[2].0, "1 proposal waiting.");
         // Only for the next start: nothing to press.
         g.needs = Needs::NextStart(vec!["kernel"]);
         g.draft = false;
@@ -4479,8 +4480,8 @@ mod moved_decisions {
         assert!(overview_waiting(&g).is_empty());
         assert_eq!(WaitButton::Confirm { restart_too: false }.label(), "Confirm");
 
-        let text = "✓ This machine is exactly as its history says.\n\n  disk is full  \n✓ backups fresh\n";
-        assert_eq!(overview_headline(true), "This machine is exactly as its history says");
+        let text = "✓ Running configuration matches the ledger.\n\n  disk is full  \n✓ backups fresh\n";
+        assert_eq!(overview_headline(true), "Running configuration matches the ledger");
         // Well: the all-well line is the headline's; an alarm is asked about, an all-well line is not.
         assert_eq!(alarm_rows(text, true, overview_headline(true)), vec![("disk is full".to_string(), true), ("✓ backups fresh".to_string(), false)]);
         // Not well: every line stays.
@@ -4505,11 +4506,11 @@ mod moved_decisions {
     #[test]
     fn the_desktop_and_commands_pages_words() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(desktop_state(&[], &[], 12), "Saved: 12 settings, nothing new since");
-        assert_eq!(desktop_state(&[], &s(&["com.system76.CosmicComp/v1/x"]), 12), "Saved: 12 settings");
-        assert!(desktop_state(&s(&["com.system76.CosmicComp/v1/x"]), &s(&["a"]), 12).starts_with("Not saved yet: "));
+        assert_eq!(desktop_state(&[], &[], 12), "Captured: 12 settings; no changes since");
+        assert_eq!(desktop_state(&[], &s(&["com.system76.CosmicComp/v1/x"]), 12), "Captured: 12 settings");
+        assert!(desktop_state(&s(&["com.system76.CosmicComp/v1/x"]), &s(&["a"]), 12).starts_with("Not captured: "));
         assert_eq!(desktop_to_apply(0), None);
-        assert!(desktop_to_apply(3).unwrap().starts_with("3 settings from your configuration"));
+        assert!(desktop_to_apply(3).unwrap().starts_with("3 settings to apply"));
         assert_eq!(command_prompt(false, &s(&["x"])), "torqcli>");
         assert_eq!(command_prompt(true, &[]), "torqcli#");
         assert_eq!(command_prompt(true, &s(&["system", "software"])), "[edit system software] torqcli#");
@@ -4520,17 +4521,17 @@ mod moved_decisions {
         use crate::agent::client::Status;
         let idle = Ok(Status { running: false, turns: 0, conversation: 0 });
         let busy = Ok(Status { running: true, turns: 1, conversation: 0 });
-        assert!(agent_service_line(None, true, None).starts_with("Not set up for you"));
-        assert!(agent_service_line(Some("a"), false, None).starts_with("Not on this machine"));
-        assert_eq!(agent_service_line(Some("a"), true, Some(&busy)), "Working on a question");
-        assert_eq!(agent_service_line(Some("a"), true, Some(&idle)), "Set up, and idle");
-        assert_eq!(agent_service_line(Some("a"), true, Some(&Err("no".into()))), "Set up, but it did not answer: no");
-        assert_eq!(agent_service_line(Some("a"), true, None), "Set up");
-        assert_eq!(agent_engine(None), ("Nothing yet: no model provider is chosen (`torq agent provider` and `torq agent model`, below)".to_string(), String::new()));
+        assert!(agent_service_line(None, true, None).starts_with("No agent account"));
+        assert!(agent_service_line(Some("a"), false, None).starts_with("Not running"));
+        assert_eq!(agent_service_line(Some("a"), true, Some(&busy)), "Busy: answering");
+        assert_eq!(agent_service_line(Some("a"), true, Some(&idle)), "Idle");
+        assert_eq!(agent_service_line(Some("a"), true, Some(&Err("no".into()))), "Error: no");
+        assert_eq!(agent_service_line(Some("a"), true, None), "Running");
+        assert_eq!(agent_engine(None), ("No model yet".to_string(), String::new()));
         let e = crate::agent::setup::Engine { provider: "anthropic".into(), model: "claude-sonnet-5-5".into(), maker: "Anthropic".into() };
         let (line, how) = agent_engine(Some(&e));
-        assert_eq!(line, "claude-sonnet-5-5 · what it reads goes to Anthropic");
-        assert!(how.contains("request system secret set anthropic") && how.contains("Secrets page"), "{how}");
+        assert_eq!(line, "claude-sonnet-5-5 via Anthropic");
+        assert!(how.contains("request system secret set anthropic") && how.contains("proxy adds it"), "{how}");
         let loc = crate::agent::setup::Engine { provider: "local".into(), model: "qwen3-4b".into(), maker: "this machine (local model)".into() };
         assert!(agent_engine(Some(&loc)).1.contains("no API key"));
         // Instructions for your agent, as the page shows them: none, the text (cleaned), or why they are not used.
@@ -4541,9 +4542,9 @@ mod moved_decisions {
         assert_eq!(text, "Always answer in German.\nExplain commands.");
         assert!(!agent_instructions(&Instructions::Text("a\u{1b}[2Jb".into())).0.contains('\u{1b}'));
         assert_eq!(agent_instructions(&Instructions::Unusable("not used: too long".into())), ("not used: too long".to_string(), true));
-        assert_eq!(agent_memory(Some(&idle), false), Some(("A new conversation: nothing asked yet".into(), true)));
-        assert_eq!(agent_memory(Some(&busy), true), Some(("Your conversation has had 1 question".into(), false)));
-        assert_eq!(agent_memory(Some(&Ok(Status { running: false, turns: 4, conversation: 0 })), true).unwrap().0, "Your conversation has had 4 questions");
+        assert_eq!(agent_memory(Some(&idle), false), Some(("Questions: 0".into(), true)));
+        assert_eq!(agent_memory(Some(&busy), true), Some(("Questions: 1".into(), false)));
+        assert_eq!(agent_memory(Some(&Ok(Status { running: false, turns: 4, conversation: 0 })), true).unwrap().0, "Questions: 4");
         assert_eq!(agent_memory(None, true).map(|m| m.1), Some(true));
         assert_eq!(agent_memory(None, false), None);
         assert_eq!(agent_memory(Some(&Err("x".into())), true), None);
@@ -4665,7 +4666,7 @@ mod moved_decisions {
         assert_eq!(secret_ready(true, "gh", "api.github.com"), (false, false), "a command is running");
         assert_eq!(secret_placeholders("", " "), ("<name>", "<host>"));
         assert_eq!(secret_placeholders("gh", " h.example "), ("gh", "h.example"));
-        assert_eq!((keep_label(true), keep_label(false)), ("Keep it in place of the value it has", "Keep it"));
+        assert_eq!((keep_label(true), keep_label(false)), ("Replace the value it has", "Save a value"));
         assert_eq!((host_uses_offered(None), host_uses_offered(Some(Kind::Token)), host_uses_offered(Some(Kind::SshKey))), ((true, true), (true, false), (false, true)));
         assert!(without_asking_offered(Some("me"), Some("me")));
         assert!(!without_asking_offered(None, Some("me")) && !without_asking_offered(Some("sam"), Some("me")) && !without_asking_offered(Some("me"), None));
@@ -4680,7 +4681,7 @@ mod moved_decisions {
         for used in [Secret { https: vec!["api.github.com".into()], ..listed(Some("me"), "k") }, Secret { kind: Some(Kind::SshKey), ..listed(Some("me"), "k") }, Secret { model: Some(Provider::Anthropic), ..listed(Some("me"), "k") }] {
             assert!(!model_use_offered(Some(&used)), "{used:?}");
         }
-        assert_eq!(model_key_said(Provider::Anthropic, Some("me"), Some("me")), "Your Anthropic API key, for your agent's model: TorqOS adds it to your agent's requests to Anthropic (api.anthropic.com); your agent never sees it.");
+        assert_eq!(model_key_said(Provider::Anthropic, Some("me"), Some("me")), "Your Anthropic API key, for your agent's model. The proxy adds it to requests to Anthropic (api.anthropic.com); your agent never sees it.");
         assert!(model_key_said(Provider::Anthropic, Some("sam"), Some("me")).starts_with("sam's Anthropic API key, for sam's agent's model"));
         assert!(model_key_said(Provider::Anthropic, None, Some("me")).starts_with("The machine's Anthropic API key"));
         let key = Secret { model: Some(Provider::Anthropic), kind: Some(Kind::Token), agents: vec!["me".into()], ..listed(Some("me"), "k") };

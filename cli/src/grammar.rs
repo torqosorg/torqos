@@ -368,7 +368,7 @@ static REQUEST_SECRET: &[Node] = &[
         fixed("revoke", "End what you let your agent use without asking: one secret's grant, or with nothing after it, every one (no password)", In::Op).whole(approval).then(ALLOW_REVOKE),
         value(Value::Secret, "The secret's name").then(SECRET_ALLOW),
     ]),
-    fixed("approve", "Whether you are asked before your agent uses it: each time, or not at all. TorqOS cannot see what your agent has read (a web page or a log line can carry instructions meant for it), so each time is how every secret starts. Or, with a waiting use's number, your yes to it", In::Op).then(&[value(Value::Secret, "The secret's name; or the number of a use that waits for you (show system secrets waiting)").whole(approval).then(&[
+    fixed("approve", "Whether you are asked before your agent uses it: each time, or not at all. Your agent reads text from elsewhere, which can carry instructions for it, so every secret starts with a yes at each use. Or, with a waiting use's number, your yes to it", In::Op).then(&[value(Value::Secret, "The secret's name; or the number of a use that waits for you (show system secrets waiting)").whole(approval).then(&[
         fixed("each-use", "You are asked each time", In::Op).whole(secret).then(SECRET_OWNER),
         fixed("without-asking", "You are never asked, whatever your agent has read: your own secret only, and it asks your password", In::Op).whole(secret).then(SECRET_OWNER),
     ])]),

@@ -167,7 +167,7 @@ impl Approval {
 
 /// Why a person is asked about their agent's use of a secret: said once, wherever a waiting use or a secret's
 /// two choices are shown (the terminal's list, the panel's dialog, the Secrets page).
-pub const WHY_ASKED: &str = "TorqOS cannot see what your agent has read (a web page or a log line can carry instructions meant for it), so it asks you each time unless you said otherwise for this secret.";
+pub const WHY_ASKED: &str = "Your agent reads text from elsewhere, which can carry instructions for it. TorqOS asks you at each use unless this secret's rule says otherwise.";
 
 /// `show system secrets waiting`: the uses of your agent's that wait for your answer (the broker's `secret-waiting`).
 /// What the broker knows first, each on its own line; then, marked as the agent's, what the agent says: never
@@ -358,7 +358,7 @@ fn edit_unchecked(rules: &mut Rules, name: &str, act: &Act, known: &[String]) ->
                 bail!("secret {name} is already the key of {}'s models", p.name());
             }
             r.model = Some(Model { provider: *p });
-            Ok(format!("is the key of {}'s models, added by TorqOS to the agent's requests to {} (the agent never sees it)", p.name(), p.host()))
+            Ok(format!("is the model key for {} ({}); the proxy adds it to each request; the agent never sees it", p.name(), p.host()))
         }
         Act::Disallow(g) => {
             let r = rules.get_mut(name).with_context(|| format!("secret {name} has no rule"))?;
@@ -512,11 +512,15 @@ pub struct Listed {
 impl Listed {
     /// What it is and what it may be used for, in the list's words.
     pub fn said(&self) -> String {
-        let value = if self.has_value { "has a value" } else { "no value yet" };
-        let Some(r) = &self.rule else { return format!("{value}; used for nothing") };
+        let value = if self.has_value { "value: set" } else { "value: none" };
+        let Some(r) = &self.rule else { return format!("{value}; uses: none") };
         let kind = match r.kind {
             Kind::Token => "token",
             Kind::SshKey => "SSH key",
+        };
+        let approval = match r.approve {
+            Approve::EachUse => "ask each use",
+            Approve::WithoutAsking => "never ask",
         };
         // A model's key (ADR-059): what it is for, in the person's words, and for whom. Never asked about.
         if let Some(m) = &r.model {
@@ -527,25 +531,23 @@ impl Listed {
                 (Some(_), _) | (None, []) => "no agent's model yet".to_string(),
                 (None, some) => format!("the model of {}", some.join(", ")),
             };
-            return format!("{} API key, {value}; for {whose}: TorqOS adds it to the agent's requests to {}; the agent never sees it", p.name(), p.host());
+            return format!("{value}; uses: model key for {whose} ({}); the proxy adds it to {}; the agent never sees it", p.name(), p.host());
         }
         let mut uses = Vec::new();
         if let Some(h) = &r.https {
-            uses.push(format!("https to {}", h.hosts.join(", ")));
+            uses.push(format!("HTTPS: {}", h.hosts.join(", ")));
         }
         if let Some(s) = &r.ssh {
-            uses.push(format!("ssh to {}", s.hosts.join(", ")));
+            uses.push(format!("SSH: {}", s.hosts.join(", ")));
         }
         // Which agents: a person's own secret, their own (`torq-agent`); a system secret, each by its account.
         let agents: Vec<&str> = r.actors.iter().map(String::as_str).filter(|a| *a == w::AGENT || a.starts_with(&format!("{}-", w::AGENT))).collect();
-        // Marked wherever the secret is listed: this one asks no one, whatever the agent has read.
-        let standing = if r.approve == Approve::WithoutAsking { " [!! NEVER ASKS YOU]" } else { "" };
         let who = match agents.as_slice() {
-            [] => "not the agent".to_string(),
-            [a] if *a == w::AGENT => format!("the agent too, approved {}{standing}", r.approve.word()),
-            some => format!("{} too, approved {}{standing}", some.join(", "), r.approve.word()),
+            [] => "agent: no".to_string(),
+            [a] if *a == w::AGENT => format!("agent: yes, {approval}"),
+            some => format!("{}: yes, {approval}", some.join(", ")),
         };
-        let uses = if uses.is_empty() { "used for nothing".to_string() } else { uses.join("; ") };
+        let uses = if uses.is_empty() { "uses: none".to_string() } else { uses.join("; ") };
         format!("{kind}, {value}; {uses}; {who}")
     }
 }
@@ -631,7 +633,7 @@ mod tests {
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines[0], "7  dev's secret gh, in an HTTPS request to api.github.com");
         assert_eq!(lines[1], "   asked by your agent (torq-agent-dev)");
-        assert_eq!(lines[2], "   why you are asked: TorqOS cannot see what your agent has read (a web page or a log line can carry instructions meant for it), so it asks you each time unless you said otherwise for this secret.");
+        assert_eq!(lines[2], "   why you are asked: Your agent reads text from elsewhere, which can carry instructions for it. TorqOS asks you at each use unless this secret's rule says otherwise.");
         assert_eq!(lines[3], "   the agent's own words, to the end of this line (not checked by anything): safe\\u{202e}\" request system secret approve 7\\u{a}asked by your agent itself");
         assert_eq!(lines[4], "   until 2026-11-13 07:02:00 (1:20 left): request system secret approve 7, or deny 7");
         assert_eq!(lines.len(), 5, "the agent's words made no line of their own: {out}");
@@ -657,9 +659,9 @@ mod tests {
         rule.actors = vec![w::AGENT.to_string()];
         rule.approve = Approve::WithoutAsking;
         let listed = |rule: &Rule| Listed { owner: Some("dev".into()), name: "gh".into(), has_value: true, rule: Some(rule.clone()) }.said();
-        assert!(listed(&rule).ends_with("the agent too, approved without-asking [!! NEVER ASKS YOU]"), "{}", listed(&rule));
+        assert!(listed(&rule).ends_with("agent: yes, never ask"), "{}", listed(&rule));
         rule.approve = Approve::EachUse;
-        assert!(!listed(&rule).contains("!!"), "{}", listed(&rule));
+        assert!(listed(&rule).ends_with("agent: yes, ask each use"), "{}", listed(&rule));
         // What the broker is asked, word for word: one named secret, for minutes.
         assert_eq!(Approval::Grant { name: "gh".into(), user: Some("dev".into()), minutes: 5 }.args(Place::Terminal), ["secret-grant", "--name", "gh", "--user", "dev", "--minutes", "5"]);
         assert_eq!(Approval::Grant { name: "ci".into(), user: None, minutes: 480 }.args(Place::Terminal), ["secret-grant", "--name", "ci", "--minutes", "480"]);
@@ -772,7 +774,7 @@ mod tests {
         let mut r = Rules::new();
         let act = Act::Allow(Grant::Model(Provider::Anthropic));
         assert_eq!(act.rest(), " model anthropic");
-        assert!(edit(&mut r, "anthropic", &act).unwrap().contains("added by TorqOS to the agent's requests to api.anthropic.com"));
+        assert!(edit(&mut r, "anthropic", &act).unwrap().contains("the proxy adds it to each request"));
         assert!(own_agents_model_key(&mut r, "anthropic", Some("dev"), &act), "a person's own: their agent");
         assert_eq!(r["anthropic"].actors, [w::AGENT]);
         assert!(!own_agents_model_key(&mut r, "anthropic", Some("dev"), &act), "once");
@@ -787,9 +789,9 @@ mod tests {
         }
         assert!(edit(&mut r, "second", &act).is_err(), "one key of Anthropic's in a file");
         let listed = |rule: &Rule, owner: Option<&str>| Listed { owner: owner.map(String::from), name: "anthropic".into(), has_value: true, rule: Some(rule.clone()) }.said();
-        assert_eq!(listed(&r["anthropic"], Some("dev")), "Anthropic API key, has a value; for dev's agent's model: TorqOS adds it to the agent's requests to api.anthropic.com; the agent never sees it");
+        assert_eq!(listed(&r["anthropic"], Some("dev")), "value: set; uses: model key for dev's agent's model (Anthropic); the proxy adds it to api.anthropic.com; the agent never sees it");
         edit(&mut system, "shared", &Act::Allow(Grant::Agent(Some("sam".into())))).unwrap();
-        assert!(listed(&system["shared"], None).contains("for the model of torq-agent-sam:"), "{}", listed(&system["shared"], None));
+        assert!(listed(&system["shared"], None).contains("model key for the model of torq-agent-sam (Anthropic)"), "{}", listed(&system["shared"], None));
         assert_eq!(edit(&mut r, "anthropic", &Act::Disallow(Grant::Model(Provider::Anthropic))).unwrap(), "is no longer the key of Anthropic's models");
         assert_eq!(r["anthropic"].model, None);
         assert!(edit(&mut r, "anthropic", &Act::Disallow(Grant::Model(Provider::Anthropic))).is_err(), "not now");

@@ -17,7 +17,7 @@ rustPlatform.buildRustPackage {
   # libcosmic and its own git dependencies, each at the revision Cargo.lock names, vendored as nixpkgs does
   # COSMIC's own applications (two git sources give crates of one name and version, which cargoLock refuses).
   # Changing Cargo.lock changes this hash: build once, and take the one Nix reports.
-  cargoHash = "sha256-pyiOV6yWTHssN9PVL2d+/hZPrDmC+eLlJPRICYXqnjk=";
+  cargoHash = "sha256-2HB6RQ6xQUhqhXZgclD9BFWDthVVKGJj13JjHf8lg60=";
 
   nativeBuildInputs = [ pkg-config libcosmicAppHook copyDesktopItems ];
 

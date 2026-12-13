@@ -21,7 +21,7 @@ git = "https://github.com/pop-os/libcosmic"
 rev = "430f3d48a97d8779f9c1985473912e594ccca1ae"
 default-features = false
 # applet-token: the agent's applet raises its window (an activation token); single-instance: one agent window a person.
-features = ["winit", "tokio", "dbus-config", "multi-window", "applet", "applet-token", "single-instance"]
+features = ["winit", "tokio", "dbus-config", "multi-window", "applet", "applet-token", "single-instance", "markdown"]
 
 # The window, and TorqOS in COSMIC's panel (ADR-049).
 [[bin]]

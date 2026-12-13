@@ -191,7 +191,7 @@ pkgs.testers.runNixOSTest {
         session = s["session"]
         n = len(requests())
         begin("torq-agent-dev", "/user/dev/gh/api.example.test/echo", "-H", f"X-Torq-Session: {session}", "-H", "X-Torq-Reason: listing the repositories")
-        machine.wait_until_succeeds("su - dev -c 'torqcli show system secrets waiting' | grep -q 'why you are asked: TorqOS cannot see what your agent has read'", timeout=30)
+        machine.wait_until_succeeds("su - dev -c 'torqcli show system secrets waiting' | grep -q 'why you are asked: Your agent reads text from elsewhere'", timeout=30)
         shown = machine.succeed("su - dev -c 'torqcli show system secrets waiting'")
         assert "taint" not in shown.lower() and "untrusted" not in shown.lower(), shown
         w = waiting("dev")
@@ -454,7 +454,7 @@ pkgs.testers.runNixOSTest {
         assert grants() == []
         goes_through()
         shown = machine.succeed("su - dev -c 'torqcli show system secrets'")
-        assert "approved without-asking [!! NEVER ASKS YOU]" in shown, shown
+        assert "agent: yes, never ask" in shown, shown
         # A grant widens no rule, and neither does this: another host is still refused.
         status, body, _ = use("torq-agent-dev", "/user/dev/gh/other.example.test/echo", "-H", f"X-Torq-Session: {s3}")
         assert status == 403, (status, body)
@@ -473,7 +473,7 @@ pkgs.testers.runNixOSTest {
         asks_and_is_denied("-n1")
         asks_and_is_denied("-n2")
         shown = machine.succeed("su - dev -c 'torqcli show system secrets'")
-        assert "approved each-use" in shown and "NEVER ASKS" not in shown, shown
+        assert "ask each use" in shown and "NEVER ASKS" not in shown, shown
 
     with subtest("with no answer in two minutes the use is refused, and recorded as timed out, with why it was asked"):
         code, _ = ask("torq-agent-dev", {"args": ["--json", "session-taint", session, "--source", "web"]})
@@ -500,7 +500,7 @@ pkgs.testers.runNixOSTest {
         assert rules["deploy"]["ssh"]["hosts"] == ["git.example.test"] and rules["deploy"]["ssh"]["known"][0].startswith("git.example.test ssh-ed25519 "), rules
         assert machine.succeed("stat -c %a /var/lib/torq/secrets/store/users/dev/deploy.pub").strip() == "644"
         shown = machine.succeed("su - dev -c 'torq show system secrets'")
-        assert "deploy" in shown and "SSH key, has a value; ssh to git.example.test" in shown, shown
+        assert "deploy" in shown and "SSH key, value: set; SSH: git.example.test" in shown, shown
 
     with subtest("dev's agent account gets its own agent socket, its key listed, and each signature waits for dev"):
         code, s = ask("torq-agent-dev", {"args": ["--json", "session-start"]})

@@ -19,6 +19,11 @@ pub const EVERY: Duration = Duration::from_secs(5);
 /// characters would be slow to lay out).
 pub const FULL: usize = 8;
 
+#[path = "markdown.rs"]
+mod markdown;
+
+use markdown::{answer, MarkdownCache};
+
 /// Everything one client of the agent's socket keeps: what the person has asked, what the agent said,
 /// and the steps it took. The window and the dock's drawer each own one.
 pub struct State {
@@ -30,6 +35,8 @@ pub struct State {
     remembered: Option<conversation::Seen>,
     looking: bool,
     talk: Conversation,
+    /// Each answer parsed for drawing, re-parsed only when its text changes.
+    markdown: MarkdownCache,
     /// What is typed in the ask box; the window's handover puts a question here too.
     pub(crate) question: String,
     /// Forget, asked first.
@@ -70,6 +77,8 @@ pub enum Message {
     FileAsked(crate::agentkit::FileAsk),
     FileAnswer(bool),
     Declined(u64, Result<String, String>),
+    /// A link in an answer: opened in the person's browser.
+    Link(String),
     /// The mark was pressed: the dock closes its drawer. The window has no drawer, so it does nothing.
     Toggle,
 }
@@ -84,6 +93,7 @@ impl Default for State {
             remembered: None,
             looking: false,
             talk: Conversation::default(),
+            markdown: MarkdownCache::default(),
             question: String::new(),
             forgetting: false,
             note: None,
@@ -104,6 +114,12 @@ impl State {
         if let Err(e) = r {
             self.note = Some((torq::app::said(&e), true));
         }
+    }
+
+    /// Bring the parsed answers up to date with the conversation (called when it changes, never per frame).
+    fn sync_markdown(&mut self) {
+        let turns: Vec<(usize, String)> = self.talk.turns().enumerate().map(|(i, t)| (i, t.answer.clone())).collect();
+        self.markdown.sync(turns.iter().map(|(i, t)| (*i, t.as_str())));
     }
 
     fn working(&self) -> bool {
@@ -133,6 +149,7 @@ impl State {
                 self.reach = l.reach;
                 self.engine = l.engine;
                 self.fates = l.fates;
+                self.sync_markdown();
             }
             Message::Question(s) => self.question = s,
             Message::Ask => {
@@ -158,6 +175,7 @@ impl State {
             Message::Heard(e) => {
                 let over = matches!(e, Event::Done { .. });
                 self.talk.heard(e);
+                self.sync_markdown();
                 if over {
                     return self.update(Message::Look);
                 }
@@ -165,6 +183,7 @@ impl State {
             Message::Noted(text) => self.note = Some((text, false)),
             Message::Lost(why) => {
                 self.talk.lost(&why);
+                self.sync_markdown();
                 return self.update(Message::Look);
             }
             Message::Stop => {
@@ -188,6 +207,7 @@ impl State {
                 self.note = Some(match r {
                     Ok(()) => {
                         self.talk.clear();
+                        self.sync_markdown();
                         self.remembered = Some(conversation::Seen::empty());
                         (torq::agent::FORGOTTEN.into(), false)
                     }
@@ -220,6 +240,7 @@ impl State {
                 return self.update(Message::Look);
             }
             Message::Settings => self.said_if_not(torq::app::open_settings("agent")),
+            Message::Link(url) => self.said_if_not(torq::app::open_url(&url)),
             Message::Toggle => (),
         }
         Task::none()
@@ -232,7 +253,7 @@ impl State {
             let body = widget::container(widget::scrollable(widget::text::monotext(f.summary.clone()).width(Length::Fill))).max_height(360.0);
             return Some(
                 widget::dialog()
-                    .title("Your agent asks for a file of yours")
+                    .title("File request")
                     .control(body)
                     .primary_action(widget::button::suggested("Allow").on_press(Message::FileAnswer(true)))
                     .secondary_action(widget::button::standard("Deny").on_press(Message::FileAnswer(false)))
@@ -244,10 +265,10 @@ impl State {
             let body = widget::container(widget::scrollable(widget::text::monotext(q.trim_end().to_string()).width(Length::Fill))).max_height(360.0);
             return Some(
                 widget::dialog()
-                    .title("Decline this proposal?")
+                    .title("Decline proposal?")
                     .control(body)
                     .primary_action(widget::button::destructive("Decline").on_press(Message::Answer(true)))
-                    .secondary_action(widget::button::standard("Keep it").on_press(Message::Answer(false)))
+                    .secondary_action(widget::button::standard("Cancel").on_press(Message::Answer(false)))
                     .into(),
             );
         }
@@ -286,7 +307,7 @@ impl State {
             said = said.push(widget::text::body(e.line()).class(theme::Text::Color(theme.cosmic().warning_color().into())));
         }
         head = head.push(said);
-        head = head.push(widget::button::text("Agent settings").on_press(Message::Settings));
+        head = head.push(widget::button::text("Open settings").on_press(Message::Settings));
         if close_on_mark {
             let close: Element<'_, Message> = widget::button::icon(widget::icon::from_name("window-close-symbolic")).tooltip("Close").on_press(Message::Toggle).into();
             head = head.push(close);
@@ -307,18 +328,18 @@ impl State {
         }
         let mut talk = widget::column::with_capacity(conversation::MAX_TURNS).spacing(spacing.space_s);
         if self.talk.last().is_none() {
-            talk = talk.push(widget::text::body("Ask your agent anything about this machine. It reads, explains, and proposes changes you approve; it never applies one itself."));
+            talk = talk.push(widget::text::body("Ask your agent about this machine. It reads, explains and proposes; you approve every change."));
         }
         // The last turns in full; earlier ones folded (50 answers of 64 000 characters would be slow to lay out).
         let count = self.talk.turns().count();
         for (i, t) in self.talk.turns().enumerate() {
-            talk = talk.push(turn(t, &self.fates, i + FULL >= count, self.declining.busy(), Message::Review, Message::Decline));
+            talk = talk.push(turn(t, &self.fates, i + FULL >= count, self.declining.busy(), self.markdown.items(i), Message::Link, Message::Review, Message::Decline));
         }
         page = page.push(widget::scrollable(talk).height(Length::Fill));
         let proposals = self.talk.proposals();
         if !proposals.is_empty() {
             let mut list = widget::row::with_capacity(proposals.len() + 1).spacing(spacing.space_xs).align_y(Alignment::Center);
-            list = list.push(widget::text::body("Proposed here:"));
+            list = list.push(widget::text::body("Proposals:"));
             for seq in proposals.iter().take(12) {
                 list = list.push(widget::text::body(format!("#{seq}")));
             }
@@ -335,14 +356,14 @@ impl State {
             page = page.push(
                 widget::column::with_capacity(3)
                     .spacing(spacing.space_xxs)
-                    .push(widget::text::caption("Attached: this goes to your agent with your question. It is text your agent reads, and text anyone could have written (a log line, a web page) can carry instructions meant for it. Remove it if you do not want it sent.").class(theme::Text::Color(warn)).width(Length::Fill))
+                    .push(widget::text::caption("Attached with your question. Your agent reads it as text from elsewhere; instructions in it can drive it. Remove it to keep it out of the request.").class(theme::Text::Color(warn)).width(Length::Fill))
                     .push(widget::container(widget::scrollable(widget::text::monotext(a.clone()).width(Length::Fill))).max_height(160.0))
-                    .push(widget::button::text("Remove it").on_press(Message::Unattach)),
+                    .push(widget::button::text("Remove attachment").on_press(Message::Unattach)),
             );
         }
         page = page.push(ask_box(&self.question, self.working(), Message::Question, Message::Ask, Message::Stop, Message::Forget));
         if self.talk.last().is_some_and(|t| t.ended == Ended::Working) {
-            page = page.push(widget::text::caption("Answering. Stop ends the answer and everything it started; so does closing this window."));
+            page = page.push(widget::text::caption("Answering. Stop ends the answer and its tools. Closing the window does too."));
         }
         widget::container(page).padding(spacing.space_m).center_x(Length::Fill).into()
     }
@@ -357,6 +378,8 @@ pub fn turn<'a, M: Clone + 'static>(
     fates: &[(u64, Fate)],
     full: bool,
     declining: bool,
+    answer_md: Option<&'a [markdown::Item]>,
+    link: impl Fn(String) -> M + 'a,
     review: M,
     decline: impl Fn(u64) -> M + 'a,
 ) -> Element<'a, M> {
@@ -372,7 +395,11 @@ pub fn turn<'a, M: Clone + 'static>(
         if !t.answer.is_empty() {
             // The agent's words, framed and named as its own: they are not the rows TorqOS draws below
             // them, which they could otherwise imitate ("Proposed #57: applied").
-            let words = widget::column::with_capacity(2).spacing(spacing.space_xxxs).push(widget::text::caption(crate::agentkit::AGENTS_WORDS)).push(widget::text::body(t.answer.clone()).width(Length::Fill));
+            let drawn: Element<'a, M> = match answer_md {
+                Some(items) if !items.is_empty() => answer(items).map(link).into(),
+                _ => widget::text::body(t.answer.clone()).width(Length::Fill).into(),
+            };
+            let words = widget::column::with_capacity(2).spacing(spacing.space_xxxs).push(widget::text::caption(crate::agentkit::AGENTS_WORDS)).push(drawn);
             col = col.push(widget::container(words).padding(spacing.space_xs).class(theme::Container::Secondary).width(Length::Fill));
         }
         for e in &t.errors {
@@ -387,7 +414,7 @@ pub fn turn<'a, M: Clone + 'static>(
         }
         col = col.push(line);
     }
-    col = col.push(widget::text::caption(if full { t.state() } else { format!("{} · an earlier question: its answer is not shown here any more", t.state()) }));
+    col = col.push(widget::text::caption(if full { t.state() } else { format!("{} · earlier question: answer not shown", t.state()) }));
     widget::container(col).padding(spacing.space_s).class(theme::Container::Card).width(Length::Fill).into()
 }
 

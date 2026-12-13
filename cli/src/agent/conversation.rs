@@ -81,14 +81,23 @@ impl Conversation {
     pub fn heard(&mut self, e: Event) {
         let Some(t) = self.turns.back_mut().filter(|t| t.ended == Ended::Working) else { return };
         match e {
+            // The answer streams in pieces cut anywhere, mid-word too: each is added as it came, its lines
+            // cleaned and its line breaks kept (a piece's own trailing break included), never one of ours.
             Event::Say { text } => {
-                if !t.answer.is_empty() {
-                    t.answer.push('\n');
+                if t.answer.chars().count() < MAX_ANSWER {
+                    t.answer.push_str(&text.replace('\r', "").split('\n').map(crate::history::clean).collect::<Vec<_>>().join("\n"));
+                    if t.answer.chars().count() > MAX_ANSWER {
+                        t.answer = shown(&t.answer, MAX_ANSWER);
+                    }
                 }
-                t.answer.push_str(&text);
-                t.answer = shown(&t.answer, MAX_ANSWER);
             }
-            Event::Called { tool } => push_bounded(&mut t.called, crate::history::one_line(&tool, 64)),
+            // What it says after using a tool is a new paragraph, not the end of the sentence before.
+            Event::Called { tool } => {
+                if !t.answer.is_empty() && !t.answer.ends_with("\n\n") {
+                    t.answer.push_str(if t.answer.ends_with('\n') { "\n" } else { "\n\n" });
+                }
+                push_bounded(&mut t.called, crate::history::one_line(&tool, 64))
+            }
             Event::Proposed { seq } => push_bounded(&mut t.proposed, seq),
             Event::Error { text } => push_bounded(&mut t.errors, shown(&text, 2000)),
             // Killed by `stop` (its signal's code, 128 + 9) is stopped, not failed.
@@ -344,6 +353,29 @@ mod tests {
         // Nothing more lands on a turn that is over.
         c.heard(Event::Say { text: "late".into() });
         assert!(!c.last().unwrap().answer.contains("late"));
+    }
+
+    /// A streamed answer is its pieces as they came, cut anywhere: no break of ours between them, a piece's own
+    /// breaks kept (a trailing one too), and what follows a tool's use is a paragraph of its own.
+    #[test]
+    fn a_streamed_answer_is_joined_as_it_came() {
+        let mut c = Conversation::default();
+        c.asked("hello");
+        for piece in ["Hi!\n", "I'm here. I don", "'t know whether Print Scre", "en worked.\r", "\n\n- one", "\n- two"] {
+            c.heard(Event::Say { text: piece.into() });
+        }
+        assert_eq!(c.last().unwrap().answer, "Hi!\nI'm here. I don't know whether Print Screen worked.\n\n- one\n- two");
+        c.heard(Event::Called { tool: "ran a command".into() });
+        c.heard(Event::Say { text: "Done.".into() });
+        assert!(c.last().unwrap().answer.ends_with("- two\n\nDone."), "{:?}", c.last().unwrap().answer);
+        // A tool used before any words adds no empty paragraph; one used after a paragraph's end adds no third break.
+        let mut d = Conversation::default();
+        d.asked("q");
+        d.heard(Event::Called { tool: "t".into() });
+        d.heard(Event::Say { text: "Looked.\n".into() });
+        d.heard(Event::Called { tool: "t".into() });
+        d.heard(Event::Say { text: "Again.".into() });
+        assert_eq!(d.last().unwrap().answer, "Looked.\n\nAgain.");
     }
 
     #[test]

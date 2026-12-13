@@ -119,7 +119,7 @@ fn notify(c: &Crash, uid: u32) -> zbus::Result<()> {
                         // The person clicked and nothing opened: said to them, not only to the journal.
                         eprintln!("torq-crash-watch: opening the agent's window: {e:#}");
                         let none = std::collections::HashMap::<&str, zbus::zvariant::Value>::new();
-                        let told: zbus::Result<u32> = bus.call("Notify", &("TorqOS", 0u32, "torqos", "The agent's window did not open", crash::markup(&torq::app::said(&e)).as_str(), Vec::<&str>::new(), none, -1i32));
+                        let told: zbus::Result<u32> = bus.call("Notify", &("TorqOS", 0u32, "torqos", "Agent window did not open", crash::markup(&torq::app::said(&e)).as_str(), Vec::<&str>::new(), none, -1i32));
                         if let Err(e) = told {
                             eprintln!("torq-crash-watch: saying so: {e}");
                         }

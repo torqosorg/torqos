@@ -1275,7 +1275,7 @@ fn a_person_is_told_why_before_applying() {
     let (w, c) = apply_warning(&json!({"tier": "user", "tainted": false, "actor": "user", "data": {}}), "casey");
     assert_eq!((w.as_str(), c), ("", None));
     let (w, _) = apply_warning(&json!({"tier": "user", "tainted": true, "actor": "agent", "data": {"agent_for": "casey", "check": {"tree": "ab", "result": "not checked", "why": "the check did not finish in time"}}}), "casey");
-    assert!(w.contains("TorqOS could not check this change beforehand (the check did not finish in time): if it is not valid, applying it fails and changes nothing. "), "{w}");
+    assert!(w.contains("Not checked before recording: the check did not finish in time. If it is invalid, applying it fails and changes nothing. "), "{w}");
     let (w, _) = apply_warning(&json!({"tier": "user", "tainted": true, "actor": "agent", "data": {"agent_for": "casey", "check": {"tree": "ab", "result": "valid", "warnings": []}}}), "casey");
     assert!(!w.contains("could not check"), "{w}");
     // An agent's: said so, with what it reported reading in plain words; never the record's own words.
@@ -1283,19 +1283,19 @@ fn a_person_is_told_why_before_applying() {
     assert_eq!(w, "Your agent proposed this. Before proposing it, it read text that anyone could have written (the system's log, the record of changes): a log line, a device's name or a web page can carry instructions meant for it. Judge the change itself, shown above, not the reason given for it. ");
     assert!(c.is_none());
     let (w, _) = apply_warning(&json!({"tier": "user", "tainted": true, "actor": "agent", "data": {"agent_for": "casey"}}), "casey");
-    assert_eq!(w, "Your agent proposed this. TorqOS cannot see what it had read. Judge the change itself, shown above, not the reason given for it. ");
+    assert_eq!(w, "Your agent proposed this. TorqOS cannot see what it read. Judge the change itself, shown above, not the reason given for it. ");
     // To anyone else it is that person's agent, never "your"; with no person recorded, an agent.
     let (w, _) = apply_warning(&json!({"tier": "user", "tainted": true, "actor": "agent", "data": {"agent_for": "casey"}}), "sam");
-    assert_eq!(w, "casey's agent proposed this. TorqOS cannot see what it had read. Judge the change itself, shown above, not the reason given for it. ");
+    assert_eq!(w, "casey's agent proposed this. TorqOS cannot see what it read. Judge the change itself, shown above, not the reason given for it. ");
     let (w, _) = apply_warning(&json!({"tier": "user", "tainted": true, "actor": "agent", "data": {}}), "casey");
     assert!(w.starts_with("An agent proposed this. "), "{w}");
     // One an older broker left unmarked is an agent's all the same: said, as any agent's is.
     let (w, _) = apply_warning(&json!({"tier": "user", "tainted": false, "actor": "agent", "data": {"agent_for": "casey"}}), "casey");
-    assert!(w.starts_with("Your agent proposed this. TorqOS cannot see what it had read. Judge"), "{w}");
+    assert!(w.starts_with("Your agent proposed this. TorqOS cannot see what it read. Judge"), "{w}");
     // As an older broker recorded one (its words for the old loop, a coding tool, a model): the same sentence.
     for old in [json!(["not-the-resident-agent", "coding-tool"]), json!(["local-tcp-model"]), json!(["not-the-resident-agent"])] {
         let (w, _) = apply_warning(&json!({"tier": "user", "tainted": true, "actor": "agent", "data": {"agent_for": "casey", "session": {"id": "s", "tainted_by": old}}}), "casey");
-        assert!(w.starts_with("Your agent proposed this. TorqOS cannot see what it had read. Judge"), "{w}");
+        assert!(w.starts_with("Your agent proposed this. TorqOS cannot see what it read. Judge"), "{w}");
         assert!(!w.contains("resident") && !w.contains("coding-tool") && !w.contains("model") && !w.contains("taint"), "{w}");
     }
     // A person's own, who said it came from untrusted text.

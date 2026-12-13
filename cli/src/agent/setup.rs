@@ -48,7 +48,7 @@ impl Engine {
         if self.provider == "local" {
             format!("{} · runs on {}", self.model, self.maker)
         } else {
-            format!("{} · what it reads goes to {}", self.model, self.maker)
+            format!("{} via {}", self.model, self.maker)
         }
     }
 
@@ -78,7 +78,7 @@ pub struct Setup {
 
 /// How long the agent keeps a conversation, in a line.
 pub fn history_line(days: u32) -> String {
-    format!("A conversation no one has touched for {days} days is deleted (`torq agent history days`)")
+    format!("A conversation untouched for {days} days is deleted (`torq agent history days`)")
 }
 
 /// `show system agent`: the person's agent in a few lines.
@@ -88,16 +88,16 @@ pub fn shown(s: &Setup) -> String {
     };
     let engine = match &s.engine {
         Some(e) => e.line(),
-        None => "Nothing yet: no model provider is chosen (`torq agent provider` and `torq agent model`, an administrator's change)".to_string(),
+        None => "No model yet: no provider is chosen (`torq agent provider` and `torq agent model`; an administrator's change)".to_string(),
     };
     format!(
-        "Your agent:   {agent} (an account of its own: it proposes, you apply)\n\
-         What answers: {engine}\n\
-         Its home:     /var/lib/{agent}\n  \
-         Space:      {}\n  \
-         History:    {}\n\
-         What it did:  show system agent activity\n\
-         Note:         For coding harnesses (Claude Code, opencode) and app development, set up an isolated TorqOS Project (`users <you> agent project`, ADR-062).\n",
+        "Account:      {agent} (unprivileged; it proposes, you apply)\n\
+         Model:        {engine}\n\
+         Home:         /var/lib/{agent}\n  \
+         Space:        {}\n  \
+         History:      {}\n\
+         Activity:     show system agent activity\n\
+         Coding tools:  Claude Code and opencode run in a TorqOS project, not as your agent (`users <you> agent project`).\n",
         s.home.line(),
         history_line(s.history_days)
     )
@@ -179,7 +179,7 @@ mod tests {
     #[test]
     fn the_provider_and_model_the_configuration_names() {
         let e = engine_of(r#"{"provider":"anthropic","model":"claude-sonnet-5-5"}"#).unwrap();
-        assert_eq!(e.line(), "claude-sonnet-5-5 · what it reads goes to Anthropic");
+        assert_eq!(e.line(), "claude-sonnet-5-5 via Anthropic");
         assert!(e.needs_key());
         let l = engine_of(r#"{"provider":"local","model":"qwen3-4b"}"#).unwrap();
         assert_eq!(l.line(), "qwen3-4b · runs on this machine (local model)");
@@ -235,14 +235,14 @@ mod tests {
             history_days: 30,
         };
         let out = shown(&s);
-        assert!(out.contains("Your agent:   torq-agent-alice"));
-        assert!(out.contains("What answers: claude-sonnet-5-5 · what it reads goes to Anthropic"));
-        assert!(out.contains("1.2 GB used of its limit of 10 GB"));
-        assert!(out.contains("isolated TorqOS Project"));
+        assert!(out.contains("Account:      torq-agent-alice"));
+        assert!(out.contains("Model:        claude-sonnet-5-5 via Anthropic"));
+        assert!(out.contains("1.2 GB of 10 GB used"));
+        assert!(out.contains("TorqOS project"));
         s.home = torq_wire::home::Home::Unlimited { why: "the disk it is on is ext2/ext3".into() };
         s.engine = None;
         let out = shown(&s);
-        assert!(out.contains("No limit: the disk it is on is ext2/ext3") && out.contains("What answers: Nothing yet"), "{out}");
+        assert!(out.contains("No limit: the disk it is on is ext2/ext3") && out.contains("Model:        No model yet"), "{out}");
         s.agent = None;
         assert!(shown(&s).starts_with("You have no agent: `torq agent people`"));
     }

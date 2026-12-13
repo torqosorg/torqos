@@ -55,9 +55,15 @@ let
         printf '%s\n' "HOME=$HOME" "NIX_USER_CONF_FILES=''${NIX_USER_CONF_FILES-}" "XDG_CONFIG_HOME=''${XDG_CONFIG_HOME-}" > "$HOME/torqcli-env" 2>/dev/null || true
         base=$(${pkgs.git}/bin/git -c safe.directory='*' -C /var/lib/torq/config rev-parse HEAD)
         diff=$(printf -- '--- /dev/null\n+++ b/users/alice/packages.json\n@@ -0,0 +1 @@\n+["htop"]\n')
+        # `-t` is socat's wait after its input ends (jq's pipe, at once), not an inactivity timeout: it
+        # must outlast what the broker may take — its turn at the checker and two evaluations, up to
+        # 11¼ minutes (broker/src/config.rs, broker/src/lib.rs) — and the agent's 12-minute stop of
+        # torqcli (agent/src/tools.rs PROPOSE_TIMEOUT), so the stand-in never cuts a proposal the real
+        # torqcli would still be waiting for. (It cut one at 30 s under load: this VM test's failure,
+        # 2026-12-12.)
         frames=$(${pkgs.jq}/bin/jq -cn --arg d "$diff" --arg b "$base" --arg s "$TORQ_AGENT_SESSION" \
           '{args: ["--json", "propose", "--base=\($b)", "--reason=htop for alice", "--session=\($s)"], diff: ($d + "\n")}' \
-          | ${pkgs.socat}/bin/socat -t 30 - UNIX-CONNECT:/run/torq/broker.sock)
+          | ${pkgs.socat}/bin/socat -t 730 - UNIX-CONNECT:/run/torq/broker.sock)
         seq=$(printf '%s\n' "$frames" | ${pkgs.jq}/bin/jq -rs 'map(.out // "") | join("") | fromjson | .seq' 2>/dev/null || true)
         case "$seq" in
           [0-9]*) echo "proposed as #$seq: a person applies it (request system apply $seq)." ;;
@@ -369,7 +375,7 @@ pkgs.testers.runNixOSTest {
         w = json.loads(machine.succeed("cat /run/torq-agent-home/alice.json"))
         assert w["state"] == "unlimited" and "TorqOS can limit an agent's home only on btrfs" in w["why"], w
         out = as_user("alice", "torqcli -c 'show system agent'")
-        assert "  Space:      No limit: the disk it is on is ext2/ext3, and TorqOS can limit an agent's home only on btrfs" in out, out
+        assert "  Space:        No limit: the disk it is on is ext2/ext3, and TorqOS can limit an agent's home only on btrfs" in out, out
 
     with subtest("each person's socket, theirs alone; the service started by it, not before"):
         machine.wait_for_unit("torq-agent@alice.socket")

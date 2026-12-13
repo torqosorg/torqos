@@ -91,7 +91,7 @@ pkgs.testers.runNixOSTest {
         out = in_session("torq-agent-ui --check")
         assert out.splitlines()[0] == "Idle · no conversation yet", out
         # What answers is said: the model, and that what it reads leaves the machine.
-        assert "stand-in-model · what it reads goes to Anthropic" in out, out
+        assert "stand-in-model via Anthropic" in out, out
         assert machine.succeed(f"ps -o user= -p $(systemctl show -P MainPID {unit})").strip() == "torq-agent-alice"
         # No key yet: the same client says so, with what to do; the machine's key is set (as an administrator would).
         code, out = machine.execute("su - alice -c 'torq ask hello' 2>&1")

@@ -11,6 +11,7 @@
 #![forbid(dead_code)]
 
 mod agentkit;
+mod markdown;
 
 use cosmic::applet::token::subscription::{activation_token_subscription, TokenRequest, TokenUpdate};
 use cosmic::cctk::sctk::reexports::calloop::channel::Sender as TokenSender;
@@ -56,6 +57,8 @@ struct Applet {
     looking: bool,
     /// The questions asked here.
     talk: Conversation,
+    /// Each answer parsed for drawing, re-parsed only when its text changes.
+    markdown: markdown::MarkdownCache,
     question: String,
     /// What a Stop or the like said, until the next action.
     note: Option<String>,
@@ -90,6 +93,8 @@ enum Message {
     FileAsked(agentkit::FileAsk),
     FileAnswer(bool),
     Declined(u64, Result<String, String>),
+    /// A link in an answer: opened in the person's browser.
+    Link(String),
     Settings,
     Token(TokenUpdate),
     PopupClosed(Id),
@@ -97,13 +102,19 @@ enum Message {
 }
 
 impl Applet {
+    /// Bring the parsed answers up to date with the conversation (called when it changes, never per frame).
+    fn sync_markdown(&mut self) {
+        let turns: Vec<(usize, String)> = self.talk.turns().enumerate().map(|(i, t)| (i, conversation::shown(&t.answer, SHOWN))).collect();
+        self.markdown.sync(turns.iter().map(|(i, t)| (*i, t.as_str())));
+    }
+
     fn working(&self) -> bool {
         self.talk.working() || matches!(self.reach, Ok(Some(Status { running: true, .. })))
     }
 
     fn popup_view(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
-        let mut col = widget::column::with_capacity(10).spacing(spacing.space_s).padding(spacing.space_s).width(Length::Fixed(380.0));
+        let mut col = widget::column::with_capacity(8).spacing(spacing.space_s).padding(spacing.space_s).width(Length::Fill).height(Length::Fill);
         col = col.push(widget::text::heading("TorqOS Agent"));
         let (line, _) = conversation::glance(&self.reach, self.talk.last());
         col = col.push(widget::text::body(line).width(Length::Fill));
@@ -117,42 +128,44 @@ impl Applet {
         if let Some(e) = &self.engine {
             col = col.push(widget::text::caption(e.line()).width(Length::Fill));
         }
-        col = col.push(
-            widget::text_input("Ask your agent…", &self.question)
-                .on_input(Message::Question)
-                .on_submit_maybe((!self.working()).then_some(|_| Message::Ask)),
-        );
+        // The conversation scrolls; the ask box stays pinned under it.
+        let mut talk = widget::column::with_capacity(10).spacing(spacing.space_s).width(Length::Fill);
         if let Some(t) = self.talk.last() {
-            col = col.push(widget::text::caption(t.question.clone()).width(Length::Fill));
+            talk = talk.push(widget::text::caption(t.question.clone()).width(Length::Fill));
             // Said before the answer, never scrolled out of sight: what it proposes waits for the person.
             if let Some(waits) = t.always_asked() {
                 let theme = cosmic::theme::active();
-                col = col.push(widget::text::caption(waits).class(cosmic::theme::Text::Color(theme.cosmic().warning_color().into())).width(Length::Fill));
+                talk = talk.push(widget::text::caption(waits).class(cosmic::theme::Text::Color(theme.cosmic().warning_color().into())).width(Length::Fill));
             }
             let mut answer = widget::column::with_capacity(4).spacing(spacing.space_xxs);
             if !t.answer.is_empty() {
                 // Named as the agent's own words, apart from the rows TorqOS draws.
                 answer = answer.push(widget::text::caption(crate::agentkit::AGENTS_WORDS));
-                answer = answer.push(widget::text::body(conversation::shown(&t.answer, SHOWN)).width(Length::Fill));
+                let at = self.talk.turns().count().saturating_sub(1);
+                let drawn: Element<'_, Message> = match self.markdown.items(at) {
+                    Some(items) if !items.is_empty() => markdown::answer(items).map(Message::Link).into(),
+                    _ => widget::text::body(conversation::shown(&t.answer, SHOWN)).width(Length::Fill).into(),
+                };
+                answer = answer.push(drawn);
             }
             for e in &t.errors {
                 answer = answer.push(widget::text::caption(e.clone()).width(Length::Fill));
             }
             answer = answer.push(widget::text::caption(t.state()));
-            col = col.push(widget::container(widget::scrollable(answer)).padding(spacing.space_xs).class(cosmic::theme::Container::Secondary).max_height(260.0));
+            talk = talk.push(widget::container(answer).padding(spacing.space_xs).class(cosmic::theme::Container::Secondary));
             for row in t.proposal_rows(&self.fates) {
                 let mut line = widget::row::with_capacity(2).align_y(Alignment::Center).push(widget::text::body(row.text).width(Length::Fill));
                 if row.review {
                     line = line.push(widget::button::standard("Review").on_press(Message::Review));
                     line = line.push(widget::button::destructive("Decline").on_press_maybe((!self.declining.busy()).then_some(Message::Decline(row.seq))));
                 }
-                col = col.push(line);
+                talk = talk.push(line);
             }
         }
         // A Decline's question, as torqcli asks it: the proposal, then yes or no.
         if let Some(q) = self.declining.question() {
-            col = col.push(widget::container(widget::scrollable(widget::text::monotext(q.trim_end().to_string()).width(Length::Fill))).max_height(200.0));
-            col = col.push(
+            talk = talk.push(widget::container(widget::scrollable(widget::text::monotext(q.trim_end().to_string()).width(Length::Fill))).max_height(200.0));
+            talk = talk.push(
                 widget::row::with_capacity(2)
                     .spacing(spacing.space_xs)
                     .push(widget::button::destructive("Decline it").on_press(Message::Answer(true)))
@@ -161,9 +174,9 @@ impl Applet {
         }
         // The agent asks for a file of the person's: exactly what, and why; nothing happens without their yes.
         if let Some(f) = &self.file_ask {
-            col = col.push(widget::text::heading("Your agent asks for a file of yours"));
-            col = col.push(widget::container(widget::scrollable(widget::text::monotext(f.summary.clone()).width(Length::Fill))).max_height(200.0));
-            col = col.push(
+            talk = talk.push(widget::text::heading("File request"));
+            talk = talk.push(widget::container(widget::scrollable(widget::text::monotext(f.summary.clone()).width(Length::Fill))).max_height(200.0));
+            talk = talk.push(
                 widget::row::with_capacity(2)
                     .spacing(spacing.space_xs)
                     .push(widget::button::suggested("Allow").on_press(Message::FileAnswer(true)))
@@ -171,14 +184,24 @@ impl Applet {
             );
         }
         if let Some(n) = &self.note {
-            col = col.push(widget::text::caption(n.clone()).width(Length::Fill));
+            talk = talk.push(widget::text::caption(n.clone()).width(Length::Fill));
         }
+        col = col.push(widget::scrollable(talk).height(Length::Fill));
         col = col.push(widget::divider::horizontal::default());
-        let mut buttons = widget::row::with_capacity(2).spacing(spacing.space_xs);
+        let mut ask = widget::row::with_capacity(3).spacing(spacing.space_xs).align_y(Alignment::Center);
+        ask = ask.push(
+            widget::text_input("Ask your agent…", &self.question)
+                .on_input(Message::Question)
+                .on_submit_maybe((!self.working()).then_some(|_| Message::Ask))
+                .width(Length::Fill),
+        );
+        ask = ask.push(widget::button::suggested("Ask").on_press_maybe((!self.working()).then_some(Message::Ask)));
         if self.working() {
-            buttons = buttons.push(widget::button::destructive("Stop").on_press(Message::Stop));
+            ask = ask.push(widget::button::destructive("Stop").on_press(Message::Stop));
         }
-        buttons = buttons.push(widget::button::text("Open").on_press(Message::Open));
+        col = col.push(ask);
+        let mut buttons = widget::row::with_capacity(2).spacing(spacing.space_xs);
+        buttons = buttons.push(widget::button::text("Open window").on_press(Message::Open));
         col = col.push(buttons);
         self.core.applet.popup_container(col).into()
     }
@@ -195,7 +218,7 @@ impl Applet {
 
     fn said_if_not(&mut self, r: std::io::Result<()>) {
         if let Err(e) = r {
-            self.note = Some(format!("could not start it: {e}"));
+            self.note = Some(format!("Could not start it: {e}"));
         }
     }
 }
@@ -231,7 +254,7 @@ impl cosmic::Application for Applet {
 
     fn init(core: cosmic::Core, _flags: ()) -> (Self, Task<cosmic::Action<Message>>) {
         let client = Client::mine();
-        let app = Applet { core, popup: None, client: client.clone(), reach: Ok(None), engine: None, fates: vec![], looking: true, talk: Conversation::default(), question: String::new(), note: None, remembered: None, tokens: None, declining: Default::default(), file_ask: None };
+        let app = Applet { core, popup: None, client: client.clone(), reach: Ok(None), engine: None, fates: vec![], looking: true, talk: Conversation::default(), markdown: markdown::MarkdownCache::default(), question: String::new(), note: None, remembered: None, tokens: None, declining: Default::default(), file_ask: None };
         (app, cosmic::task::future(async move { Message::Looked(agentkit::look(client, vec![], vec![]).await) }))
     }
 
@@ -261,6 +284,7 @@ impl cosmic::Application for Applet {
                 if let Ok(Some(st)) = &l.reach {
                     if conversation::at_look(&mut self.remembered, st, self.talk.working()) {
                         self.talk.clear();
+                        self.sync_markdown();
                         self.note = Some(torq::agent::FORGOTTEN_ELSEWHERE.into());
                     }
                 }
@@ -268,6 +292,7 @@ impl cosmic::Application for Applet {
                 self.reach = l.reach;
                 self.engine = l.engine;
                 self.fates = l.fates;
+                self.sync_markdown();
             }
             Message::Question(s) => self.question = s,
             Message::Ask => {
@@ -282,7 +307,7 @@ impl cosmic::Application for Applet {
                 if let Some(old) = self.file_ask.replace(f) {
                     old.reply.send(false);
                 }
-                self.note = Some("Your agent asks for a file of yours: open this panel to answer.".into());
+                self.note = Some("File request: open the panel to answer.".into());
             }
             Message::FileAnswer(yes) => {
                 if let Some(f) = self.file_ask.take() {
@@ -293,6 +318,7 @@ impl cosmic::Application for Applet {
             Message::Heard(e) => {
                 let over = matches!(e, Event::Done { .. });
                 self.talk.heard(e);
+                self.sync_markdown();
                 if over {
                     return self.update(Message::Look);
                 }
@@ -300,6 +326,7 @@ impl cosmic::Application for Applet {
             Message::Noted(text) => self.note = Some(text),
             Message::Lost(why) => {
                 self.talk.lost(&why);
+                self.sync_markdown();
                 return self.update(Message::Look);
             }
             Message::Stop => {
@@ -338,6 +365,11 @@ impl cosmic::Application for Applet {
             }
             Message::Open => self.launch(&torq::app::system_program(WINDOW)),
             Message::Review => self.launch(&format!("{} proposals", torq::app::system_program("torq-settings"))),
+            Message::Link(url) => {
+                if let Err(e) = torq::app::open_url(&url) {
+                    self.note = Some(torq::app::said(&e));
+                }
+            }
             Message::Settings => self.launch(&format!("{} agent", torq::app::system_program("torq-settings"))),
             Message::Token(TokenUpdate::Init(tx)) => self.tokens = Some(tx),
             Message::Token(TokenUpdate::Finished) => self.tokens = None,
@@ -367,7 +399,10 @@ impl cosmic::Application for Applet {
                 move |state: &mut Applet| {
                     let id = Id::unique();
                     state.popup = Some(id);
-                    let mut settings = state.core.applet.get_popup_settings(state.core.main_window_id().unwrap(), id, None, None, None);
+                    let mut settings = state.core.applet.get_popup_settings(state.core.main_window_id().unwrap(), id, Some((480, 720)), None, None);
+                    settings.positioner.size_limits = settings.positioner.size_limits
+                        .min_width(360.0).min_height(300.0)
+                        .max_width(480.0).max_height(720.0);
                     settings.positioner.anchor_rect = Rectangle {
                         x: (bounds.x - offset.x) as i32,
                         y: (bounds.y - offset.y) as i32,
