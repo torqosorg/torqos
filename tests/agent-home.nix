@@ -151,19 +151,28 @@ pkgs.testers.runNixOSTest {
         assert "Hello alice." in out, out
 
     with subtest("a conversation untouched longer than `torq agent history days` is not continued; a younger one is"):
-        def kept_since(days):
-            # The conversation as the service keeps it (agent/src/service/kept.rs), last touched `days` ago.
-            c = {"session_id": "torq-1-1", "questions": 3, "updated_unix": int(time.time()) - days * 86400,
+        def kept_since(days, current):
+            # The conversation as the service keeps it (agent/src/service/kept.rs, ADR-066), last touched `days` ago;
+            # and, when it is not the one selected, a young one that is.
+            now = int(time.time())
+            c = {"v": 1, "id": "torq-1-1", "title": "hello", "title_from": "question",
+                 "created_unix": now - days * 86400, "updated_unix": now - days * 86400, "questions": 3,
                  "messages": [{"role": "user", "text": "hello"}, {"role": "assistant", "text": "Hello alice.", "tool_calls": []}]}
+            other = {"v": 1, "id": "torq-1-2", "title": "", "title_from": "question", "created_unix": now, "updated_unix": now, "questions": 0, "messages": []}
             machine.succeed("systemctl stop torq-agent@alice.service")
-            machine.succeed(f"printf '%s' {shlex.quote(json.dumps(c))} > {mem}/history.json && chown torq-agent-alice:torq-agent-alice {mem}/history.json && chmod 600 {mem}/history.json")
+            machine.succeed(f"mkdir -p {mem}/sessions && chown torq-agent-alice:torq-agent-alice {mem}/sessions && chmod 700 {mem}/sessions")
+            for name, doc in [("torq-1-1", c), ("torq-1-2", other)]:
+                machine.succeed(f"printf '%s' {shlex.quote(json.dumps(doc))} > {mem}/sessions/{name}.json && chown torq-agent-alice:torq-agent-alice {mem}/sessions/{name}.json && chmod 600 {mem}/sessions/{name}.json")
+            chosen = "torq-1-1" if current else "torq-1-2"
+            machine.succeed(f"printf '%s' {chosen} > {mem}/current && chown torq-agent-alice:torq-agent-alice {mem}/current && chmod 600 {mem}/current")
         status = "printf '%s\\n' '{\"type\":\"status\"}' | socat -t 10 - UNIX-CONNECT:/run/torq-agent/alice.sock"
-        kept_since(6)
+        kept_since(6, current=True)
         assert json.loads(as_user("alice", status))["turns"] == 3
         assert as_user("alice", "torq ask 'remember?'").strip() == "You said hello."
-        kept_since(8)
+        # Older than the days, and not the one selected: deleted at the next start; the selected one is never.
+        kept_since(8, current=False)
         assert json.loads(as_user("alice", status))["turns"] == 0
-        machine.fail(f"test -e {mem}/history.json")
+        machine.fail(f"test -e {mem}/sessions/torq-1-1.json")
         assert as_user("alice", "torq ask 'remember?'").strip() == "I remember nothing."
 
     with subtest("a coding tool's old sign-in in an agent's home is deleted, as the agent, at the next run; a link it made leads nowhere else"):
