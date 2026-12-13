@@ -536,6 +536,8 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed(f"ls -A {mem}/sessions").strip() != "", "the current one is kept"
         assert machine.succeed(f"cat {mem}/current").strip() == fourth
         machine.fail(f"test -e {mem}/sessions/{third}.json")
+        # The service still answers, in the conversation the restart left current.
+        answers("hello", "Hello alice.")
 
     with subtest("what its run_command sees and may do, from inside: its own home and nothing of anyone else's, no privilege"):
         machine.succeed("chmod 755 /home/alice && echo open > /home/alice/open && chmod 644 /home/alice/open && echo outside > /tmp/outside && chmod 644 /tmp/outside")
@@ -819,9 +821,10 @@ pkgs.testers.runNixOSTest {
         answers("remember?", "You said hello.")
 
     with subtest("the service restarted: the conversation is the one it was"):
-        turns = raw("alice", {"type": "status"})[0]["turns"]
+        before = raw("alice", {"type": "status"})[0]
         machine.succeed(f"systemctl restart {unit}")
-        assert raw("alice", {"type": "status"}) == status(False, turns, 2)
+        # The conversation, its count and its selection's number are the service's, kept across its restart.
+        assert raw("alice", {"type": "status"}) == status(False, before["turns"], before["conversation"])
         answers("remember?", "You said hello.")
 
     with subtest("a frozen service cannot hold the terminal: Ctrl-C twice, or once and 5 s, gets alice out"):
