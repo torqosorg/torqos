@@ -4537,3 +4537,50 @@ content at the next), and a proposal must be judged on what it does, not on what
 - **Owner's decisions:** the pill's theme background at the dock's opacity but the drawer's near-opaque; a
   clear close button and Escape that work at once; a faint handle to find; the dock off by default, because
   the owner does not like it.
+
+## ADR-066 — A person's agent keeps several conversations: one file each, a cap, and a name of its own
+- **Status:** accepted, 2026-12-12 (owner decisions). Extends ADR-060 and ADR-064's one conversation.
+- **Context:** the service kept one conversation (`history.json`) and `Forget` deleted it. A person who wants to ask
+  about two things, or come back to one, lost the other; the window could show only the one. Yet what the model proxy
+  records is already grouped by a session id (`x-torq-session`), and the state folder has a small quota, so several
+  conversations cost little and can be bounded like one.
+- **Decision:**
+  1. **Storage: one file a conversation** in the agent's state folder (0700, `torq-agent-<person>`, its 256 MiB quota):
+     `sessions/<id>.json` (`{v,id,title,title_from,created_unix,updated_unix,questions,messages}`), `current` (the
+     selected id), `next` (the id counter, never reused) and `generation` (the selection's change counter, which the
+     windows reset on). Ids stay `torq-<unix>-<n>`, a valid proxy session tag, so `show system agent activity
+     conversation <id>` works unchanged. An older `history.json` is copied into `sessions/` once (fsynced) and removed;
+     an unreadable one starts a fresh conversation, as before.
+  2. **Bounds:** each file keeps ADR-060's 60 messages / 384 KiB kept / 512 KiB file; an untouched conversation past
+     `torq agent history days` is deleted at load, never the current one; past the cap the oldest `updated_unix` goes,
+     never the current one (where it is all that is left, a new one is refused). The cap is a setting,
+     `torq.agent.sessions.max` (50 by default, 1 to 1000), written as `sessionsMax` in `/etc/torq/agent-service.json`
+     as `historyDays` is. Names read from the folder are never trusted: each must be an id, its file a regular file
+     opened `O_NOFOLLOW`, and the `id` in it must be its name's; a title is cleaned on the way in and out.
+  3. **One current conversation per person**, the service's: `torq ask`, the applet and the window share it, so a
+     selection in one is what the others then show. `Forget` still means "delete the current one"; the wire adds
+     `List`, `New`, `Select`, `Rename`, `Delete` and `Event::Sessions { current, sessions, removed }`, new frames only
+     (an older service refuses `list` as "not a request"; the new client says so plainly). `New`/`Select`, and
+     deleting another conversation, are refused while a question is answered ("stop it first"); deleting the one being
+     answered stops it first, then deletes (the window asks once: "Stop the answer and delete this conversation?").
+  4. **Titles are written by the model, once.** After the first answered turn of a conversation the service makes one
+     bounded call, after `Done`, in a guarded background step so the answer is never delayed: same provider, model and
+     proxy, the *same session id* (so the record lists it in that conversation), no tools, `max_tokens = 24`, asked for
+     at most six words in the language of the question, given the question and the first 1200 characters of the answer.
+     It is cleaned to one line, ≤60 characters (`…` when cut), control characters and leading `#`/`-`/`•` removed,
+     wrapping quotes and backticks dropped, empty refused; display only, never one of TorqOS's action rows. A model
+     error, no model, or an empty result leaves the first question as the title. `title_from` is `model`, `person` or
+     `question`; a person's rename sets `person`, and the model never writes over it (rechecked under the lock).
+  5. **The person's surface:** `show system agent sessions` (each id, title, questions, when last spoken in, `*` on the
+     current one, the cap), `request system agent new|session <id>|rename <id> <title>|delete <id>`, and
+     `torq ask [--session <id> | --new]`. The window has a 240 px sidebar (New conversation; a row a conversation,
+     the current marked; the cap's drop said; Rename/Delete behind each row's …; Ctrl+N and F2), and the applet's popup
+     names the current conversation and offers the last three to switch to. The dock's drawer names it in its header.
+- **Security:** everything stays in the agent's state folder (0700, `torq-agent-<person>`, the 256 MiB quota); the
+  person reaches the conversations only through their socket, whose `SO_PEERCRED` admits only them; no home file, no
+  config, no new socket, no new privilege; title text never crosses into a root program. Deleting a conversation
+  deletes its file. Still one question at a time; a naming call is not a question and is guarded (at most one).
+- **Consequences:** `history.json` and `Conversation::fresh(generation)` are gone; `generation` is now the selection's
+  counter (bumped on New/Select/Delete-of-current/Forget), and windows learn which conversation is current from
+  `Event::Sessions` (a switch and a delete move the counter alike). One extra model request is recorded per new
+  conversation (~24 output tokens), the question it repeats included.

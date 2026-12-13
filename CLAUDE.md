@@ -56,7 +56,7 @@ modules/               the distribution, as NixOS modules (torq.* options)
   local-model.nix      a local model for the agents: torq-llm, llama.cpp with no network on a socket only the model proxy reaches, `torq.agent.local` (ADR-061)
   agent.nix            each person's agent account torq-agent-<person>, what it may propose, `torq agent run`, `torq agent provider`/`model`/`endpoint` and torq-agent@<person>, TorqOS's own agent, `torq agent journal` (ADR-041, ADR-051 3, ADR-064)
   agent-dock.nix       the TorqOS AI dock at the screen's edge, off by default: a layer-shell pill that opens into the agent's conversation, `torq.agent.dock` (ADR-065; built as an experiment, parked by the owner)
-  agent-home.nix       what an agent keeps, bounded: `torq agent history days`, `torq agent home limit` (each agent's home a btrfs subvolume with a quota, made at boot; ADR-060)
+  agent-home.nix       what an agent keeps, bounded: `torq agent history days`, `torq.agent.sessions.max` (several conversations, ADR-066), `torq agent home limit` (each agent's home a btrfs subvolume with a quota, made at boot; ADR-060)
   agent-projects.nix   a person's projects, their folders for their agent (ADR-062): `users/<name>/projects.json`, the harnesses enabled for the projects' VMs (`torq agent projects harness …`), `torq.agent.projects.web`
   agent-guest.nix      the projects' micro-VM guest (microvm.nix) and the host's units around it (ADR-062): one template per person, `torq-project-<person>@<project>.service`
 hosts/
@@ -173,6 +173,10 @@ agent's home a btrfs subvolume with a simple-quota limit, `show system agent` sa
    project-tagged proxy, no PATH hijacking, ADR-063 dropped (recommend Projects instead of blocking user space);
    heavier bridges deferred until after UX & Desktop.
 3. **UX & Desktop (Phase 5 + M4 gaps)**, then a focused bug sweep.
+4. **ADR-066 (several conversations), built on `work/agent-sessions` (2026-12-12, pending its full check):** each
+   conversation one file in the agent state folder, ids `torq-<unix>-<n>`, the cap `torq.agent.sessions.max` (50),
+   one current conversation for `torq ask`, the applet and the window, `show/request system agent sessions`, and a
+   title the model writes once after the first answer (the first question when it cannot). See the ADR.
 
 Milestones as built (`docs/ROADMAP.md`'s checkboxes are the most current record): M1, M1.5, M2 and M3
 are done. M3.5 (the install on real hardware) is partly done: the offline first build, network-first
@@ -239,11 +243,11 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   Each use of a secret by an agent asks its
   person, unless the secret's rule says `without-asking` or a grant of that one secret covers it (ADR-052,
   amended 2026-11-16: two words, one kind of grant; a person reads no word about taint or sessions for it).
-- **Tests.** Unit tests are `#[test]` functions: torqcli 526, wire 41, agent 39 (lib 22, service 16, scope 1),
-  torq-model-proxy 75 (+1 ignored, by hand) (all run 2026-12-11 on `work/adr-064-internal-agent`); broker 339 (across
-  its test binaries) and secrets 15 (2026-11-30, on `work/phase4`). The
-  `settings/` crate's own unit tests are 6 (the dock's pill and drawer geometry, and its sizes; run 2026-12-12); it is checked with
-  `nix develop .#torq-settings`.
+- **Tests.** Unit tests are `#[test]` functions: torqcli 538, wire 45, agent 55 (lib 26, service 25, prepare 3,
+  scope 1) (run 2026-12-12 on `work/agent-sessions`, ADR-066); torq-model-proxy 75 (+1 ignored, by hand) and broker
+  339 (across its test binaries), secrets 15 (2026-11-30, on `work/phase4`). The
+  `settings/` crate's own unit tests are 13 (the dock's pill and drawer geometry and its sizes, and the agent window's
+  conversation state; run 2026-12-12); it is checked with `nix develop .#torq-settings`.
   VM tests are `checks` in `flake.nix`, one file each in `tests/`. CI's `test` workflow runs on pull
   requests, by hand and inside each release, **not on pushes to `main`**, and GitHub does not run the
   full `nix flake check` for development: it runs on the check host. The last full check ran on 2026-12-11 at cf97e1a

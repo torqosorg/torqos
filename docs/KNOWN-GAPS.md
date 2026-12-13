@@ -2397,3 +2397,20 @@ Its §5 lists claims without a test.
      record does).
    - **Claude Code is pinned by `modules/claude-code-manifest.json`** (as dev mode pins it): a new upstream build needs
      that file refreshed (`modules/dev.nix` says how), or the VM's Claude Code lags it.
+
+6zzze. **Several conversations (ADR-066): what is open (built 2026-12-12 on `work/agent-sessions`).**
+   - **A conversation's id is printed whole** by `show system agent sessions`, not its first eight characters as the
+     plan proposed: ids are `torq-<unix>-<n>`, and two made in the same second share their first eight, so a person
+     could not pick one. The service still accepts the beginning of an id when exactly one matches.
+   - **Rename and delete are behind the … beside a row**, opened as a small dialog, not a `widget::context_menu`: the
+     context menu needs its own popup surface, routed through the window's messages, which is not built. `F2` names the
+     shown conversation (`Ctrl+N` starts one); the Delete key on a focused sidebar row is not bound.
+   - **The applet's caption and its three-row switch list are drawn but not seen in a VM:** the test screenshots the
+     window's sidebar (`window-sessions`), and no test opens the panel popup (a click on the panel's mark at a guessed
+     position).
+   - **The sidebar is shown by default with a header toggle; it does not hide itself below 560 px** (the plan's narrow
+     window): no window-resize subscription is wired.
+   - **A title is the last assistant message's text**, cut to 1200 characters for the naming call: in a turn with tools,
+     that is the final answer, not the first words it said on the way. A model that answers with a sentence rather
+     than a name has that sentence cleaned and cut to 60 characters; the first question is the fallback only when the
+     call fails or cleans to nothing.
