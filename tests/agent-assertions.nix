@@ -126,8 +126,8 @@ let
       if !(has plain) && has engine
         && !(plain.users.users ? torq-resident-dev) && !(engine.users.users ? torq-resident-dev)
         && (let settings = builtins.fromJSON (builtins.unsafeDiscardStringContext engine.environment.etc."torq/broker.json".text); in !(settings ? residents) && !(settings ? model) && settings.agent.agents == { torq-agent-dev = "dev"; })
-        && serviceJson engine == { provider = "anthropic"; model = "claude-sonnet-4-5"; endpoint = null; journal = false; historyDays = 30; proxyPort = 7801; }
-        && serviceJson plain == { provider = null; model = null; endpoint = null; journal = false; historyDays = 30; proxyPort = 7801; }
+        && serviceJson engine == { provider = "anthropic"; model = "claude-sonnet-4-5"; endpoint = null; journal = false; historyDays = 30; sessionsMax = 50; proxyPort = 7801; }
+        && serviceJson plain == { provider = null; model = null; endpoint = null; journal = false; historyDays = 30; sessionsMax = 50; proxyPort = 7801; }
       then "the service is where a provider is"
       else throw "agent-assertions: the agent's service is not exactly where a provider is chosen: ${builtins.toJSON (serviceJson engine)}")
     (let
@@ -135,9 +135,9 @@ let
       local = configOf { torq.agent = { provider = "local"; local.model = "qwen3-4b-instruct-2507-q4km"; }; };
       openrouter = configOf { torq.agent = { provider = "openrouter"; model = "anthropic/claude-sonnet-4.5"; }; };
     in
-      if serviceJson custom == { provider = "custom"; model = "my-model"; endpoint = "https://llm.example.com:8443/v1"; journal = true; historyDays = 9; proxyPort = 7801; }
+      if serviceJson custom == { provider = "custom"; model = "my-model"; endpoint = "https://llm.example.com:8443/v1"; journal = true; historyDays = 9; sessionsMax = 50; proxyPort = 7801; }
         && ours (failing { torq.agent = { provider = "custom"; model = "my-model"; endpoint = "https://llm.example.com:8443/v1"; }; }) == [ ]
-        && serviceJson local == { provider = "local"; model = "qwen3-4b-instruct-2507-q4km"; endpoint = null; journal = false; historyDays = 30; proxyPort = 7801; }
+        && serviceJson local == { provider = "local"; model = "qwen3-4b-instruct-2507-q4km"; endpoint = null; journal = false; historyDays = 30; sessionsMax = 50; proxyPort = 7801; }
         && ours (failing { torq.agent = { provider = "local"; local.model = "qwen3-4b-instruct-2507-q4km"; }; }) == [ ]
         && (serviceJson openrouter).model == "anthropic/claude-sonnet-4.5" && (serviceJson openrouter).provider == "openrouter"
       then "agent-service.json for each provider"

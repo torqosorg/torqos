@@ -349,7 +349,7 @@ pkgs.testers.runNixOSTest {
         assert [e for e in schema["settings"] if e.get("loc") == ["torq", "agent", "endpoint"]], "the endpoint is a setting"
         for gone in [["torq", "agent", "engine"], ["torq", "agent", "tools"], ["torq", "agent", "plainCommand"], ["torq", "agent", "opencodeModel"], ["torq", "agent", "service", "enable"]]:
             assert not [e for e in schema["settings"] if e.get("loc") == gone], gone
-        assert json.loads(machine.succeed("cat /etc/torq/agent-service.json")) == {"provider": "anthropic", "model": "stand-in-model", "endpoint": None, "journal": False, "historyDays": 30, "proxyPort": 7801}
+        assert json.loads(machine.succeed("cat /etc/torq/agent-service.json")) == {"provider": "anthropic", "model": "stand-in-model", "endpoint": None, "journal": False, "historyDays": 30, "sessionsMax": 50, "proxyPort": 7801}
         # Removed with the old loop (ADR-055, phase 2): its settings, its program, its second account.
         gone = [e["loc"] for e in schema["settings"] if e.get("loc", [])[:3] == ["torq", "agent", "doctor"]]
         assert gone == [], gone
