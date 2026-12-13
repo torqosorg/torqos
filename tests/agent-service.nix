@@ -494,8 +494,8 @@ pkgs.testers.runNixOSTest {
         named = naming(first)
         assert len(named) == 1, named
         assert named[0]["body"]["max_tokens"] == 24 and "tools" not in named[0]["body"], named[0]["body"]
-        said = named[0]["body"]["messages"][0]["content"]
-        assert said.startswith("Question: hello\nAnswer: Hello alice."), said
+        asked_text = named[0]["body"]["messages"][0]["content"]
+        assert asked_text.startswith("Question: hello\nAnswer: Hello alice."), asked_text
         # The first question, on no key, is what names it when the model cannot be asked; here the model was, so
         # the title is the model's (or, where it gave nothing usable, the question's: either is a title).
 
