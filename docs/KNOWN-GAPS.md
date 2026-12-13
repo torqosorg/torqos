@@ -745,6 +745,17 @@ Its §5 lists claims without a test.
 - **No aarch64 machine of its own** since the Mac VM was retired (ADR-030): an arm64-only failure
   cannot be reproduced by hand, only through CI's arm64 runners. If one appears and resists
   iterating through pushes, borrow an arm64 machine rather than guessing.
+- **The check host's processor has no AVX2, FMA or BMI2** (peterTorq: a Xeon E5-2690, Sandy Bridge, 2012), so
+  a prebuilt binary made for a newer x86_64 stops with SIGILL there. `local-model` cannot build on it since
+  nixos-unstable (2026-12): llama.cpp's web UI is built with vite 8, whose bundler rolldown (1.2.18, the npm
+  prebuilt `@rolldown/binding-linux-x64-gnu`) runs BMI2's `shlx` in plain code (the kernel's trap: invalid
+  opcode in `rolldown-binding.linux-x64-gnu.node`). The owner's decision (2026-12-13): accepted, `local-model`
+  is not checked on peterTorq; it builds on any newer machine (the laptop). Its red in a peterTorq full check is
+  this, nothing else. The same cause stopped nixpkgs' opencode build earlier (bun, ADR-058's notes).
+- **peterTorq's second disk (`/data`, sdb, 1000 GB)** is slow (2026-12-13: 3.4 MB/s, 246 ms per synced write;
+  the root disk 121 MB/s, 7 ms) and a VM test on it got SCSI aborts: builds and VM tests stay on the root disk,
+  `/data` holds logs and screenshots only. Large discards (`mkfs` without `-E nodiscard`, a wide `fstrim`) froze
+  both disks once: avoid them.
 
 ### UTM on a Mac (historical: that VM was the dev host until 2026-11-03, ADR-030)
 - niri needs 3D: UTM display card must be `virtio-gpu-gl-pci` with GPU acceleration on

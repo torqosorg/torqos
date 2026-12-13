@@ -263,7 +263,7 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   any unit (2026-11-16); never on the laptop. No test presses a button in the approval dialog (a VM test has the applet see a waiting use and send its yes). Say what was actually run; do not write that
   something is tested when it only exists.
 - **The dev host** is peterTorq, "the check host" (user `cwdavis`, repo `~/torqos`), an x86_64 ESXi VM with KVM
-  (8 vCPU, 32 GB, AVX2), since 2026-12-06: development and every heavy build (`nix flake check`, VM tests, the images)
+  (8 vCPU, 32 GB; a Xeon E5-2690, Sandy Bridge: AVX but no AVX2, FMA or BMI2), since 2026-12-06: development and every heavy build (`nix flake check`, VM tests, the images)
   run there. It replaces torq5 (user `viper`, repo `~/torq`, 2026-11-15 to 2026-12-05), which stopped booting and was
   deleted; what it held is in `~/torq5-recovery` on peterTorq, and its never-pushed branches under `refs/torq5/` in
   `~/torqos`. "The check host" in older entries of the docs means torq5. The owner's laptop (hostname `torqlaptop`,
