@@ -405,13 +405,31 @@ fn turn_away(stream: TcpStream, status: StatusCode, text: &str) {
     }
 }
 
+/// How long, and how much, a caller turned away on projects' socket is still listened to (`turn_away_unix`).
+const TURNED_AWAY_WAIT: Duration = Duration::from_secs(2);
+const TURNED_AWAY_BYTES: usize = 64 * 1024;
+
 /// The same, on projects' socket: written once the socket may be written (bounded, as the head is), then closed.
+/// What the caller sends meanwhile is taken and thrown away, never read as anything, for a short while and a
+/// bounded amount (`TURNED_AWAY_WAIT`, `TURNED_AWAY_BYTES`): a unix socket closed with the caller still writing
+/// fails its write, and a caller that stops there never reads why it was turned away (tests/agent-projects.nix
+/// on a fast machine, 2026-12-13).
 async fn turn_away_unix(mut stream: tokio::net::UnixStream, status: StatusCode, text: &str) {
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let answer = format!("HTTP/1.1 {} {}\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}", status.as_u16(), status.canonical_reason().unwrap_or(""), text.len());
     let _ = tokio::time::timeout(HEAD_WAIT, async {
         let _ = stream.write_all(answer.as_bytes()).await;
         let _ = stream.shutdown().await;
+    })
+    .await;
+    let _ = tokio::time::timeout(TURNED_AWAY_WAIT, async {
+        let (mut left, mut piece) = (TURNED_AWAY_BYTES, [0u8; 4096]);
+        while left > 0 {
+            match stream.read(&mut piece).await {
+                Ok(n) if n > 0 => left = left.saturating_sub(n),
+                _ => break,
+            }
+        }
     })
     .await;
 }
@@ -492,7 +510,8 @@ impl Proxy {
     }
 
     /// Serves projects' VMs on `listener` (ADR-062 4), for ever: each connection a project's, as its unit says
-    /// (`project::of_pid`), its agent's by the kernel's word (SO_PEERCRED), or turned away before a byte is read.
+    /// (`project::of_pid`), its agent's by the kernel's word (SO_PEERCRED), or turned away with nothing of what it
+    /// sends read as a request (`turn_away_unix`).
     pub async fn serve_projects(self: Arc<Self>, listener: tokio::net::UnixListener) -> io::Result<()> {
         let Some(projects) = self.projects.as_ref().map(|p| p.cgroups.clone()) else {
             return Err(io::Error::other("no projects are served here"));

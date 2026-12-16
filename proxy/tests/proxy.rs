@@ -164,6 +164,11 @@ async fn proxy_within(model: SocketAddr, an_agent: bool, policy: Policy, dial: D
 
 /// The same, with a local model listening at `local` (ADR-061), where there is one.
 async fn proxy_at(model: SocketAddr, an_agent: bool, policy: Policy, dial: Dial, limits: Limits, local: Option<PathBuf>) -> Running {
+    proxy_serving(model, an_agent, policy, dial, limits, local, None).await
+}
+
+/// The same, serving projects' VMs as `projects` says (ADR-062 4), where it says anything.
+async fn proxy_serving(model: SocketAddr, an_agent: bool, policy: Policy, dial: Dial, limits: Limits, local: Option<PathBuf>, projects: Option<torq_model_proxy::Projects>) -> Running {
     let record = tempfile::tempdir().unwrap();
     for person in ["alice", "bob"] {
         std::fs::create_dir(record.path().join(person)).unwrap();
@@ -195,7 +200,7 @@ async fn proxy_at(model: SocketAddr, an_agent: bool, policy: Policy, dial: Dial,
         local,
         openai_upstreams,
         pinned_model: None,
-        projects: None,
+        projects,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap();
@@ -781,6 +786,34 @@ async fn a_caller_that_is_not_an_agent_is_closed_at_once_without_a_word_read() {
     let back = until_closed(&mut c, Duration::from_secs(5)).await.expect("closed at once, before anything was sent");
     let (head, body) = parts(&back);
     assert!(head.starts_with("HTTP/1.1 403 ") && String::from_utf8_lossy(&body).contains("the agents' accounts"), "{head}");
+}
+
+/// A caller on projects' socket that is no project's VM is told so even when it sends its request after the proxy
+/// has answered: what it sends is still taken (and thrown away), so its write does not fail before it has read why
+/// (seen in tests/agent-projects.nix on a fast machine, 2026-12-13: socat's write met a closed socket and the
+/// refusal was never shown). Nothing of it is passed on or recorded.
+#[tokio::test]
+async fn a_caller_turned_away_on_projects_socket_reads_why_though_it_sends_late() {
+    let (model, mut got) = model("model.pem", "model.key", vec![]).await;
+    let cgroups = tempfile::tempdir().unwrap();
+    let projects = torq_model_proxy::Projects { web: true, cgroups: cgroups.path().into() };
+    // This test's account is alice's agent, and its process is in no project's unit: no project's VM.
+    let p = proxy_serving(model, true, closed(), dial_to(None), Limits::default(), None, Some(projects)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("projects.sock");
+    tokio::spawn(p.proxy.clone().serve_projects(tokio::net::UnixListener::bind(&socket).unwrap()));
+
+    let mut c = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    // Long enough for the proxy to have answered already.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    c.write_all(b"CONNECT example.org:443 HTTP/1.1\r\n\r\n").await.expect("what a caller turned away sends late is still taken");
+    c.shutdown().await.unwrap();
+    let mut back = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), c.read_to_end(&mut back)).await.expect("closed once it has been told").unwrap();
+    let (head, body) = parts(&back);
+    assert!(head.starts_with("HTTP/1.1 403 ") && String::from_utf8_lossy(&body).contains("the caller is none"), "{head}");
+    assert!(got.try_recv().is_err(), "nothing was passed on");
+    assert_eq!(everything(p.record.path()), "", "nothing was recorded");
 }
 
 /// A request's head sent a byte at a time, never finished (slow loris): the connection is closed when the head
