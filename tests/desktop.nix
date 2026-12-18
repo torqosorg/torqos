@@ -172,9 +172,17 @@ pkgs.testers.runNixOSTest {
                 if "exit" in f:
                     code = f["exit"]
             return code, json.loads(out) if out.strip() else None
-        head = machine.succeed(f"git -C {repo} rev-parse HEAD").strip()
         diff = machine.succeed("cat /etc/torq-test/system.diff")
-        code, p = frames(machine.succeed(on_the_desktop({"args": ["--json", "propose", f"--base={head}", "--reason=night light"], "diff": diff})))
+        # Proposed on the head as it is when the proposal is made, and again if the configuration moved between the
+        # two: on GitHub on 2026-12-18 a commit came in within the half second after `torq-broker init` (most
+        # likely the panel's applet saving alice's desktop once there is a repository; not traced) and the broker,
+        # rightly, refused a change prepared on the commit before.
+        for attempt in range(5):
+            head = machine.succeed(f"git -C {repo} rev-parse HEAD").strip()
+            code, p = frames(machine.succeed(on_the_desktop({"args": ["--json", "propose", f"--base={head}", "--reason=night light"], "diff": diff})))
+            if code == 0 or "has changed since this change was prepared" not in str(p):
+                break
+            machine.sleep(2)
         assert code == 0, (code, p)
         seq = str(p["seq"])
 
