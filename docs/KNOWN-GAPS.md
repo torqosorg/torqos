@@ -2550,7 +2550,7 @@ Its §5 lists claims without a test.
      whoever set it), and the warning in `mayPropose.settings`' text about `users`, `nix` and `boot`.
    - The notes (N1 to N7) are in the audit; N3 says 6c above reads as open and is fixed.
 
-6zzzg. **A machine builds TorqOS's own programs itself, and a commit evaluates twice: 0.5.0 waits for both**
+6zzzg. **A machine builds TorqOS's own programs itself, and a commit evaluates twice: both after 0.5.0**
    (the owner, 2026-12-18, after the 0.4.0 ISO on a 2017 iMac 27" with a Fusion Drive: its first commit took 12
    minutes, the next more than 20). Seen only there; nothing measured on that machine yet.
    - **No binary cache for TorqOS's own packages.** Everything from nixpkgs comes built from `cache.nixos.org`
@@ -2568,4 +2568,4 @@ Its §5 lists claims without a test.
      rogertorq; slower on a hard disk, but minutes, not the bulk of 20. The fix moves the check into one place
      (the broker evaluates once and torqcli shows its result before the password): a change to the broker, so it
      gets an independent reader.
-   **The 0.5.0 release is held until both are done** (the version bump is PR #7, open and not merged).
+   **Deferred past 0.5.0** (the owner, 2026-12-18: first a hold, then released without waiting for them): 0.5.0 still has both.
