@@ -2532,7 +2532,10 @@ Its §5 lists claims without a test.
      `torq agent projects web false` has no other way to that host, and a Claude Code run with `torq agent run`
      renews its sign-in there; taking it away is a decision about those two (a setting, or the host listed by
      whoever needs it), with the policy's tests and the option's text, not a removal.
-   - **L3, low, open:** `release.yml`'s guard against an older release passes when `stable` cannot be fetched.
+   - **L3, low, changed 2026-12-18, not run:** `release.yml`'s guard against an older release passed when `stable`
+     could not be fetched. It now stops the release when the releases repository cannot be asked, when `stable` is
+     there and cannot be fetched, or when its version cannot be read. Nothing tests the workflow: the change is
+     read and linted, and is first run by the next release.
    - **L4, low, open:** the broker fetches a changed lock's inputs again as root, whatever their kind (an
      administrator's approved change is needed first).
    - **L5, low, open:** NixOS's old names for units (`jobs`, `boot.systemd.services`, `boot.systemd.sockets`) go

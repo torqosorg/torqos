@@ -103,9 +103,17 @@ jobs:
           case "$TAG" in
             *-*) ;;
             *)
-              if git fetch -q origin stable 2>/dev/null; then
+              # Closed when in doubt (the audit of 2026-12-18, L3): a `stable` that is there and cannot be fetched or
+              # read stops the release, since this is the only guard against an older one (the machine has none).
+              heads=$(git ls-remote --heads origin stable) \
+                || { echo "::error::could not ask the releases repository whether it has stable: not released"; exit 1; }
+              if [ -n "$heads" ]; then
+                git fetch -q origin stable \
+                  || { echo "::error::stable is there and could not be fetched: not released"; exit 1; }
                 old=$(git show FETCH_HEAD:cli/Cargo.toml | awk '/^\[/{p = ($0 == "[package]")} p && /^version *=/ {gsub(/[" ]/, ""); sub(/^version=/, ""); print; exit}')
-                if [ -n "$old" ] && { [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -1)" != "$new" ] || [ "$old" = "$new" ]; }; then
+                [ -n "$old" ] \
+                  || { echo "::error::the version stable is at could not be read from its cli/Cargo.toml: not released"; exit 1; }
+                if [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -1)" != "$new" ] || [ "$old" = "$new" ]; then
                   echo "::error::stable is TorqOS $old: $TAG is not newer, so it would move machines back (publish it as a pre-release, $TAG-1, if it must be out)"; exit 1
                 fi
               fi ;;
