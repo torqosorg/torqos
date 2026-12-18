@@ -300,13 +300,16 @@ pkgs.testers.runNixOSTest {
     with subtest("a disk filled by another account leaves the record room (the audit of M3, M2)"):
         # As the agent, in the home it has: until nothing more goes in.
         machine.succeed("su -s /bin/sh torq-agent-dev -c 'dd if=/dev/zero of=/var/lib/torq-agent-dev/fill bs=1M status=none' || true")
-        machine.fail("su -s /bin/sh torq-agent-dev -c 'echo x > /var/lib/torq-agent-dev/more'")
+        # What is left after the last whole megabyte is filled too: a few bytes still went in once, on GitHub on
+        # 2026-12-18, where a single `echo x` after the dd succeeded. Appended in one loop until an append is refused.
+        machine.succeed("su -s /bin/sh torq-agent-dev -c 'while head -c 4096 /dev/zero >> /var/lib/torq-agent-dev/more; do :; done' 2>/dev/null || true")
+        machine.fail("su -s /bin/sh torq-agent-dev -c 'echo x >> /var/lib/torq-agent-dev/more'")
         # The record is written all the same: an entry, and a person's change.
         n = int(machine.succeed("torq-broker log --json --brief | wc -l"))
         machine.succeed("torq-broker break-glass --by dev --reason 'the disk is full'")
         assert last()["kind"] == "break_glass", last()
         assert int(machine.succeed("torq-broker log --json --brief | wc -l")) == n + 1
-        machine.succeed("rm /var/lib/torq-agent-dev/fill")
+        machine.succeed("rm /var/lib/torq-agent-dev/fill /var/lib/torq-agent-dev/more")
 
     with subtest("a store path changed in place is found, and said (the audit of M3, M5)"):
         machine.succeed("torq-broker verify-store")

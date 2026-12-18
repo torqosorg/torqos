@@ -25,6 +25,9 @@ pkgs.testers.runNixOSTest {
     users.users.root.hashedPasswordFile = lib.mkForce null;
     # COSMIC's session and its applications: NixOS's own COSMIC test gives it 4 GB.
     virtualisation.memorySize = 4096;
+    # COSMIC drawn in software on one core is slower than this test's waits (the check host, 2026-12-18: the
+    # session up after 300 s, and a different wait timed out in each of four runs); a desktop has more than one.
+    virtualisation.cores = 4;
     # What a change does here does not matter: this proves who may approve it, and how.
     torq.broker.rebuildCommand = "true";
     environment.etc."torq-test/desktop.nix".text = "{ nightLight = false; }\n";
@@ -129,7 +132,10 @@ pkgs.testers.runNixOSTest {
             applet = machine.succeed("pgrep -u alice -fx torq-applet").strip()
             wrapper = machine.succeed(f"ps -o ppid= -p {applet}").strip()
             assert machine.succeed(f"cat /proc/{wrapper}/cmdline | tr '\\0' ' '").strip() == "torq-applet-run torq-applet", wrapper
-            machine.succeed(f"kill -{sig} {applet}")
+            # Sent until the applet is gone, not once: a Rust program takes the first SEGV sent from outside as
+            # not its own stack's overflow, puts the default back and goes on (seen on 2026-12-17: the applet lived
+            # and the panel had nothing to start again); the second ends it, as a fault of its own would at once.
+            machine.wait_until_fails(f"kill -{sig} {applet}", timeout=60)
             machine.wait_until_succeeds(f"pgrep -u alice -fx torq-applet | grep -vx {applet}", timeout=300)
         # The wrapper itself killed: the applet goes with it (it asks for that), and the panel starts the
         # wrapper again. COSMIC 1.11's panel did not start a process a signal ended (KNOWN-GAPS 9, which this

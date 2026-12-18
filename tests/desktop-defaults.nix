@@ -55,6 +55,9 @@ pkgs.testers.runNixOSTest {
     nixpkgs.hostPlatform = pkgs.stdenv.hostPlatform.system;
     users.users.root.hashedPasswordFile = lib.mkForce null;
     virtualisation.memorySize = 4096;
+    # COSMIC drawn in software on one core is slower than this test's waits (the check host, 2026-12-18: the
+    # session up after 300 s, and a different wait timed out in each of four runs); a desktop has more than one.
+    virtualisation.cores = 4;
     torq.broker.rebuildCommand = "true";
     # Her agent exists, so that its window has an agent to talk of when the key opens it.
     torq.agent.people = [ "alice" ];
@@ -83,7 +86,7 @@ pkgs.testers.runNixOSTest {
         return machine.execute(f"systemctl --user --machine=alice@ {args}")
 
     def journal():
-        return machine.execute("journalctl --no-pager _SYSTEMD_USER_UNIT=torq-desktop-defaults.service")[1]
+        return machine.execute("journalctl --no-pager -t torq-desktop-defaults")[1]
 
     with subtest("alice already has her own shortcut and her own panel, from before TorqOS had an agent"):
         as_alice(f"mkdir -p {cosmic}/com.system76.CosmicSettings.Shortcuts/v1 {cosmic}/com.system76.CosmicPanel.Panel/v1"
@@ -109,7 +112,10 @@ pkgs.testers.runNixOSTest {
                          "com.system76.CosmicAppletStatusArea"], got
         # The unit writes the key, and once the panel watches it, writes it again so a panel that had not yet
         # started watching sees it: its "added" line comes at the end of that. Wait for the line.
-        machine.wait_until_succeeds(f"journalctl --no-pager _SYSTEMD_USER_UNIT={unit} | grep -q 'added org.torqos.Agent to your panel'", timeout=120)
+        # By the name it logs under, not by its unit: journald looks a line's unit up when it reads the line, and for a
+        # program that has already ended it finds none. On the check host on 2026-12-18 the line was in the journal
+        # six seconds before this wait began, and the wait by unit saw nothing for 120 s. (grep -c reads to the end.)
+        machine.wait_until_succeeds("journalctl --no-pager -t torq-desktop-defaults | grep -c 'added org.torqos.Agent to your panel' > /dev/null", timeout=120)
         # Remembered, per person, in her own state.
         assert "org.torqos.Agent" in as_alice("cat ~/.local/state/torq/desktop-defaults")
         # The running panel takes the change and starts the applet: no new login.

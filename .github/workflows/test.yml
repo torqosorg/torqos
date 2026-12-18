@@ -1,8 +1,10 @@
-# The tests (docs/ROADMAP.md, M2 "CI"): what `nix flake check` runs on the check host — the packages
-# with their unit tests, the tree checks, the VM tests (with KVM) — on x86_64. Not on every push:
-# during development the full check runs on the check host before anything merges (docs/DRIVING.md);
-# here it runs for pull requests (whose commits must each be signed off, DCO, CONTRIBUTING.md), by
-# hand, and as the first step of every release (release.yml).
+# The tests (docs/ROADMAP.md, M2 "CI"): what `nix flake check` builds on the check host: the packages
+# with their unit tests, the tree checks, the VM tests (with KVM), on x86_64, one job a check. Not on
+# every push: during development the full check runs on the check host before anything merges
+# (docs/DRIVING.md); here it runs for pull requests (whose commits must each be signed off, DCO,
+# CONTRIBUTING.md), by hand, and as the first step of every release (release.yml). What it does not
+# do is evaluate the flake's other outputs (`nix flake check` does: the images, the dev shells): the
+# image workflow builds the images, and the check host evaluates the rest.
 name: test
 
 on:
@@ -26,9 +28,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  # The checks' names, read from the flake: one job each below. Listing them forces none of them, so
+  # it takes little memory; a new check in flake.nix is tested here without a change to this file.
+  list:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 15
+    outputs:
+      checks: ${{ steps.list.outputs.checks }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+
+      - name: The checks
+        id: list
+        env:
+          CHECK: ${{ inputs.check }}
+        run: |
+          all=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames)
+          if [ -n "$CHECK" ]; then
+            echo "$all" | jq -e --arg c "$CHECK" 'index($c) != null' >/dev/null \
+              || { echo "::error::no check named $CHECK; the checks are: $(echo "$all" | jq -r 'join(" ")')"; exit 1; }
+            all=$(jq -cn --arg c "$CHECK" '[$c]')
+          fi
+          echo "checks=$all" >> "$GITHUB_OUTPUT"
+          echo "$all" | jq -r '"\(length) checks: \(join(" "))"'
+
+  # One check a job, each on a runner of its own. All of them in one `nix flake check` outgrew a
+  # runner: evaluating every check at once takes more memory than it has (12 GB measured on
+  # 2026-11-04, with far fewer checks), and every run since 2026-11-16 died of it (exit 137, or "the
+  # hosted runner lost communication"). A job here evaluates and builds one check; one that fails
+  # does not stop the others, and a release (release.yml) goes on only when every one passed.
+  check:
+    needs: list
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.list.outputs.checks) }}
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
@@ -38,9 +77,8 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift /usr/local/share/powershell /usr/local/lib/node_modules
           sudo docker image prune --all --force >/dev/null || true
-          # Memory: the runner has 8 GB, and evaluating every check takes 12 GB at its peak
-          # (measured on torq5, 2026-11-04): the runs that died with "The operation was canceled"
-          # had under 100 MB left. Swap on the disk, which has room.
+          # Swap on the disk, which has room: a check that holds several machines in memory at once
+          # then slows down where it would have been killed.
           sudo swapoff -a || true
           sudo fallocate -l 16G /swapfile-torq && sudo chmod 600 /swapfile-torq
           sudo mkswap -q /swapfile-torq && sudo swapon /swapfile-torq
@@ -59,19 +97,19 @@ jobs:
       - name: User namespaces as on NixOS
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
-      # One derivation at a time: the VM tests each hold several machines in memory, and a runner
-      # running two or three of them beside the image build dies with "The operation was canceled"
-      # (2026-11-03, twice). Slower, and it finishes. The cores stay all one build's.
+      # One derivation at a time: a VM test holds several machines in memory, and a runner running
+      # two or three builds beside one dies (2026-11-03, twice). The cores stay all one build's.
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel kvm
             max-jobs = 1
 
-      # With what the runner has left, each minute, in the same log (`room:` lines): a run that dies
-      # with "The operation was canceled" then says whether the disk or the memory ran out.
-      - name: nix flake check
-        if: inputs.check == ''
+      # With what the runner has left, each minute, in the same log (`room:` lines): a job that dies
+      # then says whether the disk or the memory ran out.
+      - name: The check
+        env:
+          CHECK: ${{ matrix.check }}
         run: |
           room() {
             while sleep 60; do
@@ -79,13 +117,7 @@ jobs:
             done
           }
           room &
-          nix flake check -L --keep-going
-
-      - name: One check
-        if: inputs.check != ''
-        env:
-          CHECK: ${{ inputs.check }}
-        run: nix build -L --no-link ".#checks.x86_64-linux.$CHECK"
+          nix build -L --no-link ".#checks.x86_64-linux.$CHECK"
 
   signed-off:
     if: github.event_name == 'pull_request'

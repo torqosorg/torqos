@@ -1,6 +1,6 @@
 # Development setup
 
-TorqOS is developed on **the check host**, peterTorq (user `cwdavis`, the repository at `~/torqos`), an
+TorqOS is developed on **the check host**, rogertorq since 2026-12-17 (user `cwdavis`, the repository at `~/torqos`; peterTorq before it), an
 x86_64 VM on a VMware ESXi server (ADR-030) with nested virtualisation, so there is a `/dev/kvm`; it runs
 TorqOS itself. Development, full `nix flake check` runs and the VM tests all happen there. The owner's
 laptop (`torqlaptop`) runs the desktop and is only for trying TorqOS out: nothing is developed on it. **aarch64 is not built or tested anywhere** (ADR-030, amended): the flake still
