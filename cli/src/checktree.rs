@@ -97,8 +97,13 @@ mod tests {
         let e = not_valid("cannot open connection to remote store 'daemon': error: reading from file: Connection reset by peer", Some(crate::nixerr::NO_DAEMON)).unwrap_err();
         assert_eq!(e.to_string(), "Nix could not reach its daemon or its store: cannot open connection to remote store 'daemon': error: reading from file: Connection reset by peer");
         assert!(not_valid("writing to file: No space left on device", Some(crate::nixerr::NO_SPACE)).is_err());
-        // A person's own commit says the same words either way: what it failed for changes only the checker's answer.
-        let said = |outside| NotValid { why: "writing to file: No space left on device".into(), outside }.to_string();
-        assert_eq!(said(Some(crate::nixerr::NO_SPACE)), said(None));
+        // A person's own commit is told which it was: Nix failing for something else says nothing against the change
+        // (the review of 2026-12-18: someone who is no administrator read "This change wouldn't work").
+        let said = |why: &str, outside| NotValid { why: why.into(), outside }.to_string();
+        assert!(said("writing to file: No space left on device", None).starts_with("This change wouldn't work"));
+        let full = said("writing to file: No space left on device", Some(crate::nixerr::NO_SPACE));
+        assert!(full.starts_with("Not checked, so not committed: ") && full.ends_with("Your change is kept."), "{full}");
+        let refused = said("cannot open connection to remote store 'daemon'", Some(crate::nixerr::NO_DAEMON));
+        assert!(refused.contains("Your change is kept.") && refused.ends_with("ask an administrator to commit it."), "{refused}");
     }
 }

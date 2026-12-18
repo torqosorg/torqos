@@ -417,7 +417,18 @@ pub(crate) struct NotValid {
 
 impl std::fmt::Display for NotValid {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&pkg::explain_check_error(&self.why))
+        // Nix failed for something other than the configuration: no word about the change, which may be fine.
+        // (A person who is no administrator is refused at Nix's daemon: KNOWN-GAPS, "a person who is no
+        // administrator cannot commit". Until that is closed, the words say so.)
+        match self.outside {
+            None => f.write_str(&pkg::explain_check_error(&self.why)),
+            Some(what) if what == crate::nixerr::NO_DAEMON => write!(
+                f,
+                "Not checked, so not committed: {what} ({}). Your change is kept. On this release Nix admits administrators only: if you are not one, ask an administrator to commit it.",
+                self.why
+            ),
+            Some(what) => write!(f, "Not checked, so not committed: {what} ({}). Your change is kept.", self.why),
+        }
     }
 }
 

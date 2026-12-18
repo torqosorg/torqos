@@ -186,6 +186,15 @@ impl Answer {
             Answer::NobodyToAsk => bail!("not {not_done}: this needs a person to approve it at a terminal"),
         }
     }
+
+    /// For a deletion that cannot be undone and changes nothing of the system: a person at a terminal is asked
+    /// and their no stops it; a script, with no one to ask, typed the very command and is not refused.
+    pub fn unless_no(self, not_done: &str) -> Option<String> {
+        match self {
+            Answer::No => Some(format!("Not {not_done}.\n")),
+            Answer::Yes | Answer::NobodyToAsk => None,
+        }
+    }
 }
 
 /// Where the notice of changes not yet committed is said (Session::pending_note).
@@ -1407,6 +1416,13 @@ impl<'a> Session<'a> {
                 if !kept && !ruled {
                     bail!("there is no secret {name}{}", user.map(|u| format!(" of {u}'s")).unwrap_or_default());
                 }
+                // What cannot be undone is asked first (the review of 2026-12-18): a value deleted is gone.
+                if kept {
+                    let whose = user.map(|u| format!("{u}'s secret")).unwrap_or_else(|| "the secret".to_string());
+                    if let Some(stop) = self.machine.ask(&format!("Delete the value of {whose} {name}? It cannot be brought back. ")).unless_no("deleted") {
+                        return Ok(stop);
+                    }
+                }
                 // The rule first: a commit declined, or refused, leaves the value as it was too, and nothing half done.
                 let mut out = String::new();
                 if ruled && theirs {
@@ -1436,6 +1452,9 @@ impl<'a> Session<'a> {
             syntax::Request::Decline { proposal } => self.machine.decline_proposal(proposal, &self.me),
             // The person's own agent, on their own socket: no change to the system, nothing for the broker.
             syntax::Request::AgentForget => {
+                if let Some(stop) = self.machine.ask("Forget this conversation? It cannot be brought back. ").unless_no("forgotten") {
+                    return Ok(stop);
+                }
                 crate::agent::client::Client::mine()?.forget()?;
                 Ok(format!("{}\n", crate::agent::FORGOTTEN))
             }
@@ -1452,6 +1471,9 @@ impl<'a> Session<'a> {
                 Ok(format!("Named \"{}\" (your words: the model keeps them).\n", title.trim()))
             }
             syntax::Request::AgentDelete { id } => {
+                if let Some(stop) = self.machine.ask(&format!("Delete conversation {id}? It cannot be brought back. ")).unless_no("deleted") {
+                    return Ok(stop);
+                }
                 let list = crate::agent::client::Client::mine()?.delete(&id)?;
                 Ok(format!("The conversation is deleted. You are now in conversation {}.\n", list.current))
             }
@@ -5774,5 +5796,19 @@ mod tests {
         let out = s.exec("request system update").unwrap();
         assert!(out.starts_with("This machine runs the TorqOS it was installed with") && !out.contains("other changes"), "{out}");
         assert!(m.asked.borrow().is_empty() && m.commits.borrow().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod answers {
+    use super::Answer;
+
+    #[test]
+    fn a_deletion_stops_at_a_persons_no_and_not_for_a_script() {
+        assert_eq!(Answer::No.unless_no("deleted").as_deref(), Some("Not deleted.\n"));
+        assert_eq!(Answer::Yes.unless_no("deleted"), None);
+        assert_eq!(Answer::NobodyToAsk.unless_no("deleted"), None);
+        // A change to the system is another matter: no one to ask is a refusal.
+        assert!(Answer::NobodyToAsk.go_on("committed").is_err());
     }
 }
