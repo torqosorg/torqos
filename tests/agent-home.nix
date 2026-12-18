@@ -136,7 +136,7 @@ pkgs.testers.runNixOSTest {
         assert with_limit == ["@var-lib/torq-agent-alice", "@var-lib/torq-agent-bob", "@var-lib/torq-agent-memory/alice", "@var-lib/torq-agent-memory/bob"], rows
         out = show()
         assert "Home:         /var/lib/torq-agent-alice" in out and "of 100 MB used (`torq agent home limit`)" in out, out
-        assert "A conversation untouched for 7 days is deleted (`torq agent history days`)" in out, out
+        assert "A conversation untouched for 7 days is deleted (the setting `torq agent history days`)" in out, out
 
     with subtest("with the machine's key, the agent answers"):
         machine.succeed("printf %s sk-ant-agent-home-test-key > /root/key && torq-broker secret-set --name shared --value-file /root/key --approved-by alice && rm /root/key")

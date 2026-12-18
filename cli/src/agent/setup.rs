@@ -83,17 +83,17 @@ pub fn sessions_max() -> usize {
 
 /// How long the agent keeps a conversation, in a line.
 pub fn history_line(days: u32) -> String {
-    format!("A conversation untouched for {days} days is deleted (`torq agent history days`)")
+    format!("A conversation untouched for {days} days is deleted (the setting `torq agent history days`)")
 }
 
 /// `show system agent`: the person's agent in a few lines.
 pub fn shown(s: &Setup) -> String {
     let Some(agent) = &s.agent else {
-        return "You have no agent: `torq agent people` names who has one (an administrator's change).\n".to_string();
+        return "You have no agent: the setting `torq agent people` names who has one (an administrator's change).\n".to_string();
     };
     let engine = match &s.engine {
         Some(e) => e.line(),
-        None => "No model yet: no provider is chosen (`torq agent provider` and `torq agent model`; an administrator's change)".to_string(),
+        None => "No model yet: no provider is chosen (the settings `torq agent provider` and `torq agent model`; an administrator's change)".to_string(),
     };
     format!(
         "Account:      {agent} (unprivileged; it proposes, you apply)\n\
@@ -249,6 +249,6 @@ mod tests {
         let out = shown(&s);
         assert!(out.contains("No limit: the disk it is on is ext2/ext3") && out.contains("Model:        No model yet"), "{out}");
         s.agent = None;
-        assert!(shown(&s).starts_with("You have no agent: `torq agent people`"));
+        assert!(shown(&s).starts_with("You have no agent: the setting `torq agent people`"));
     }
 }

@@ -2745,7 +2745,7 @@ pub fn desktop_to_apply(n: usize) -> Option<String> {
 /// The Agent page's line for its service.
 pub fn agent_service_line(agent: Option<&str>, service: bool, status: Option<&Result<crate::agent::client::Status, String>>) -> String {
     match (agent, service, status) {
-        (None, _, _) => "No agent account: `torq agent people` names who has one (an administrator's change)".to_string(),
+        (None, _, _) => "No agent account: the setting `torq agent people` names who has one (an administrator's change)".to_string(),
         (_, false, _) => "Not running: no program answers yet (an administrator's change)".to_string(),
         (_, true, Some(Ok(st))) if st.running => "Busy: answering".to_string(),
         (_, true, Some(Ok(_))) => "Idle".to_string(),

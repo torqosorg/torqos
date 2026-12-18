@@ -112,7 +112,7 @@ pkgs.testers.runNixOSTest {
     with subtest("conversations: torqcli lists, names and deletes them; the window draws the sidebar; the applet opens the window"):
         mem = "/var/lib/torq-agent-memory/alice"
         listed = in_session("torqcli show system agent sessions")
-        assert "at most 50 conversations (`torq.agent.sessions.max`)" in listed, listed
+        assert "at most 50 conversations (the setting `torq.agent.sessions.max`)" in listed, listed
         first = machine.succeed(f"cat {mem}/current").strip()
         assert f"* {first}" in listed, listed
         assert "A new conversation." in in_session("torqcli request system agent new")

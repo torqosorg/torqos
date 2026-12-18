@@ -148,10 +148,11 @@ fn make(me: &str, home: &str, uid: u32, here: &Path, id: &str, name: &str, mine:
         bail!("{folder} holds your project {} ({}): a folder is one project's", p.name, p.folder);
     }
     let project = name_for(&dir, mine);
-    eprint!("Start {name} as your agent in {folder}? It works in this folder and nowhere else of yours, reaching the web (recorded), as project {project}. [Y/n] ");
+    eprint!("Start {name} as your agent in {folder}? It works in this folder and nowhere else of yours, reaching the web (recorded), as project {project}. [y/N] ");
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer).context("reading your answer")?;
-    if !matches!(answer.trim(), "" | "y" | "Y" | "yes") {
+    let answer = answer.trim();
+    if !(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")) {
         bail!("nothing started");
     }
     let q = crate::tree::quote;

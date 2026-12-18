@@ -174,7 +174,9 @@ pub fn gate(who: &Caller, cmd: &str, change: Option<&Change>, user: Option<&str>
         // An answer to a waiting use: the person its agent serves (`user`: the waiting use's own word for whom),
         // and no one else. Not an administrator: their password is no answer for someone else's agent.
         "secret-approve" | "secret-deny" if user == Some(who.name.as_str()) => Gate::Open,
-        "secret-approve" | "secret-deny" => Gate::Refused("a waiting use is answered by the person whose agent asks, and by no one else".into()),
+        // One refusal for a use that is someone else's and for one that does not wait (answered, or its wait ran
+        // out): told apart, they would say to anyone which numbers wait for other people.
+        "secret-approve" | "secret-deny" => Gate::Refused("no use with that number waits for your answer: it was answered already, its wait ran out, or it is someone else's agent's (`show system secrets waiting` lists yours)".into()),
         // A person's, not everyone's: it goes to the network, as root (the review of pull).
         "fetch-incoming" => Gate::Open,
         "apply-confirmed" => match change {

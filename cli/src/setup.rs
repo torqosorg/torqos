@@ -284,7 +284,7 @@ fn offer_network(first: &mut bool, online: bool, show: impl FnOnce(), step: impl
 fn dev_notes(found: &serde_json::Value) -> Vec<&'static str> {
     let mut notes = vec![];
     if found["dev"].as_bool().unwrap_or(false) {
-        notes.push("It turns development mode on (torq dev enable): sudo asks no password here either. For developing TorqOS only.");
+        notes.push("It turns development mode on (the setting `torq dev enable`): sudo asks no password here either. For developing TorqOS only.");
     }
     if found["files"].as_array().is_some_and(|f| !f.is_empty()) {
         notes.push("Its attached Nix files were not read for development mode: if one turns it on, this machine becomes a development machine.");
@@ -372,7 +372,7 @@ fn adopt_questions() -> Result<Option<Adopting>> {
     match found["remote"].as_str() {
         Some(r) if r == url => {}
         Some(r) => println!("  ! It names another remote: {}", crate::history::one_line(r, 100)),
-        None => println!("  ! It names no remote: this machine will not push there until `torq remote url` is set."),
+        None => println!("  ! It names no remote: this machine will not push there until the setting `torq remote url` is set."),
     }
     for note in dev_notes(&found) {
         println!("  ! {note}");

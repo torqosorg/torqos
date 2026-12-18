@@ -1312,10 +1312,11 @@ impl<'a> Session<'a> {
             let rows: Vec<(String, String)> = crate::grammar::first_words(self.mode).into_iter().map(|(w, h)| (w.to_string(), h.to_string())).collect();
             let how = if self.mode == Mode::Operational { "`configure` edits the configuration" } else { "`commit` makes the candidate the machine's configuration; `exit` leaves" };
             return format!(
-                "{}\nCommands:\n{}\n{}\n",
+                "{}\nCommands:\n{}\n{}\n{}\n",
                 crate::ui::hang("", &format!("torqcli, TorqOS's command line, in {} ({how}).", mode_name(self.mode)), Some(fit), fit),
                 crate::complete::table(&rows, fit),
                 crate::ui::hang("", "Anywhere: `?` lists what may come next, with what each is; Tab completes a word; a word may be shortened while it is the only one it could be (`sh sys al`). `help <command>` explains a command; `help <word>` searches the commands and settings.", Some(fit), fit),
+                crate::ui::hang("", "Your agent: `show system agent` here; `torq ask \"<question>\"` at your shell.", Some(fit), fit),
             );
         }
         if let Some((line, help, next)) = crate::grammar::describe(self.mode, topic) {
@@ -4648,9 +4649,9 @@ mod tests {
         s.exec("configure").unwrap();
         // A rule between settings: said at once, refused at `commit` — never by the order of lines.
         let out = s.exec("set system software torq source path:/home/dev/torq").unwrap();
-        assert!(out.contains("! TorqOS from a folder (path:)") && out.contains("torq dev enable true") && out.contains("`commit` refuses until then"), "{out}");
-        assert!(s.exec("commit").unwrap_err().to_string().contains("torq dev enable true"));
-        assert!(s.exec("commit check").unwrap_err().to_string().contains("torq dev enable true"), "a check applies the same rules");
+        assert!(out.contains("! TorqOS from a folder (path:)") && out.contains("the setting `torq dev enable`") && out.contains("`commit` refuses until then"), "{out}");
+        assert!(s.exec("commit").unwrap_err().to_string().contains("the setting `torq dev enable`"));
+        assert!(s.exec("commit check").unwrap_err().to_string().contains("the setting `torq dev enable`"), "a check applies the same rules");
         assert!(m.commits.borrow().is_empty());
         // Nothing to load is never a configuration: an empty file or paste loads nothing.
         let empty = d.path().join("empty.conf");
@@ -4660,7 +4661,7 @@ mod tests {
         // In dev mode it may; turning dev mode off with the folder still the source does not commit.
         run(&mut s, &["rollback 0", "set torq dev enable true", "set system software torq source path:/home/dev/torq", "set torq dev enable false"]);
         let e = s.exec("commit").unwrap_err().to_string();
-        assert!(e.contains("torq dev enable true"), "{e}");
+        assert!(e.contains("the setting `torq dev enable`"), "{e}");
         assert!(m.commits.borrow().is_empty());
         // A saved configuration holds `system software …` before `torq dev …` (sorted): it loads back
         // whole, its lines in any order — the rule is checked on the result, not line by line.

@@ -507,7 +507,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("conversations: a new one, its own id, its own record, renamed and deleted; the cap is said"):
         listed = as_user("alice", "torqcli show system agent sessions")
-        assert "at most 50 conversations (`torq.agent.sessions.max`)" in listed, listed
+        assert "at most 50 conversations (the setting `torq.agent.sessions.max`)" in listed, listed
         second = machine.succeed(f"cat {mem}/current").strip()
         assert f"* {second}" in listed and first not in listed, listed
         out = as_user("alice", "torqcli request system agent new")

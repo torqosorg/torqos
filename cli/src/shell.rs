@@ -80,7 +80,7 @@ impl Real<'_> {
             .and_then(|v| v.pointer("/dev/enable").and_then(serde_json::Value::as_bool))
             == Some(true);
         if source.as_deref().is_some_and(crate::software::writable_folder) && !dev {
-            bail!("not reverted: it would make TorqOS come from a folder (path:) without `torq dev enable true`; root builds from it");
+            bail!("not reverted: it would make TorqOS come from a folder (path:) without the setting `torq dev enable` set to true; root builds from it");
         }
         // Not evaluable: then the broker's build of it fails just the same, and nothing is switched on —
         // said, not a reason to refuse here.
@@ -233,7 +233,7 @@ impl Machine for Real<'_> {
         let log = run::start_log()?;
         let v = done(run::broker_json(broker(self.cli, &["remote"])?, &log)?, "show system remote")?;
         let Some(url) = v["url"].as_str() else {
-            return Ok("No remote: this machine's configuration and its ledger are kept here only (torq remote url <ssh url> names one).\n".into());
+            return Ok("No remote: this machine's configuration and its ledger are kept here only (the setting `torq remote url` names one).\n".into());
         };
         let mut out = format!("Remote: {}\n", history::one_line(url, 120));
         if let Some(why) = v["alarm"]["why"].as_str() {
@@ -1660,7 +1660,7 @@ fn run_shell(args: &[String]) -> Result<i32> {
     let name = own_name();
     let run = parse_args(&name, args)?;
     if run == Invocation::Help {
-        say(&format!("{}\n\nWith no command: the shell (`help` there says how to use it). A command: that one operational\ncommand, its output on standard output. -c: commands separated by ;, stopping at the first that\nfails; their changes are their own (end with `commit` to keep them). --verbose: errors in full.\n", usage(&name)));
+        say(&format!("{}\n\nWith no command: the shell (`help` there says how to use it). A command: that one operational\ncommand, its output on standard output. -c: commands separated by ;, stopping at the first that\nfails; their changes are their own (end with `commit` to keep them). --verbose: errors in full.\n\nBeside the shell:\n  torq ask \"<question>\"        ask your agent\n  torq ai <harness> [project]  a coding tool in a project's own VM\n  torq agent run -- <command>  run a command as your agent's account\n  torq agent instructions      your standing instructions for your agent\n  torq break-glass \"<reason>\"  root, on the record, when nothing else works\n", usage(&name)));
         return Ok(0);
     }
     // The overrides exist only in a development build (`cargo build`): the released torqcli (the Nix

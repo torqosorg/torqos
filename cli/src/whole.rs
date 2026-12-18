@@ -136,7 +136,7 @@ pub struct Whole<'a> {
 pub fn software_allowed(d: &Data) -> Result<()> {
     let dev = d.settings.get("torq").and_then(|t| t.pointer("/dev/enable")).and_then(serde_json::Value::as_bool) == Some(true);
     if d.source.as_deref().is_some_and(software::writable_folder) && !dev {
-        bail!("TorqOS from a folder (path:) is for developing TorqOS, with `torq dev enable true`: root builds from it");
+        bail!("TorqOS from a folder (path:) is for developing TorqOS, with the setting `torq dev enable` set to true: root builds from it");
     }
     Ok(())
 }
@@ -320,7 +320,7 @@ impl Whole<'_> {
         if let Some(h) = self.hand(words, &d.config)? {
             if let ["services", name, ..] = h.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
                 let now = OLD_SERVICES.iter().find(|(old, _)| old == name).map_or("services <name> enable true", |(_, new)| new);
-                bail!("torq services enabled is the old list of services: `set {now}` turns it on (TorqOS's protections apply however it is turned on)");
+                bail!("the setting `torq services enabled` is the old list of services: `set {now}` turns it on (TorqOS's protections apply however it is turned on)");
             }
             if let Ok(t) = self.schema.resolve_in(&h, Some(&d.config)) {
                 if self.schema.nodes.get(&t.node).and_then(|n| n.ty.as_deref()) == Some("package") {
@@ -518,7 +518,7 @@ impl Whole<'_> {
         let catalog = self.schema.nodes.get("services").and_then(|n| n.values.clone()).unwrap_or_default();
         match words {
             [s, name] if s == "services" && catalog.contains_key(name) => {
-                anyhow::anyhow!("{e:#} (TorqOS's catalog: `torq services enabled {name}`)")
+                anyhow::anyhow!("{e:#} (TorqOS's catalog: the setting `torq services enabled {name}`)")
             }
             _ => e,
         }
