@@ -29,6 +29,9 @@ pkgs.testers.runNixOSTest {
     nixpkgs.hostPlatform = pkgs.stdenv.hostPlatform.system;
     users.users.root.hashedPasswordFile = lib.mkForce null;
     virtualisation.memorySize = 4096;
+    # COSMIC drawn in software on one core is slower than this test's waits (the check host, 2026-12-18: it timed
+    # out there, as tests/desktop.nix and tests/desktop-defaults.nix did); a desktop has more than one.
+    virtualisation.cores = 4;
     torq.broker.rebuildCommand = "true";
     # alice's agent: TorqOS's own, asking Anthropic's model (the stand-in).
     torq.agent.people = [ "alice" ];
@@ -170,12 +173,15 @@ pkgs.testers.runNixOSTest {
         forge = "{ " + "; ".join(f"echo {f}" for f in fields) + "; } | logger --journald"
         in_session(forge)
         machine.sleep(5)
-        machine.succeed("journalctl --no-pager COREDUMP_EXE=/forged/exe | grep -q forged")
+        # (grep -c reads to the end: a grep -q that leaves early breaks the pipe, and the test's shell has pipefail.)
+        machine.succeed("journalctl --no-pager COREDUMP_EXE=/forged/exe | grep -c forged > /dev/null")
         # ($$$$: systemd makes $$ of it, the shell's own pid. Its exit status is not what is checked: the watcher's word is.)
         machine.execute("systemd-run --user --machine=alice@ --pipe --wait --quiet /bin/sh -c 'ulimit -c unlimited; kill -SEGV $$$$'")
-        machine.wait_until_succeeds("journalctl --no-pager _SYSTEMD_USER_UNIT=torq-crash-watch.service | grep -q 'torq-crash-watch: offered: '", timeout=90)
+        # By the name it logs under (its unit runs bin/torq-crash-watch and names no other), not by its unit: journald
+        # looks a line's unit up when it reads the line, and may find none (tests/desktop-defaults.nix, 2026-12-18).
+        machine.wait_until_succeeds("journalctl --no-pager -t torq-crash-watch | grep -c 'torq-crash-watch: offered: ' > /dev/null", timeout=90)
         machine.sleep(5)
-        watched = machine.succeed("journalctl --no-pager _SYSTEMD_USER_UNIT=torq-crash-watch.service")
+        watched = machine.succeed("journalctl --no-pager -t torq-crash-watch")
         assert "asked about pid" not in watched, watched
         assert "/forged/exe" not in watched, watched
         # Nothing handed to the window, and the agent asked nothing.
@@ -213,7 +219,7 @@ pkgs.testers.runNixOSTest {
         window("agent-window-again")
         machine.wait_until_succeeds("test \"$(systemctl --user --machine=alice@ show -P ActiveState agent-window-again.service)\" != active", timeout=30)
         # It handed over (the first was activated), and ended well: not merely ended.
-        machine.wait_until_succeeds("journalctl --no-pager _SYSTEMD_USER_UNIT=agent-window.service | grep -q 'started again: this window raised'", timeout=30)
+        machine.wait_until_succeeds("journalctl --no-pager _SYSTEMD_USER_UNIT=agent-window.service | grep -c 'started again: this window raised' > /dev/null", timeout=30)
         # (A transient unit that ended well is gone, inactive; one that failed stays, failed.)
         assert state("agent-window-again") == "inactive", log("agent-window-again")
         assert state("agent-window") == "active", log("agent-window")

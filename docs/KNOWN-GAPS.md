@@ -2454,10 +2454,15 @@ Its §5 lists claims without a test.
    - **What a machine kept under `/var/lib/torq-agent-<person>/projects` is left there** (Projects were never
      released, so nothing moves it): the VMs start afresh in `/var/lib/torq-project-<person>`, a sign-in made inside
      an old VM is to be made again, and the old disks stay in the agent's home, the agent's own to read as they
-     always were, until an administrator deletes them (`rm -rf /var/lib/torq-agent-<person>/projects`). A folder
-     that was given to the agent's account by an earlier `torq ai` keeps that ACL entry too
-     (`setfacl -R -x u:torq-agent-<you>,d:u:torq-agent-<you> <folder>` takes it away); `torq ai` now gives the folder
-     to the projects' account and does not look for the old entry.
+     always were, until an administrator deletes them (`rm -rf /var/lib/torq-agent-<person>/projects`). No
+     `torq ai` gave a project's folder to the agent's account: until this fix it stopped before that step (it read
+     the wrong file, below). Only where a person set that ACL entry by hand to try a project is it there, and it
+     stays (`setfacl -R -x u:torq-agent-<you>,d:u:torq-agent-<you> <folder>` takes it away); `torq ai` gives the
+     folder to the projects' account and does not look for the old entry.
+   - **With `torq agent journal true` the agent reads the VMs' units' journal,** as it reads every unit's (the
+     setting puts its account in `systemd-journal`; off by default): what a project's VM writes to its serial console
+     (the guest's boot, its services' lines) is there. So it was before the VMs had their own account; the fix does
+     not change it, and "the agent reaches nothing of a project's VM" holds with the setting off. Open.
    - **A person's name of 19 or 20 characters cannot have projects:** `torq-project-<name>` must fit NixOS's 31
      characters, so where a harness is enabled such a name in `torq agent people` is refused when the system is
      evaluated (an agent's account allows 20).
@@ -2514,7 +2519,10 @@ Its §5 lists claims without a test.
      were broken one at a time to see the test fail (the unit's `User=`, the ACL `torq ai` sets, the proxy's uid
      check, the broker's refusal). **Not shown:** the same against a real cloud-hypervisor (no test boots one inside
      a test's VM), or from inside the agent's own unit (the test acts as the agent's account outside any sandbox,
-     which is more than the unit allows). Left open by the fix: the VMs' disks have no limit, old state is left in
+     which is more than the unit allows). polkit's rule and the system bus's refusal for the projects' account are
+     shown there too, each against what another account is allowed (its own lingering; a property of the service
+     that looks names up). Left open by the fix: with `torq agent journal true` the agent still reads the VM's
+     unit's journal, the guest's serial console in it (6zzzd); the VMs' disks have no limit, old state is left in
      the agent's home, and one account serves all of a person's projects (6zzzd).
    - **L1, low, open:** the projects' fence on the way back covers what was in the folder when the VM started; a
      `.git`, `.envrc`, `.mcp.json` or `.claude/settings.json` that did not exist can be made by the VM.
@@ -2533,7 +2541,7 @@ Its §5 lists claims without a test.
      projects' accounts (`modules/agent-guest.nix`) and `torq-secrets` (`modules/secrets.nix`) are asserted, as
      `torq-check`, the proxy and `torq-llm` are: a system account in no group but its own (an agent's in the
      journal's too, only by `torq agent journal`), by its own `extraGroups` or by any group's `members`, alone in
-     its group, no password, no SSH key, and named by neither `nix.settings.trusted-users` nor `allowed-users` (by
+     its group (the group has no members, no account names it in `extraGroups` or as its own), no password, no SSH key, and named by neither `nix.settings.trusted-users` nor `allowed-users` (by
      name, by group, or as `*`). `checks.agent-assertions` has each case (an evaluation, passed 2026-12-18). Not
      done: fencing `users.users.torq-*` or `users.groups.*.members` in the tree (the assertion refuses the result,
      whoever set it), and the warning in `mayPropose.settings`' text about `users`, `nix` and `boot`.

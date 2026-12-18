@@ -734,8 +734,6 @@ mod tests {
         assert!(matches!(gate(&who(65534), "fetch-incoming", None, None), Gate::Refused(_)), "nobody");
     }
 
-    /// Its 5: a service's account (nobody, sshd) proposes nothing — every proposal stays in the
-    /// ledger for good; reading is still everyone's.
     /// The account a person's projects' VMs run as (ADR-062, amended 2026-12-18) is refused everything, what every
     /// other account may read included: it is held more strictly than an agent. Whatever the broker's map says of it.
     #[test]
@@ -791,6 +789,8 @@ mod tests {
         assert_eq!(gate(&pat, "propose", None, None), Gate::Open, "a person, by their uid");
     }
 
+    /// Its 5: a service's account (nobody, sshd) proposes nothing — every proposal stays in the
+    /// ledger for good; reading is still everyone's.
     #[test]
     fn services_propose_nothing() {
         for uid in [65534, 998] {

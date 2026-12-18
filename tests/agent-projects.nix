@@ -233,10 +233,29 @@ pkgs.testers.runNixOSTest {
             line = json.dumps(request)
             status, out = as_account(vms, f"printf '%s\\n' {shlex.quote(line)} | timeout 30 socat -t 30 - UNIX-CONNECT:/run/torq/broker.sock")
             assert "it asks the broker nothing" in out, f"{request}: {status}: {out}"
-        # polkit: never the person at the machine, its own person's project included.
+        # Its own person's project is not its to stop (polkit's default would refuse that to any account but alice's:
+        # this line does not need TorqOS's rule).
         status, out = as_account(vms, "systemctl stop torq-project-alice@web.service")
         assert status != 0, out
         machine.succeed("systemctl is-active torq-project-alice@web.service")
+        # polkit's rule for it (modules/agent.nix): what polkit allows any account, its own lingering, is refused to
+        # it as to an agent. The control: bob, at no terminal as they are, is allowed it.
+        logind = "busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager"
+        status, out = as_account("bob", f"{logind} SetUserLinger ubb $(id -u) true false")
+        assert status == 0, f"the control: {out}"
+        machine.succeed("test -e /var/lib/systemd/linger/bob")
+        as_account("bob", f"{logind} SetUserLinger ubb $(id -u) false false")
+        for account in [vms, agent]:
+            denied(account, f"{logind} SetUserLinger ubb $(id -u) true false", "Access denied")
+            machine.fail(f"test -e /var/lib/systemd/linger/{account}")
+        # The system bus (modules/model-proxy.nix): the service that looks names up answers it nothing, as it answers
+        # an agent nothing. The control: bob is answered.
+        resolved = "busctl get-property org.freedesktop.resolve1 /org/freedesktop/resolve1 org.freedesktop.resolve1.Manager LLMNRHostname"
+        status, out = as_account("bob", resolved)
+        assert status == 0, f"the control: {out}"
+        for account in [vms, agent]:
+            status, out = as_account(account, resolved)
+            assert status != 0 and any(w in out.lower() for w in ["denied", "rejected", "not permitted"]), f"{account}: {status}: {out}"
 
     with subtest("the way back fenced: what the person's own programs run from the folder is read-only to the VM"):
         said = machine.succeed(f"cat {state}/fence")

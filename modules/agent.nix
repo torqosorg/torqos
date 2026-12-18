@@ -489,6 +489,9 @@ in
         # No group but its own; and the journal's, only where `torq agent journal` gives it.
         && u.extraGroups == lib.optional cfg.journal "systemd-journal"
         && lib.all (g: (cfg.journal && g == "systemd-journal") || !(builtins.elem agent config.users.groups.${g}.members)) (lib.attrNames config.users.groups)
+        # No one else is in its group: by the group's members, by another account's groups, or as that account's own.
+        && config.users.groups.${agent}.members == [ ]
+        && lib.all (n: !(builtins.elem agent config.users.users.${n}.extraGroups)) (lib.attrNames config.users.users)
         && lib.all (n: n == agent || config.users.users.${n}.group != agent) (lib.attrNames config.users.users)
         # Never one the Nix daemon serves: by its name, by its group, or as everyone.
         && lib.all (t: !(builtins.elem t (nix.trusted-users or [ ])) && !(builtins.elem t (nix.allowed-users or [ ]))) [ agent "@${agent}" "*" ]

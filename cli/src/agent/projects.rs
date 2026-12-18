@@ -73,7 +73,7 @@ pub fn ai(args: &[String]) -> Result<i32> {
         [p, socket] if p == "--pipe" => pipe(Path::new(socket)).map(|()| 0),
         [h] => start(h, None),
         [h, project] => start(h, Some(project)),
-        _ => bail!("usage: torq ai <harness> [project]   (claude, opencode): a harness as your agent, in your project's VM"),
+        _ => bail!("usage: torq ai <harness> [project]   (claude, opencode): a harness in your project's folder, in a VM of its own"),
     }
 }
 
@@ -81,7 +81,7 @@ fn start(word: &str, named: Option<&str>) -> Result<i32> {
     let (id, name, program) = harness(word).with_context(|| format!("{word}: not a harness TorqOS knows (claude, opencode)"))?;
     let me = crate::me()?;
     if super::is_agent(&me) || me.starts_with(PROJECT_PREFIX) {
-        bail!("this is an agent's account already ({me}): only a person starts their agent");
+        bail!("this is an agent's account already ({me}): only a person starts a harness in a project of theirs");
     }
     // What modules/agent-projects.nix writes: the harnesses this machine serves in projects' VMs.
     let enabled = std::fs::read_to_string(ENABLED).unwrap_or_default();
@@ -161,7 +161,7 @@ fn make(me: &str, home: &str, uid: u32, here: &Path, id: &str, name: &str, mine:
         bail!("{folder} holds your project {} ({}): a folder is one project's", p.name, p.folder);
     }
     let project = name_for(&dir, mine);
-    eprint!("Start {name} as your agent in {folder}? It works in this folder and nowhere else of yours, reaching the web (recorded), as project {project}. [y/N] ");
+    eprint!("Start {name} in {folder}, in a VM of its own? It works in this folder and nowhere else of yours, reaching the web (recorded), as project {project}. [y/N] ");
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer).context("reading your answer")?;
     let answer = answer.trim();

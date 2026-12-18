@@ -4503,7 +4503,8 @@ content at the next), and a proposal must be judged on what it does, not on what
      (`modules/agent-guest.nix`): a system account with no password, no shell, no home, no user manager, in no group
      but its own (asserted, as the checker's and the proxy's are; its unit is given `kvm` for the hypervisor's one
      device). Its name fits NixOS's 31 characters only for a person's name of at most 18: where a harness is enabled, a
-     longer name in `torq.agent.people` is refused, in words. One account for all of a person's projects, as before:
+     longer name in `torq.agent.people` is refused, in words; so is a name beginning `prepare-`, whose VMs' unit
+     would take the name of the unit that prepares another person's. One account for all of a person's projects, as before:
      what keeps one project's VM from another's folder is unchanged (each folder bound in a place of root's, each
      virtiofsd in its own sandbox).
   3. **What it owns.** What the VMs keep (`/var/lib/torq-project-<person>/<project>`: the disks, the hypervisor's API
@@ -4527,6 +4528,9 @@ content at the next), and a proposal must be judged on what it does, not on what
      processes (no signal, nothing of `/proc/<pid>` that needs the right to trace). That rests on the two accounts
      being two (file modes, the kernel's rule for signals and tracing): nothing was added to the agent's unit or to
      `torq agent run`'s sandbox for it, since a path hidden there would hide what the account cannot open anyway.
+     **One thing it still reads, where its person turned that on:** with `torq agent journal true` (off by default)
+     the agent's account is in `systemd-journal` and reads every unit's journal, the VMs' units' included, and a VM's
+     unit's journal carries the guest's serial console. It was so before this amendment and is left (KNOWN-GAPS 6zzzd).
   7. **What it costs.** The VMs' disks no longer count against the agent's home limit (2, above; ADR-060), and
      nothing bounds them yet but their own size (two disks of 64 GiB a project, sparse): KNOWN-GAPS 6zzzd. Nothing
      moves what a machine already kept under `/var/lib/torq-agent-<person>/projects` (the feature is unreleased): it

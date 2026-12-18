@@ -375,6 +375,8 @@ let
       (refuses "a password for an agent" { users.users.torq-agent-dev.hashedPassword = lib.mkForce "$6$x$y"; } said)
       (refuses "an SSH key for an agent" { users.users.torq-agent-dev.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAsQmVpCCIItKDMwqNcgAQIAJH9uMP0VsxjvXJkusubc x" ]; } said)
       (refuses "another account in an agent's group" { users.users.dev.group = lib.mkForce "torq-agent-dev"; } said)
+      (refuses "another account in an agent's group, by its groups" { users.users.dev.extraGroups = [ "torq-agent-dev" ]; } said)
+      (refuses "another account in an agent's group, as a member" { users.groups.torq-agent-dev.members = [ "dev" ]; } said)
       # The journal's group is the one more it may have, and only by its own setting.
       (let ms = ours (failing { torq.agent.journal = true; }); in if ms == [ ] then "the journal's group, by `torq agent journal`" else throw "agent-assertions: torq.agent.journal is refused: ${builtins.toJSON ms}")
       (refuses "the journal's group, set by hand" { users.users.torq-agent-dev.extraGroups = [ "systemd-journal" ]; } said)
@@ -385,6 +387,8 @@ let
       (refuses "the secrets daemon served by the Nix daemon" { nix.settings.allowed-users = [ "@torq-secrets" ]; } said)
       (refuses "a password for the secrets daemon" { users.users.torq-secrets.hashedPassword = lib.mkForce "$6$x$y"; } said)
       (refuses "another account in the secrets daemon's group" { users.users.dev.group = lib.mkForce "torq-secrets"; } said)
+      (refuses "another account in the secrets daemon's group, by its groups" { users.users.dev.extraGroups = [ "torq-secrets" ]; } said)
+      (refuses "another account in the secrets daemon's group, as a member" { users.groups.torq-secrets.members = [ "dev" ]; } said)
     ])
     # The account a person's projects' VMs run as (ADR-062, amended 2026-12-18; the audit's M1): there where a harness
     # is enabled, `torq-project-<person>`, never the person's agent's; its unit runs as it, keeps what it keeps outside
@@ -417,6 +421,10 @@ let
       (refuses "a home for the projects' account" (projects { users.users.torq-project-dev.home = lib.mkForce "/var/lib/torq-agent-dev"; }) said)
       (refuses "a lingering projects' account" (projects { users.users.torq-project-dev.linger = lib.mkForce true; }) said)
       (refuses "another account in the projects' account's group" (projects { users.users.torq-agent-dev.group = lib.mkForce "torq-project-dev"; }) said)
+      (refuses "another account in the projects' account's group, by its groups" (projects { users.users.dev.extraGroups = [ "torq-project-dev" ]; }) said)
+      (refuses "another account in the projects' account's group, as a member" (projects { users.groups.torq-project-dev.members = [ "dev" ]; }) said)
+      # A person named prepare-<someone>: their VMs' unit would be the unit that prepares <someone>'s.
+      (refuses "a person named as the unit that prepares another's" (projects { torq.agent.people = [ "dev" "prepare-dev" ]; users.users.prepare-dev.isNormalUser = true; }) "prepare-dev begins `prepare-`")
       (refuses "an SSH key for the projects' account" (projects { users.users.torq-project-dev.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAsQmVpCCIItKDMwqNcgAQIAJH9uMP0VsxjvXJkusubc x" ]; }) said)
       # Its name's limit is measured against the account: `torq-project-<name>` (18 characters of name).
       (refuses "too long for a projects' account" (projects { torq.agent.people = [ "dev" "abcdefghijklmnopqrs" ]; users.users.abcdefghijklmnopqrs.isNormalUser = true; }) "abcdefghijklmnopqrs is too long a name to have projects (at most 18 characters)")

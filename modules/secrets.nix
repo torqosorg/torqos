@@ -38,6 +38,9 @@ in
       assertion = let u = config.users.users.torq-secrets; nix = config.nix.settings; in
         u.isSystemUser && !u.isNormalUser && u.group == "torq-secrets" && u.extraGroups == [ ]
         && lib.all (g: !(builtins.elem "torq-secrets" g.members)) (lib.attrValues config.users.groups)
+        # No one else is in its group: by the group's members, by another account's groups, or as that account's own.
+        && config.users.groups.torq-secrets.members == [ ]
+        && lib.all (n: !(builtins.elem "torq-secrets" config.users.users.${n}.extraGroups)) (lib.attrNames config.users.users)
         && lib.all (n: n == "torq-secrets" || config.users.users.${n}.group != "torq-secrets") (lib.attrNames config.users.users)
         # Never one the Nix daemon serves: by its name, by its group, or as everyone.
         && lib.all (t: !(builtins.elem t (nix.trusted-users or [ ])) && !(builtins.elem t (nix.allowed-users or [ ]))) [ "torq-secrets" "@torq-secrets" "*" ]

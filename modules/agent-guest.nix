@@ -162,6 +162,12 @@ in
       assertion = fits p;
       message = "torq.agent.projects.harness: ${projectOf p} (the account ${p}'s projects' VMs run as) is longer than an account's and its group's name may be (31 characters on NixOS): ${p} is too long a name to have projects (at most ${toString nameLimit} characters). Take ${p} out of `torq agent people`, or leave the harnesses off.";
     }) cfg.people
+    # root's unit before alice's VMs is torq-project-prepare-alice@; the VMs of a person named prepare-alice would be
+    # torq-project-prepare-alice@ too, and one would replace the other (the audit of 2026-12-18, its note 2).
+    ++ map (p: {
+      assertion = !(lib.hasPrefix "prepare-" p);
+      message = "torq.agent.projects.harness: ${p} begins `prepare-`, and the unit of ${p}'s projects' VMs (torq-project-${p}@) would have the name of the unit that prepares another person's (torq-project-prepare-<person>@): ${p} cannot have projects. Take ${p} out of `torq agent people`, or leave the harnesses off.";
+    }) cfg.people
     # Each such account is what it is said to be, whatever else the configuration says of it, as the checker's and
     # the proxy's are (modules/broker.nix, modules/model-proxy.nix): each line is one way it could become more
     # (tests/agent-assertions.nix). Its unit is given `kvm` for the hypervisor's one device; the account has no group.
@@ -169,6 +175,9 @@ in
       assertion = let u = config.users.users.${account}; nix = config.nix.settings; in
         u.isSystemUser && !u.isNormalUser && u.group == account && u.extraGroups == [ ]
         && lib.all (g: !(builtins.elem account g.members)) (lib.attrValues config.users.groups)
+        # No one else is in its group: by the group's members, by another account's groups, or as that account's own.
+        && config.users.groups.${account}.members == [ ]
+        && lib.all (n: !(builtins.elem account config.users.users.${n}.extraGroups)) (lib.attrNames config.users.users)
         && lib.all (n: n == account || config.users.users.${n}.group != account) (lib.attrNames config.users.users)
         # Never one the Nix daemon serves: by its name, by its group, or as everyone.
         && lib.all (t: !(builtins.elem t (nix.trusted-users or [ ])) && !(builtins.elem t (nix.allowed-users or [ ]))) [ account "@${account}" "*" ]

@@ -23,6 +23,9 @@ pkgs.testers.runNixOSTest {
     nixpkgs.hostPlatform = pkgs.stdenv.hostPlatform.system;
     users.users.root.hashedPasswordFile = lib.mkForce null;
     virtualisation.memorySize = 4096;
+    # COSMIC drawn in software on one core is slower than this test's waits (the check host, 2026-12-18: it timed
+    # out there, as tests/desktop.nix and tests/desktop-defaults.nix did); a desktop has more than one.
+    virtualisation.cores = 4;
     # The test's stand-in for a login: alice's user manager runs without one. (The product does not linger:
     # ADR-050, settled 3.)
     users.users.alice.linger = true;
