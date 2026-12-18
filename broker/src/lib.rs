@@ -1247,7 +1247,7 @@ impl Broker {
     pub fn snapshot_now(&self, approved_by: &str) -> Result<Entry> {
         let lock = Lock::acquire(&self.state_dir)?;
         if self.snapshot_cmd.is_empty() {
-            bail!("this machine does not take snapshots: its disk is not laid out for them, or `torq snapshots enable` is off");
+            bail!("this machine does not take snapshots: its disk is not laid out for them, or the setting `torq snapshots enable` is off");
         }
         let snapshot = self.take_snapshot(&lock, &Tier::System.to_string());
         if let Some(why) = snapshot["error"].as_str() {
@@ -1997,7 +1997,7 @@ impl Broker {
         for (name, r) in &rules {
             let had = |a: &String| head.get(name).is_some_and(|h| h.actors.contains(a));
             if let Some(a) = r.actors.iter().find(|a| a.starts_with(&prefix) && !had(a) && self.agent_limits.serves(a).is_none()) {
-                bail!("refused: {path}: secret {name}: {a} is no agent this machine has (torq agent people names who has one)");
+                bail!("refused: {path}: secret {name}: {a} is no agent this machine has (the setting `torq agent people` names who has one)");
             }
         }
         Ok(())

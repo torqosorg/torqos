@@ -1,12 +1,13 @@
 //! Which project's VM is connected (ADR-062 4): by the kernel's word, never by what the caller says.
 //!
 //! A project's VM reaches the proxy only through its own vsock: cloud-hypervisor, running in the VM's unit
-//! (`torq-project-<person>@<project>.service`, modules/agent-guest.nix) as the person's agent account, connects to
+//! (`torq-project-<person>@<project>.service`, modules/agent-guest.nix) as the account of that person's projects
+//! (`torq-project-<person>`: never their agent's, which is turned away here whatever unit its process is in), connects to
 //! the proxy's projects socket for each connection the guest makes. The socket names the connecting process
 //! (SO_PEERCRED: its pid and uid, as it was when it connected, and it stays connected); the pid's control group,
-//! which systemd made and no agent may move a process out of or into (the unit's group is not delegated), names the
+//! which systemd made and no account but root may move a process out of or into (the unit's group is not delegated), names the
 //! person and the project. The group is found in the cgroup tree (each project unit's `cgroup.procs`), not in /proc:
-//! the proxy sees no other account's /proc (ProtectProc). A process in no project's unit, an agent's other programs
+//! the proxy sees no other account's /proc (ProtectProc). A process in no project's unit, an agent's programs
 //! among them, is no project, and is turned away.
 
 use std::path::Path;
@@ -19,7 +20,7 @@ fn escaped(name: &str) -> String {
     name.replace('-', "\\x2d")
 }
 
-/// The project whose VM's unit holds `pid`, among `people`'s (each a person with an agent): its person and its name.
+/// The project whose VM's unit holds `pid`, among `people`'s (each a person with projects): its person and its name.
 /// In `root` (CGROUPS), each person's project units are in their slice,
 /// `system-torq\x2dproject\x2d<person>.slice/torq-project-<person>@<project>.service`.
 pub fn of_pid<'a>(root: &Path, pid: u32, people: impl IntoIterator<Item = &'a str>) -> Option<(String, String)> {

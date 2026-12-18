@@ -50,7 +50,7 @@ pub fn shown(list: &client::Sessions, cap: usize) -> String {
 /// The same, at `now` (a test's).
 pub fn shown_at(list: &client::Sessions, cap: usize, now: u64) -> String {
     let mut out = format!(
-        "Your agent keeps at most {cap} conversations (`torq.agent.sessions.max`); past that, the oldest no one is in goes first.\n"
+        "Your agent keeps at most {cap} conversations (the setting `torq.agent.sessions.max`); past that, the oldest no one is in goes first.\n"
     );
     if list.removed > 0 {
         out.push_str(&format!("Older conversations removed ({} kept).\n", list.sessions.len()));
@@ -94,7 +94,7 @@ mod tests {
         };
         let now = 1_765_500_200;
         let out = shown_at(&list, 50, now);
-        assert!(out.starts_with("Your agent keeps at most 50 conversations (`torq.agent.sessions.max`)"), "{out}");
+        assert!(out.starts_with("Your agent keeps at most 50 conversations (the setting `torq.agent.sessions.max`)"), "{out}");
         assert!(out.contains("Older conversations removed (2 kept)."), "{out}");
         assert!(out.contains("* torq-1765500000-2  Wi-Fi drops (working)  2 questions · 1m ago"), "{out}");
         assert!(out.contains("  torq-1765400000-1  A new conversation  0 questions · 1d ago"), "{out}");

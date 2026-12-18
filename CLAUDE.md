@@ -58,7 +58,7 @@ modules/               the distribution, as NixOS modules (torq.* options)
   agent-dock.nix       the TorqOS AI dock at the screen's edge, off by default: a layer-shell pill that opens into the agent's conversation, `torq.agent.dock` (ADR-065; built as an experiment, parked by the owner)
   agent-home.nix       what an agent keeps, bounded: `torq agent history days`, `torq.agent.sessions.max` (several conversations, ADR-067), `torq agent home limit` (each agent's home a btrfs subvolume with a quota, made at boot; ADR-060)
   agent-projects.nix   a person's projects, their folders for their agent (ADR-062): `users/<name>/projects.json`, the harnesses enabled for the projects' VMs (`torq agent projects harness …`), `torq.agent.projects.web`
-  agent-guest.nix      the projects' micro-VM guest (microvm.nix) and the host's units around it (ADR-062): one template per person, `torq-project-<person>@<project>.service`
+  agent-guest.nix      the projects' micro-VM guest (microvm.nix) and the host's units around it (ADR-062): one template per person, `torq-project-<person>@<project>.service`, run as the locked account `torq-project-<person>`, never the person's agent's (amended 2026-12-18)
 hosts/
   image/               the release image's own system (`.#image`, `.#image-vmdk`)
   installer/           the ISO installer's system and the image it carries (`.#iso`)
@@ -244,9 +244,9 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   Each use of a secret by an agent asks its
   person, unless the secret's rule says `without-asking` or a grant of that one secret covers it (ADR-052,
   amended 2026-11-16: two words, one kind of grant; a person reads no word about taint or sessions for it).
-- **Tests.** Unit tests are `#[test]` functions: torqcli 538, wire 45, agent 55 (lib 26, service 25, prepare 3,
-  scope 1) (run 2026-12-12 on `work/agent-sessions`, ADR-067); torq-model-proxy 77 (+1 ignored, by hand; run 2026-12-16) and broker
-  339 (across its test binaries), secrets 15 (2026-11-30, on `work/phase4`). The
+- **Tests.** Unit tests are `#[test]` functions: torqcli 539, wire 45, agent 56 (lib 26, service 25, prepare 4,
+  scope 1), torq-model-proxy 80 (+1 ignored, by hand) and broker
+  342 (across its test binaries) (run 2026-12-18), secrets 15 (2026-11-30, on `work/phase4`). The
   `settings/` crate's own unit tests are 13 (the dock's pill and drawer geometry and its sizes, and the agent window's
   conversation state; run 2026-12-12); it is checked with `nix develop .#torq-settings`.
   VM tests are `checks` in `flake.nix`, one file each in `tests/`. CI's `test` workflow runs on pull

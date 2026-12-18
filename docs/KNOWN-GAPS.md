@@ -2434,11 +2434,49 @@ Its §5 lists claims without a test.
      Code in the VM is given `ANTHROPIC_BASE_URL` and the placeholder as its key, and is expected to ask through the
      forwarder like an agent's Claude Code did — but since ADR-064 no engine bridge ran one, so neither shape has met
      the real tool. Signing in inside the VM (`/login`) is the way Claude Code is meant to work there.
-   - **No key of the person's is proven to reach a project:** the proxy adds the caller's key by SO_PEERCRED's uid and
-     names the project by the unit (its cgroup), each unit-tested; a request from inside a real VM carrying the
+   - **No key of the person's is proven to reach a project:** the proxy takes a caller for a project by SO_PEERCRED's uid
+     (the account the person's projects' VMs run as, since 2026-12-18) and its unit (its cgroup), and adds the key of
+     that person's agent, each unit-tested; a request from inside a real VM carrying the
      placeholder has not been seen answered through the whole chain (VM → vsock → cloud-hypervisor → proxy socket).
    - **Memory and processors:** a quarter of the machine's memory and all its processors, fixed at the start (no
      virtio-mem balancing yet, ADR-062 8, deferred). One project's VM at a time per person is not enforced.
+   - **Nothing bounds what a person's projects' VMs keep on the disk** (since 2026-12-18, when the VMs were given an
+     account of their own, `torq-project-<person>`: ADR-062, amended). Their disks were in the agent's home and counted
+     against its limit (ADR-060, 10G by default on btrfs); they are now in `/var/lib/torq-project-<person>`, an ordinary
+     folder with no quota. Each project has two sparse disks of 64 GiB (`store.img`, `var.img`), which is the most one
+     project can take, and a person may have any number of projects: the code in a VM can fill the machine's disk.
+     And an ordinary folder of `/var/lib` is in the broker's snapshots of it, which an agent's home (a subvolume of its
+     own, where its limit is on) is not: a snapshot now holds the VMs' disks as they were, a sign-in on them included,
+     and keeps their blocks.
+     Not done with the fix, on purpose: the limit is `torq-agent-homes`' (a subvolume for each place, a start that
+     fails closed, what the person is told), and a third place there needs its own setting, its own refusal to start
+     a VM and its own test, not a line added to that script.
+   - **What a machine kept under `/var/lib/torq-agent-<person>/projects` is left there** (Projects were never
+     released, so nothing moves it): the VMs start afresh in `/var/lib/torq-project-<person>`, a sign-in made inside
+     an old VM is to be made again, and the old disks stay in the agent's home, the agent's own to read as they
+     always were, until an administrator deletes them (`rm -rf /var/lib/torq-agent-<person>/projects`). No
+     `torq ai` gave a project's folder to the agent's account: until this fix it stopped before that step (it read
+     the wrong file, below). Only where a person set that ACL entry by hand to try a project is it there, and it
+     stays (`setfacl -R -x u:torq-agent-<you>,d:u:torq-agent-<you> <folder>` takes it away); `torq ai` gives the
+     folder to the projects' account and does not look for the old entry.
+   - **With `torq agent journal true` the agent reads the VMs' units' journal,** as it reads every unit's (the
+     setting puts its account in `systemd-journal`; off by default): what a project's VM writes to its serial console
+     (the guest's boot, its services' lines) is there. So it was before the VMs had their own account; the fix does
+     not change it, and "the agent reaches nothing of a project's VM" holds with the setting off. Open.
+   - **A person's name of 19 or 20 characters cannot have projects:** `torq-project-<name>` must fit NixOS's 31
+     characters, so where a harness is enabled such a name in `torq agent people` is refused when the system is
+     evaluated (an agent's account allows 20).
+   - **One account for all of a person's projects**, as it was one agent account before: a project's VM's host
+     processes (the hypervisor, its shares) could read another project's disks, were they made to. The guest's code
+     is kept from them by the hypervisor, and each folder by its own bind and virtiofsd's sandbox; an account for
+     each project is not built.
+   - **A project's requests to the model carry the person's key under their agent's name** (the proxy asks the
+     broker for `torq-agent-<person>`'s key, as before the VMs had an account of their own): a secret's rule cannot
+     yet allow a model's key to the agent and not to a project, or the other way.
+   - **`torq ai` read the wrong file** until 2026-12-18 (`/etc/torq/agent-harness.json`, which nothing writes; the
+     module writes `agent-projects.json`), so it said every harness was not enabled: it cannot have started a VM on
+     any machine. Fixed with the VMs' account; `tests/agent-projects.nix` now runs `torq ai opencode web` as far as
+     the VM's start (its SSH meets the test's stand-in and fails).
    - **Deferred, by decision (ADR-062 6):** the git push gateway, desktop bridges (dev-server ports, link
      notifications, clipboard, host-to-guest file watcher), custom harness guest modules. A project's session reaching
      the web is recorded per line, but `show system agent activity` groups sites without naming the project (the raw
@@ -2462,3 +2500,52 @@ Its §5 lists claims without a test.
      that is the final answer, not the first words it said on the way. A model that answers with a sentence rather
      than a name has that sentence cleaned and cut to 60 characters; the first question is the fallback only when the
      call fails or cleans to nothing.
+
+6zzzf. **The audit before 0.4.0 (2026-12-18, `docs/AUDIT-2026-12-18.md`; by reading only, nothing in it was run).**
+   No high finding. All open on the day it was written; M1 and L6 fixed since, on `work/project-account` (below):
+   - **M1, medium, fixed 2026-12-18 on `work/project-account` (ADR-062, amended): the person's agent and their
+     projects' VMs were one account** (`torq-agent-<person>`), and the agent's unit may write the whole of that
+     account's home, where the VMs kept their disks, their hypervisor's sockets and (in the session folder) each
+     start's root key: an agent whose model had been turned read a coding tool's sign-in from a VM's disk, and while
+     a VM ran was root in it. The VMs now run as `torq-project-<person>`, an account of their own, which owns what
+     they keep (`/var/lib/torq-project-<person>`, 0700), the session folder and the ACL on the project's folder; the
+     proxy takes a caller on its socket for projects only by that account's uid; the broker, the Nix daemon, the
+     packet filter and polkit refuse the account. **Shown** by `checks.agent-projects` (`tests/agent-projects.nix`,
+     passed on rogertorq 2026-12-18, its hypervisor a stand-in): with a project's VM running, as
+     `torq-agent-<person>`, the VMs' folder and disk are not listed, read or written, the hypervisor's API and vsock
+     sockets and the shares' are not connected to, the session's key and bridge are not read or reached, the
+     project's folder is not read or written where it is or where it is bound, and the VM's processes are not
+     signalled or looked into; and the agent's account is turned away on the proxy's socket for projects. The guards
+     were broken one at a time to see the test fail (the unit's `User=`, the ACL `torq ai` sets, the proxy's uid
+     check, the broker's refusal). **Not shown:** the same against a real cloud-hypervisor (no test boots one inside
+     a test's VM), or from inside the agent's own unit (the test acts as the agent's account outside any sandbox,
+     which is more than the unit allows). polkit's rule and the system bus's refusal for the projects' account are
+     shown there too, each against what another account is allowed (its own lingering; a property of the service
+     that looks names up). Left open by the fix: with `torq agent journal true` the agent still reads the VM's
+     unit's journal, the guest's serial console in it (6zzzd); the VMs' disks have no limit, old state is left in
+     the agent's home, and one account serves all of a person's projects (6zzzd).
+   - **L1, low, open:** the projects' fence on the way back covers what was in the folder when the VM started; a
+     `.git`, `.envrc`, `.mcp.json` or `.claude/settings.json` that did not exist can be made by the VM.
+   - **L2, low, open:** the tunnel to `platform.claude.com` is open to every agent and not recorded, and since
+     ADR-064 TorqOS's own agent signs in nowhere. Looked at with M1's fix and left: it is not only the internal
+     agent's. Claude Code signs in inside a project's VM (`torq.agent.projects.harness.claude-code`), which with
+     `torq agent projects web false` has no other way to that host, and a Claude Code run with `torq agent run`
+     renews its sign-in there; taking it away is a decision about those two (a setting, or the host listed by
+     whoever needs it), with the policy's tests and the option's text, not a removal.
+   - **L3, low, changed 2026-12-18, not run:** `release.yml`'s guard against an older release passed when `stable`
+     could not be fetched. It now stops the release when the releases repository cannot be asked, when `stable` is
+     there and cannot be fetched, or when its version cannot be read. Nothing tests the workflow: the change is
+     read and linted, and is first run by the next release.
+   - **L4, low, open:** the broker fetches a changed lock's inputs again as root, whatever their kind (an
+     administrator's approved change is needed first).
+   - **L5, low, open:** NixOS's old names for units (`jobs`, `boot.systemd.services`, `boot.systemd.sockets`) go
+     round the units' fence (an administrator's approval is needed).
+   - **L6, low, fixed 2026-12-18 on `work/project-account`:** each agent's account (`modules/agent.nix`), the
+     projects' accounts (`modules/agent-guest.nix`) and `torq-secrets` (`modules/secrets.nix`) are asserted, as
+     `torq-check`, the proxy and `torq-llm` are: a system account in no group but its own (an agent's in the
+     journal's too, only by `torq agent journal`), by its own `extraGroups` or by any group's `members`, alone in
+     its group (the group has no members, no account names it in `extraGroups` or as its own), no password, no SSH key, and named by neither `nix.settings.trusted-users` nor `allowed-users` (by
+     name, by group, or as `*`). `checks.agent-assertions` has each case (an evaluation, passed 2026-12-18). Not
+     done: fencing `users.users.torq-*` or `users.groups.*.members` in the tree (the assertion refuses the result,
+     whoever set it), and the warning in `mayPropose.settings`' text about `users`, `nix` and `boot`.
+   - The notes (N1 to N7) are in the audit; N3 says 6c above reads as open and is fixed.

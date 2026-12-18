@@ -4477,8 +4477,8 @@ content at the next), and a proposal must be judged on what it does, not on what
      folder of it, and not nested inside another project.
   2. **Micro-VM isolation** (microvm.nix, cloud-hypervisor, KVM): the project folder shared via virtiofs at its host
      path; host `/nix/store` read-only under a writable overlay; its own writable disk counted in the agent's home limit
-     (ADR-060); root inside the VM so project tooling and dev shells build inside the VM rather than on the host's Nix
-     daemon.
+     (ADR-060; no longer, since the amendment of 2026-12-18 below); root inside the VM so project tooling and dev
+     shells build inside the VM rather than on the host's Nix daemon.
   3. **The way back is fenced:** files that host programs execute from the folder (`.git/config`, `.git/hooks`,
      `.envrc`, `.vscode`, `.idea`, `.claude/settings*.json`) are read-only to the VM.
   4. **Recorded network through the proxy:** each VM's one way out is its project socket on `torq-model-proxy`
@@ -4492,6 +4492,49 @@ content at the next), and a proposal must be judged on what it does, not on what
      custom harness guest modules.
 - **Consequences:** users get a clean, isolated `"develop in here"` micro-VM when they ask for one, without fighting
   their normal NixOS tools (`claude`, `opencode`, Paseo, IDE extensions) outside projects.
+- **Amended 2026-12-18 (the audit's M1, `docs/AUDIT-2026-12-18.md`; `work/project-account`): a person's projects' VMs
+  run as an account of their own, `torq-project-<person>`, never as the person's agent.**
+  1. **Why.** As built, `torq-project-<person>@<project>` ran as `torq-agent-<person>`, the account the person's
+     internal agent (ADR-064) and `torq agent run` run as, and kept its disks and sockets in that account's home. The
+     internal agent answers to whatever its model was last told, and it could read a VM's disks (a coding tool's
+     sign-in), take each start's key and be root in the VM: the project's folder without its person's yes, and the web,
+     which projects have and the agent must not. Nothing separated the two but intent.
+  2. **The account.** `torq-project-<person>` for each person in `torq.agent.people`, where a harness is enabled
+     (`modules/agent-guest.nix`): a system account with no password, no shell, no home, no user manager, in no group
+     but its own (asserted, as the checker's and the proxy's are; its unit is given `kvm` for the hypervisor's one
+     device). Its name fits NixOS's 31 characters only for a person's name of at most 18: where a harness is enabled, a
+     longer name in `torq.agent.people` is refused, in words; so is a name beginning `prepare-`, whose VMs' unit
+     would take the name of the unit that prepares another person's. One account for all of a person's projects, as before:
+     what keeps one project's VM from another's folder is unchanged (each folder bound in a place of root's, each
+     virtiofsd in its own sandbox).
+  3. **What it owns.** What the VMs keep (`/var/lib/torq-project-<person>/<project>`: the disks, the hypervisor's API
+     and vsock sockets, the shares' sockets), 0700, outside the agent's home; the session folder
+     (`/run/torq-session/<person>/<project>`, 0700, the person let in to read by an ACL); and the ACL on the project's
+     folder that `torq ai` sets as the person. The agent's account is named in none of them.
+  4. **At the model proxy** a caller on the socket for projects is a project's VM only if its uid is that account's
+     and its process is in a unit of one of that person's projects; the person's agent's uid is turned away there
+     whatever unit its process is in. The record is as it was: the person, their agent's name, the project. The
+     person's key is asked for as before, under their agent's name: a project's requests carry the same key the
+     agent's do.
+  5. **Everywhere else it is held at least as an agent is.** The broker refuses it everything, reading the ledger
+     included (an agent proposes and reads; this account has nothing to ask). The Nix daemon does not serve it
+     (`allowed-users` names root, administrators and the checker; the assertion holds it out). The agents' packet
+     filter refuses its every packet, the proxy's port included: its unit makes unix sockets only. polkit refuses it
+     every action, and the system bus refuses it name lookups, as for an agent. A folder it owns is not written from a
+     backup.
+  6. **What the agent can no longer reach,** each shown by `tests/agent-projects.nix` as the agent's account with a
+     project's VM running (its hypervisor a stand-in): the VMs' disks and their folder, the hypervisor's and the
+     shares' sockets, the session's key and bridge, the project's folder where it is and where it is bound, the VM's
+     processes (no signal, nothing of `/proc/<pid>` that needs the right to trace). That rests on the two accounts
+     being two (file modes, the kernel's rule for signals and tracing): nothing was added to the agent's unit or to
+     `torq agent run`'s sandbox for it, since a path hidden there would hide what the account cannot open anyway.
+     **One thing it still reads, where its person turned that on:** with `torq agent journal true` (off by default)
+     the agent's account is in `systemd-journal` and reads every unit's journal, the VMs' units' included, and a VM's
+     unit's journal carries the guest's serial console. It was so before this amendment and is left (KNOWN-GAPS 6zzzd).
+  7. **What it costs.** The VMs' disks no longer count against the agent's home limit (2, above; ADR-060), and
+     nothing bounds them yet but their own size (two disks of 64 GiB a project, sparse): KNOWN-GAPS 6zzzd. Nothing
+     moves what a machine already kept under `/var/lib/torq-agent-<person>/projects` (the feature is unreleased): it
+     is left there, the agent's own to read as before, until someone deletes it.
 
 ## ADR-063 — AI services on people's own accounts (dropped)
 - **Status:** proposed 2026-11-30; **dropped 2026-12-10** by the owner.

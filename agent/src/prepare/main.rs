@@ -11,11 +11,11 @@
 //! descriptor, not its path: a path changed between the check and the bind (a link put in its place by anyone who
 //! may write the folder above it, an agent among them where that folder was shared with it) binds nothing but what
 //! was checked. It is bound at /run/torq-project/<person>/<project>/folder (root's alone: 0700 above it), with its
-//! path beside it (`path`), and nosuid, nodev; the VM's unit, as the agent, sees that place at
+//! path beside it (`path`), and nosuid, nodev; the VM's unit, as the account of the person's projects, sees that place at
 //! /run/torq-project-vm (BindPaths), and nothing else of the person's.
 //!
-//! It never writes in the agent's home or follows a path the agent could change: the VM's own folder there is the
-//! launcher's to make, as the agent.
+//! It never writes where the VMs keep their own, or follows a path their account could change: the VM's own folder is the
+//! launcher's to make, as that account.
 
 #![forbid(unsafe_code)]
 // (A test build's harness marks `main` `allow(dead_code)`, which `forbid` would reject: as cli/src/main.rs.)
@@ -32,7 +32,7 @@ use std::process::Command;
 const CONFIG: &str = "/var/lib/torq/config";
 /// Where each project's folder is bound while its VM runs: root's alone.
 const RUN: &str = "/run/torq-project";
-/// Where each project's session folder is (ADR-062 10): `<person>/<project>`, the person's agent's, which only that person
+/// Where each project's session folder is (ADR-062 10): `<person>/<project>`, the own of the account that person's projects' VMs run as, which only that person
 /// may also enter (an ACL): the bridge to the guest's sshd and this start's key, the launcher's.
 const SESSIONS: &str = "/run/torq-session";
 
@@ -126,24 +126,30 @@ fn stop(place: &Path, umount: &Path) -> Result<()> {
     }
 }
 
-/// The project's session folder, made new (what an earlier run left removed first): the agent's own (the launcher
-/// makes the bridge and the key there), mode 0700, and the person's to enter and read by an ACL. Its parent is root's.
+/// The project's session folder, made new (what an earlier run left removed first): the own of the account the
+/// person's projects' VMs run as (the launcher makes the bridge and the key there), mode 0700, and the person's to
+/// enter and read by an ACL. No one else's: not the person's agent's, which with the key would be root in the VM
+/// (the audit of 2026-12-18, M1). Its parent is root's.
 fn session_folder(person: &str, dir: &Path) -> Result<()> {
     let passwd = std::fs::read_to_string("/etc/passwd").context("reading /etc/passwd")?;
-    let agent = format!("torq-agent-{person}");
-    let (uid, gid) = passwd
-        .lines()
-        .find_map(|l| {
-            let f: Vec<&str> = l.split(':').collect();
-            (f.len() >= 7 && f[0] == agent).then(|| Some((f[2].parse::<u32>().ok()?, f[3].parse::<u32>().ok()?))).flatten()
-        })
-        .with_context(|| format!("{person} has no agent account ({agent})"))?;
+    let (uid, gid) = projects_account(&passwd, person).with_context(|| format!("{person} has no account for their projects' VMs (torq-project-{person})"))?;
     remove(dir)?;
     let parent = dir.parent().context("no parent")?;
     std::fs::DirBuilder::new().recursive(true).mode(0o755).create(parent).context("making the sessions' folder")?;
     std::fs::DirBuilder::new().mode(0o700).create(dir)?;
     std::os::unix::fs::chown(dir, Some(uid), Some(gid))?;
     sh(Command::new(program("TORQ_SETFACL")?).args(["-m", &format!("u:{person}:rx")]).arg(dir))
+}
+
+/// The account `person`'s projects' VMs run as, as /etc/passwd says it: `torq-project-<person>`, a system account
+/// (never root, never a person's uid), its uid and its group. Never the person's agent's (`torq-agent-<person>`).
+fn projects_account(passwd: &str, person: &str) -> Option<(u32, u32)> {
+    let account = format!("torq-project-{person}");
+    passwd.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        let (uid, gid) = (f.get(2)?.parse::<u32>().ok()?, f.get(3)?.parse::<u32>().ok()?);
+        (f.len() >= 7 && f[0] == account && uid != 0 && uid < 1000).then_some((uid, gid))
+    })
 }
 
 /// `dir` and what is in it, gone (links in it are removed, never followed); nothing there, nothing to do.
@@ -215,6 +221,15 @@ mod tests {
         assert_eq!(account(passwd, "torq-agent-alice"), None, "not a person");
         assert_eq!(account(passwd, "root"), None);
         assert_eq!(account(passwd, "bob"), None);
+    }
+
+    #[test]
+    fn the_session_folder_is_the_projects_accounts_never_the_agents() {
+        let passwd = "root:x:0:0::/root:/bin/sh\nalice:x:1000:100::/home/alice:/bin/sh\ntorq-agent-alice:x:990:990::/var/lib/torq-agent-alice:/sbin/nologin\ntorq-project-alice:x:989:988::/var/empty:/sbin/nologin\ntorq-agent-bob:x:987:987::/var/lib/torq-agent-bob:/sbin/nologin\ntorq-project-carol:x:1001:100::/home/carol:/bin/sh\ntorq-project-root:x:0:0::/root:/bin/sh\n";
+        assert_eq!(projects_account(passwd, "alice"), Some((989, 988)), "the projects' account, not the agent's (990)");
+        assert_eq!(projects_account(passwd, "bob"), None, "an agent's account alone is no projects' account");
+        assert_eq!(projects_account(passwd, "carol"), None, "a person's uid");
+        assert_eq!(projects_account(passwd, "root"), None, "root's uid");
     }
 
     #[test]

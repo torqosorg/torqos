@@ -131,7 +131,7 @@ the change, and rolls it back by itself in five minutes unless the second `commi
 | Command | What it does |
 |---|---|
 | `show configuration` | The whole active configuration (`\| display set` prints it as `set` lines) |
-| `show system ledger` | Every recorded change, newest first, with its number (`#85`) |
+| `show system ledger` | Every recorded change, oldest first, with its number (`#85`) |
 | `rollback 1` | Load the previous configuration into the candidate, to review and commit |
 | `request system revert #85` | Undo one recorded change |
 | `request system update` | Move the machine to the newest signed TorqOS release |
@@ -282,7 +282,7 @@ maintainers rather than in a public issue.
 | **M3** — trust: identity from the kernel, the agent's account, the config repo's remote (off by default), strict mode, data snapshots | ✅ | Done; in `v0.3.x` |
 | **M3.5** — the install on real hardware | 🟧 | Partly: an offline first build, network-first setup, and TorqOS installed on the owner's laptop. Not built: the console UI, an answers file for unattended installs, recipes (shared configuration repositories), the installer's other ways (beside another system, a partition) |
 | **M4** — the desktop as a configuration, applications, data | 🟧 | Largely built, in the `v0.4.0-rc1` pre-release: COSMIC, TorqOS Settings, a panel applet, SSH tunnels, approval as a dialog. It has run on one physical machine, the owner's laptop. Not built: wrapping COSMIC's own settings pages, applications by rung, syncing data |
-| **M5** — the agent: your coding tool, fenced; it proposes, you approve | 🟧 | Experimental, and on `main` only. `v0.3.x` released an earlier design (a small agent of TorqOS's own: `torq doctor`, session trust), which `main` has removed. On `main` the machine's agent is the coding tool you choose (Claude Code first), run in an account of its own for each person, with its panel item and window and TorqOS's tools for it (`torq-mcp`); every change it proposes waits for you. TorqOS ships no AI program and no model. Claude Code has been driven through it once, by hand; the tests use a stand-in. Not built: the record of what the agent asks its model, opencode and local models ([docs/HARNESS-AS-A-SYSTEM.md](docs/HARNESS-AS-A-SYSTEM.md)) |
+| **M5** — the agent: TorqOS's own harness, unprivileged; it proposes, you approve | 🟧 | Experimental, on `main` only, and not released. `v0.3.x` released an earlier design (a small agent of TorqOS's own: `torq doctor`, session trust), which `main` has removed. On `main` the agent is TorqOS's own small API-only harness (ADR-064), run as the unprivileged account `torq-agent-<person>`, with its panel item and window and TorqOS's tools for it (`torq-mcp`). It asks its model only through `torq-model-proxy`, which records what it asks, with the person's API key kept as a TorqOS secret, or a local model (`torq-llm`). It only proposes changes, and every proposal waits for its person. Coding tools such as Claude Code and opencode are run by people in their own accounts or in projects' micro-VMs (`torq ai`, ADR-062), not as the agent. Stand-in models have answered the agent in unit tests and VM tests, and the real Anthropic once, by hand, outside a unit (2026-12-10). ([docs/AI-LAYER.md](docs/AI-LAYER.md), [docs/DECISIONS.md](docs/DECISIONS.md)) |
 | Later — owner-rooted boot security: the owner's Secure Boot keys, TPM2, disk encryption | ⬜ | Designed (ADR-033, [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md)); not built |
 
 Released: `v0.1.0` to `v0.3.2`, and `v0.4.0-rc1` as a pre-release: the desktop and secrets
@@ -349,7 +349,7 @@ flake.nix          the entry point: packages, images, the ISO, VM tests, the mac
 modules/           the distribution, as NixOS modules (torq.* options)
 cli/               torqcli, the shell, and the ISO's installer (Rust)
 broker/            torq-broker, the privileged writer, ledger and rollback (Rust)
-agent/             torq-agent-service (each person's agent: the bridge to their coding tool) and torq-mcp (TorqOS's tools for it) (Rust; experimental)
+agent/             torq-agent-service (each person's agent: TorqOS's own small API-only harness, run unprivileged as torq-agent-<person>, asking its model only through torq-model-proxy) and torq-mcp (TorqOS's tools for it) (Rust; experimental)
 secrets/           torq-secrets, the daemon that uses a secret for a program that never reads it (Rust)
 wire/              torq-wire, the words of the broker's socket and the ledger, shared by the three (Rust)
 settings/          TorqOS Settings, the panel applet, the SSH-tunnels applet and the agent's applet and window for the desktop (Rust)

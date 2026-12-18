@@ -15,6 +15,10 @@ pub use torq_wire::socket::{Frame, Request, NEED_PASSWORD, SOCKET};
 /// What every agent account's name begins with: `torq-agent-<person>` (ADR-051 3). A name is not
 /// what makes an account an agent — the broker's map is (`caller`) — but no agent is named otherwise.
 pub const AGENT_PREFIX: &str = "torq-agent-";
+/// What the account a person's projects' VMs run as is named: `torq-project-<person>` (ADR-062, amended 2026-12-18;
+/// modules/agent-guest.nix). It asks the broker nothing (`gate`): what runs as it is a hypervisor and its shares, and
+/// what could ever speak through it is a project's code.
+pub const PROJECT_PREFIX: &str = "torq-project-";
 /// The PAM service a system change's password is checked against (modules/broker.nix).
 pub const PAM_SERVICE: &str = "torq-approve";
 /// The group whose members may approve a system change (with their password).
@@ -119,9 +123,16 @@ pub fn gate(who: &Caller, cmd: &str, change: Option<&Change>, user: Option<&str>
         if who.admin {
             Gate::Password
         } else {
-            Gate::Refused(format!("{} is not an administrator ({ADMINS}): a system change is theirs to approve", who.name))
+            Gate::Refused(format!("{} is not an administrator of this machine: a system change needs one", who.name))
         }
     };
+    // The account a person's projects' VMs run as is refused everything, before anything else is looked at (ADR-062,
+    // amended 2026-12-18): held more strictly than an agent, which may propose and read the ledger. It proposes nothing,
+    // approves nothing, uses and answers for no secret, and is shown nothing; whatever the broker's map says of it.
+    // (A person is never named so: modules/agent.nix asserts it; one who were is a person, by their uid.)
+    if !who.person && who.name.starts_with(PROJECT_PREFIX) {
+        return Gate::Refused(format!("{} is the account of a person's projects' VMs: it asks the broker nothing", who.name));
+    }
     // A model's key is the model proxy's to ask, and it asks nothing else (ADR-059): the proxy adds the key to the
     // requests of the agent the kernel named to it, so its word for which agent adds no trust it does not have.
     if who.name == torq_wire::secrets::MODEL_PROXY && !who.person {
@@ -174,7 +185,9 @@ pub fn gate(who: &Caller, cmd: &str, change: Option<&Change>, user: Option<&str>
         // An answer to a waiting use: the person its agent serves (`user`: the waiting use's own word for whom),
         // and no one else. Not an administrator: their password is no answer for someone else's agent.
         "secret-approve" | "secret-deny" if user == Some(who.name.as_str()) => Gate::Open,
-        "secret-approve" | "secret-deny" => Gate::Refused("a waiting use is answered by the person whose agent asks, and by no one else".into()),
+        // One refusal for a use that is someone else's and for one that does not wait (answered, or its wait ran
+        // out): told apart, they would say to anyone which numbers wait for other people.
+        "secret-approve" | "secret-deny" => Gate::Refused("no use with that number waits for your answer: it was answered already, its wait ran out, or it is someone else's agent's (`show system secrets waiting` lists yours)".into()),
         // A person's, not everyone's: it goes to the network, as root (the review of pull).
         "fetch-incoming" => Gate::Open,
         "apply-confirmed" => match change {
@@ -354,7 +367,7 @@ pub fn start_time(stat: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
-    const PASSWD: &str = "root:x:0:0::/root:/bin/sh\nviper:x:1000:100::/home/viper:/bin/zsh\nsam:x:1001:100::/home/sam:/bin/zsh\ntorq-agent-viper:x:990:990::/var/lib/torq-agent-viper:/run/current-system/sw/bin/nologin\ntorq-agent-sam:x:991:991::/var/lib/torq-agent-sam:/run/current-system/sw/bin/nologin\ntorq-agent-x:x:992:992::/var/empty:/run/current-system/sw/bin/nologin\ntorq-agent-pat:x:1002:100::/home/pat:/bin/zsh\nnobody:x:65534:65534::/var/empty:/run/current-system/sw/bin/nologin\nsshd:x:998:998::/var/empty:/run/current-system/sw/bin/nologin\ntorq-resident-viper:x:980:980::/var/empty:/run/current-system/sw/bin/nologin\ntorq-resident-dave:x:981:981::/var/empty:/run/current-system/sw/bin/nologin\ntorq-resident-pat:x:1003:100::/home/pat2:/bin/zsh\ntorq-resident-sam:x:982:982::/var/empty:/run/current-system/sw/bin/nologin\ntorq-secrets:x:989:989::/var/empty:/run/current-system/sw/bin/nologin\ntorq-model-proxy:x:988:988::/var/empty:/run/current-system/sw/bin/nologin\n";
+    const PASSWD: &str = "root:x:0:0::/root:/bin/sh\nviper:x:1000:100::/home/viper:/bin/zsh\nsam:x:1001:100::/home/sam:/bin/zsh\ntorq-agent-viper:x:990:990::/var/lib/torq-agent-viper:/run/current-system/sw/bin/nologin\ntorq-agent-sam:x:991:991::/var/lib/torq-agent-sam:/run/current-system/sw/bin/nologin\ntorq-agent-x:x:992:992::/var/empty:/run/current-system/sw/bin/nologin\ntorq-agent-pat:x:1002:100::/home/pat:/bin/zsh\nnobody:x:65534:65534::/var/empty:/run/current-system/sw/bin/nologin\nsshd:x:998:998::/var/empty:/run/current-system/sw/bin/nologin\ntorq-resident-viper:x:980:980::/var/empty:/run/current-system/sw/bin/nologin\ntorq-resident-dave:x:981:981::/var/empty:/run/current-system/sw/bin/nologin\ntorq-resident-pat:x:1003:100::/home/pat2:/bin/zsh\ntorq-resident-sam:x:982:982::/var/empty:/run/current-system/sw/bin/nologin\ntorq-secrets:x:989:989::/var/empty:/run/current-system/sw/bin/nologin\ntorq-model-proxy:x:988:988::/var/empty:/run/current-system/sw/bin/nologin\ntorq-project-viper:x:979:979::/var/empty:/run/current-system/sw/bin/nologin\ntorq-project-pat:x:1004:100::/home/pat3:/bin/zsh\n";
     /// The broker's map: viper's and sam's agents, and one (`torq-agent-pat`) that names a person's
     /// account — which is a person, never an agent.
     fn agents() -> crate::agent::Limits {
@@ -719,6 +732,61 @@ mod tests {
         assert_eq!(gate(&who(1001), "fetch-incoming", None, None), Gate::Open);
         assert!(matches!(gate(&who(990), "fetch-incoming", None, None), Gate::Refused(_)), "the agent");
         assert!(matches!(gate(&who(65534), "fetch-incoming", None, None), Gate::Refused(_)), "nobody");
+    }
+
+    /// The account a person's projects' VMs run as (ADR-062, amended 2026-12-18) is refused everything, what every
+    /// other account may read included: it is held more strictly than an agent. Whatever the broker's map says of it.
+    #[test]
+    fn the_projects_account_asks_the_broker_nothing() {
+        let vm = who(979);
+        assert_eq!((vm.name.as_str(), vm.person, vm.admin, vm.agent_for.as_deref()), ("torq-project-viper", false, false, None));
+        let sys = change(Tier::System, &["nixos/settings.json"]);
+        let own = change(Tier::User, &["users/viper/packages.json"]);
+        let refused = |who: &Caller, cmd: &str, c: Option<&Change>, user: Option<&str>| match gate(who, cmd, c, user) {
+            Gate::Refused(why) => assert!(why.contains("it asks the broker nothing"), "{cmd}: {why}"),
+            other => panic!("{cmd}: {other:?} for a projects' account"),
+        };
+        // What an agent may: proposing, and its sessions.
+        for cmd in ["propose", "session-start", "session-taint"] {
+            refused(&vm, cmd, None, None);
+        }
+        // What a person may, for themselves, for the person it is named for, or as an administrator.
+        for cmd in ["apply", "apply-confirmed", "revert", "schedule", "decline"] {
+            for c in [&sys, &own] {
+                refused(&vm, cmd, Some(c), Some("viper"));
+            }
+        }
+        for cmd in [
+            "secret-set", "secret-show", "secret-delete", "secret-grant", "secret-revoke", "secret-waiting", "secret-approve", "secret-deny", "password", "cancel-scheduled", "fetch-incoming", "confirm",
+            "reconcile", "repair", "remote-key", "remote-clear", "restore-data", "ledger-acknowledge", "snapshot-take", "snapshot-delete", "backup-key", "backup-restore",
+        ] {
+            for user in [None, Some("viper"), Some("torq-project-viper")] {
+                refused(&vm, cmd, None, user);
+            }
+        }
+        // What the secrets daemon and the model proxy alone ask.
+        for cmd in ["secret-use", "secret-agent", "secret-model-key"] {
+            refused(&vm, cmd, None, None);
+        }
+        // And what every other account may read: the ledger, the proposals, which secrets there are.
+        for cmd in OBSERVE {
+            refused(&vm, cmd, None, None);
+        }
+        refused(&vm, "serve", None, None);
+        // A map that named it an agent's account (the configuration's, were it ever wrong) gives it nothing.
+        let mut named = agents();
+        named.agents.insert("torq-project-viper".into(), "viper".into());
+        let as_agent = caller(979, PASSWD, GROUP, &named).unwrap();
+        assert_eq!(as_agent.agent_for.as_deref(), Some("viper"));
+        for cmd in ["propose", "session-start", "log", "secrets"] {
+            refused(&as_agent, cmd, None, None);
+        }
+        // An agent's account is not caught by it (it proposes, and reads), nor is a person, whatever they are called.
+        assert_eq!(gate(&who(990), "propose", None, None), Gate::Open);
+        assert_eq!(gate(&who(990), "log", None, None), Gate::Open);
+        let pat = who(1004);
+        assert!(pat.person && pat.name == "torq-project-pat");
+        assert_eq!(gate(&pat, "propose", None, None), Gate::Open, "a person, by their uid");
     }
 
     /// Its 5: a service's account (nobody, sshd) proposes nothing — every proposal stays in the

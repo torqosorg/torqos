@@ -477,7 +477,7 @@ fn run(mut cli: Cli, via: Option<String>, caller: Option<String>) -> Result<()> 
     match cli.cmd {
         Cmd::Serve => unreachable!("served before the settings are read"),
         Cmd::RemoteKey => {
-            let r = b.remote()?.context("no remote is set: `torq remote url <ssh url>` first (a system change)")?;
+            let r = b.remote()?.context("no remote is set: in torqcli: `configure; set torq remote url <ssh url>; commit` first (a system change)")?;
             let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
             let key = r.public_key(host.trim())?;
             if json {

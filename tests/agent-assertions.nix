@@ -28,7 +28,7 @@ let
     torq.agent.model = "claude-sonnet-4-5";
   };
   serviceJson = c: builtins.fromJSON c.environment.etc."torq/agent-service.json".text;
-  ours = ms: lib.filter (m: lib.hasInfix "torq.agent" m || lib.hasInfix "torq-agent" m || lib.hasInfix "torq-llm" m || lib.hasInfix "torq-check" m || lib.hasInfix "torq-model-proxy" m || lib.hasInfix "torq_agents" m || lib.hasInfix "ptrace_scope" m) ms;
+  ours = ms: lib.filter (m: lib.hasInfix "torq.agent" m || lib.hasInfix "torq-agent" m || lib.hasInfix "torq-project" m || lib.hasInfix "torq-secrets" m || lib.hasInfix "torq-llm" m || lib.hasInfix "torq-check" m || lib.hasInfix "torq-model-proxy" m || lib.hasInfix "torq_agents" m || lib.hasInfix "ptrace_scope" m) ms;
   # `name` fails evaluation with a message holding `text`.
   refuses = name: extra: text:
     let ms = failing extra; in
@@ -362,6 +362,79 @@ let
         if fence.fenced [ "torq" "localModel" "catalogue" ] && fence.fenced [ "torq" "localModel" "package" ] && !(fence.fenced [ "torq" "agent" "local" "model" ])
         then "the local model's own settings are fenced, the owner's are the tree's"
         else throw "agent-assertions: the settings fence does not hold torq.localModel, or holds the owner's own settings")
+    ])
+    # The audit of 2026-12-18, L6: each agent's account and the secrets daemon's are held to what they are said to be,
+    # as the checker's, the proxy's and the local model's are: no group but its own (by the account or by a group's
+    # members), no password, never one the Nix daemon serves.
+    (let said = "users.users.torq-agent-dev: dev's agent account (ADR-051 3) is a system account in its own group and no other"; in lib.concatStringsSep ", " [
+      (refuses "an agent in wheel, by the group's members" { users.groups.wheel.members = [ "torq-agent-dev" ]; } said)
+      (refuses "an agent in another group" { users.users.torq-agent-dev.extraGroups = [ "wheel" ]; } said)
+      (refuses "an agent the Nix daemon serves" { nix.settings.allowed-users = [ "torq-agent-dev" ]; } said)
+      (refuses "an agent the Nix daemon trusts, by its group" { nix.settings.trusted-users = [ "@torq-agent-dev" ]; } said)
+      (refuses "everyone served by the Nix daemon" { nix.settings.allowed-users = [ "*" ]; } said)
+      (refuses "a password for an agent" { users.users.torq-agent-dev.hashedPassword = lib.mkForce "$6$x$y"; } said)
+      (refuses "an SSH key for an agent" { users.users.torq-agent-dev.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAsQmVpCCIItKDMwqNcgAQIAJH9uMP0VsxjvXJkusubc x" ]; } said)
+      (refuses "another account in an agent's group" { users.users.dev.group = lib.mkForce "torq-agent-dev"; } said)
+      (refuses "another account in an agent's group, by its groups" { users.users.dev.extraGroups = [ "torq-agent-dev" ]; } said)
+      (refuses "another account in an agent's group, as a member" { users.groups.torq-agent-dev.members = [ "dev" ]; } said)
+      # The journal's group is the one more it may have, and only by its own setting.
+      (let ms = ours (failing { torq.agent.journal = true; }); in if ms == [ ] then "the journal's group, by `torq agent journal`" else throw "agent-assertions: torq.agent.journal is refused: ${builtins.toJSON ms}")
+      (refuses "the journal's group, set by hand" { users.users.torq-agent-dev.extraGroups = [ "systemd-journal" ]; } said)
+    ])
+    (let said = "users.users.torq-secrets: the secrets daemon's account (ADR-052) is a system account in its own group and no other"; in lib.concatStringsSep ", " [
+      (refuses "the secrets daemon in wheel, by the group's members" { users.groups.wheel.members = [ "torq-secrets" ]; } said)
+      (refuses "the secrets daemon in another group" { users.users.torq-secrets.extraGroups = [ "wheel" ]; } said)
+      (refuses "the secrets daemon served by the Nix daemon" { nix.settings.allowed-users = [ "@torq-secrets" ]; } said)
+      (refuses "a password for the secrets daemon" { users.users.torq-secrets.hashedPassword = lib.mkForce "$6$x$y"; } said)
+      (refuses "another account in the secrets daemon's group" { users.users.dev.group = lib.mkForce "torq-secrets"; } said)
+      (refuses "another account in the secrets daemon's group, by its groups" { users.users.dev.extraGroups = [ "torq-secrets" ]; } said)
+      (refuses "another account in the secrets daemon's group, as a member" { users.groups.torq-secrets.members = [ "dev" ]; } said)
+    ])
+    # The account a person's projects' VMs run as (ADR-062, amended 2026-12-18; the audit's M1): there where a harness
+    # is enabled, `torq-project-<person>`, never the person's agent's; its unit runs as it, keeps what it keeps outside
+    # the agent's home, and is the tree's to change no more than any TorqOS unit; the account is held as the others are.
+    (let
+      projects = extra: { imports = [ extra ]; torq.agent.projects.harness.opencode.enable = true; };
+      said = "users.users.torq-project-dev: the account dev's projects' VMs run as (ADR-062) is a system account in its own group and no other";
+      c = configOf (projects { });
+      unit = c.systemd.services."torq-project-dev@".serviceConfig;
+      fence = import ../modules/settings-fence.nix { inherit lib; };
+    in lib.concatStringsSep ", " [
+      (let ms = ours (failing (projects { })); in if ms == [ ] then "projects, plain" else throw "agent-assertions: a plain configuration with a projects' harness fails: ${builtins.toJSON ms}")
+      (if (configOf { }).torq.agent.projectAccounts == { } && !((configOf { }).users.users ? torq-project-dev) then "no harness, no projects' account"
+        else throw "agent-assertions: a projects' account is made where no harness is enabled")
+      (if c.torq.agent.projectAccounts == { torq-project-dev = "dev"; } && c.torq.agent.agents == { torq-agent-dev = "dev"; }
+          && unit.User == "torq-project-dev" && unit.Group == "torq-project-dev" && unit.SupplementaryGroups == [ "kvm" ]
+          && lib.hasInfix " --state /var/lib/torq-project-dev/%i " unit.ExecStart && !(lib.hasInfix "torq-agent-dev" unit.ExecStart)
+          && unit.ReadWritePaths == [ "/var/lib/torq-project-dev" "/run/torq-session/dev/%i" ] && unit.RestrictAddressFamilies == [ "AF_UNIX" ]
+          && c.users.users.torq-project-dev.extraGroups == [ ] && c.users.users.torq-project-dev.home == "/var/empty"
+        then "a project's VM runs as the projects' account, and keeps its own outside the agent's home"
+        else throw "agent-assertions: a project's VM's unit is not the projects' account's: ${builtins.toJSON { inherit (unit) User Group ExecStart ReadWritePaths; }}")
+      (if fence.fenced [ "systemd" "services" "torq-project-dev@" "serviceConfig" "User" ] && fence.fenced [ "systemd" "services" "torq-project-prepare-dev@" ] && fence.fenced [ "torq" "modelProxy" ]
+        then "the projects' units are not the tree's"
+        else throw "agent-assertions: the settings fence does not hold the projects' units")
+      (refuses "the projects' account in the hypervisor's group" (projects { users.users.torq-project-dev.extraGroups = [ "kvm" ]; }) said)
+      (refuses "the projects' account in wheel, by the group's members" (projects { users.groups.wheel.members = [ "torq-project-dev" ]; }) said)
+      (refuses "the projects' account served by the Nix daemon" (projects { nix.settings.allowed-users = [ "torq-project-dev" ]; }) said)
+      (refuses "a password for the projects' account" (projects { users.users.torq-project-dev.hashedPassword = lib.mkForce "$6$x$y"; }) said)
+      (refuses "a shell for the projects' account" (projects ({ pkgs, ... }: { users.users.torq-project-dev.shell = lib.mkForce pkgs.bash; })) said)
+      (refuses "a home for the projects' account" (projects { users.users.torq-project-dev.home = lib.mkForce "/var/lib/torq-agent-dev"; }) said)
+      (refuses "a lingering projects' account" (projects { users.users.torq-project-dev.linger = lib.mkForce true; }) said)
+      (refuses "another account in the projects' account's group" (projects { users.users.torq-agent-dev.group = lib.mkForce "torq-project-dev"; }) said)
+      (refuses "another account in the projects' account's group, by its groups" (projects { users.users.dev.extraGroups = [ "torq-project-dev" ]; }) said)
+      (refuses "another account in the projects' account's group, as a member" (projects { users.groups.torq-project-dev.members = [ "dev" ]; }) said)
+      # A person named prepare-<someone>: their VMs' unit would be the unit that prepares <someone>'s.
+      (refuses "a person named as the unit that prepares another's" (projects { torq.agent.people = [ "dev" "prepare-dev" ]; users.users.prepare-dev.isNormalUser = true; }) "prepare-dev begins `prepare-`")
+      (refuses "an SSH key for the projects' account" (projects { users.users.torq-project-dev.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAsQmVpCCIItKDMwqNcgAQIAJH9uMP0VsxjvXJkusubc x" ]; }) said)
+      # Its name's limit is measured against the account: `torq-project-<name>` (18 characters of name).
+      (refuses "too long for a projects' account" (projects { torq.agent.people = [ "dev" "abcdefghijklmnopqrs" ]; users.users.abcdefghijklmnopqrs.isNormalUser = true; }) "abcdefghijklmnopqrs is too long a name to have projects (at most 18 characters)")
+      (let ms = ours (failing (projects { torq.agent.people = [ "dev" "abcdefghijklmnopqr" ]; users.users.abcdefghijklmnopqr.isNormalUser = true; })); in
+        if ms == [ ] then "18 characters fit a projects' account" else throw "agent-assertions: a name of 18 characters is refused for projects: ${builtins.toJSON ms}")
+      (refuses "a person named as a projects' account" { users.users.torq-project-y.isNormalUser = true; } "torq-project-y is a person named as an agent account is")
+      (refuses "a person in people named as a projects' account" { torq.agent.people = [ "torq-project-x" ]; users.users.torq-project-x.isNormalUser = true; } "torq-project-x is named as an agent account is")
+      # polkit's rule refuses it as it refuses an agent.
+      (if lib.hasInfix "subject.user.indexOf(\"torq-project-\") === 0" c.environment.etc."polkit-1/rules.d/00-torq-agents.rules".text then "polkit refuses the projects' accounts"
+        else throw "agent-assertions: polkit's rule does not name the projects' accounts")
     ])
     (refuses "SETENV in sudoers text" ({ config, ... }: {
       security.sudo.extraConfig = "%wheel ALL=(root) NOPASSWD: SETENV: ${config.torq.agent.launcher}/bin/torq-agent-run";

@@ -1,4 +1,5 @@
-//! `torq-project-vm` (ADR-062 2): one project's micro-VM, run as the person's agent account. Its own disks made (sparse,
+//! `torq-project-vm` (ADR-062 2): one project's micro-VM, run as the account of the person's projects (`torq-project-<person>`,
+//! never their agent's: modules/agent-guest.nix). Its own disks made (sparse,
 //! formatted) at its first start; the host's store and the project's folder each served by a virtiofsd of its own;
 //! then cloud-hypervisor, until the guest powers off or is stopped. Any of the three ending ends the others.
 //!
@@ -40,8 +41,11 @@ fn run() -> Result<()> {
     let [virtiofsd, cloud_hypervisor, mkfs] = programs()?;
     start.check()?;
     let guest = Guest::parse(&std::fs::read_to_string(&guest).with_context(|| format!("reading {}", guest.display()))?)?;
-    // Where its disks and sockets are kept: made here, as the account this runs as (the agent, in its home).
+    // Where its disks and sockets are kept: made here, as the account this runs as (the projects' account), and that
+    // account's alone, whatever it was made with: its disks hold what the person signed in with inside the VM, and its
+    // sockets are the hypervisor's.
     std::fs::create_dir_all(&start.state).with_context(|| format!("making {}", start.state.display()))?;
+    std::fs::set_permissions(&start.state, std::os::unix::fs::PermissionsExt::from_mode(0o700)).with_context(|| format!("closing {}", start.state.display()))?;
     if !std::fs::metadata(&start.share).is_ok_and(|m| m.is_dir()) {
         bail!("{}: no such folder", start.share);
     }
@@ -65,7 +69,7 @@ fn run() -> Result<()> {
         std::os::unix::fs::symlink(proxy, &way_out).with_context(|| format!("linking {} to {proxy}", way_out.display()))?;
     }
     // A session's way in (ADR-062 10): a key made for this start, its public half the guest's, its private one beside
-    // the bridge to the guest's sshd, in the person's session folder (root made it, theirs and their agent's alone).
+    // the bridge to the guest's sshd, in the person's session folder (root made it: this account's, and the person's to read).
     if let Some(dir) = &session {
         start.ssh_key = Some(session_key(dir)?);
         let socket = dir.join(SESSION_SOCKET);
@@ -73,7 +77,7 @@ fn run() -> Result<()> {
             std::fs::remove_file(&socket).with_context(|| format!("removing {}", socket.display()))?;
         }
         let listener = std::os::unix::net::UnixListener::bind(&socket).with_context(|| format!("listening on {}", socket.display()))?;
-        // Any who reach it may connect: its folder is the person's and their agent's alone (and the key is needed).
+        // Any who reach it may connect: its folder is this account's and the person's alone (and the key is needed).
         std::fs::set_permissions(&socket, std::os::unix::fs::PermissionsExt::from_mode(0o666))?;
         let vsock = start.state.join(project::VSOCK);
         std::thread::spawn(move || bridge(listener, vsock));
@@ -182,7 +186,7 @@ fn volume(mkfs: &Path, file: &Path, label: &str, size_mib: u64) -> Result<()> {
     let part = file.with_extension("new");
     std::fs::File::create(&part).and_then(|f| f.set_len(size_mib << 20)).with_context(|| format!("making {}", part.display()))?;
     // Its inode tables and journal written by the guest as it uses them, not all at once here: an empty disk
-    // takes almost nothing of the agent's home (ADR-060's limit counts it).
+    // takes almost nothing of the disk (no limit counts it: KNOWN-GAPS 6zzzd).
     let made = Command::new(mkfs).args(["-q", "-F", "-L", label, "-E", "lazy_itable_init=1,lazy_journal_init=1"]).arg(&part).status().context("running mkfs.ext4")?;
     if !made.success() {
         let _ = std::fs::remove_file(&part);

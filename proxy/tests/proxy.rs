@@ -796,7 +796,7 @@ async fn a_caller_that_is_not_an_agent_is_closed_at_once_without_a_word_read() {
 async fn a_caller_turned_away_on_projects_socket_reads_why_though_it_sends_late() {
     let (model, mut got) = model("model.pem", "model.key", vec![]).await;
     let cgroups = tempfile::tempdir().unwrap();
-    let projects = torq_model_proxy::Projects { web: true, cgroups: cgroups.path().into() };
+    let projects = torq_model_proxy::Projects { web: true, cgroups: cgroups.path().into(), accounts: HashMap::new() };
     // This test's account is alice's agent, and its process is in no project's unit: no project's VM.
     let p = proxy_serving(model, true, closed(), dial_to(None), Limits::default(), None, Some(projects)).await;
     let dir = tempfile::tempdir().unwrap();
@@ -905,6 +905,101 @@ fn the_agents_are_the_accounts_the_machine_says_and_nothing_else() {
         let e = agents_by_uid(passwd, &map(&[(account, person)])).unwrap_err();
         assert!(e.contains(why), "{account}: {e}");
     }
+}
+
+
+/// A project's unit in a cgroup tree of this test's own, holding this test's process: as systemd makes it for
+/// `torq-project-<person>@<project>.service`.
+fn a_projects_unit_holding_this_process(person: &str, project: &str) -> tempfile::TempDir {
+    let cgroups = tempfile::tempdir().unwrap();
+    let unit = cgroups.path().join(format!("system-torq\\x2dproject\\x2d{person}.slice/torq-project-{person}@{project}.service"));
+    std::fs::create_dir_all(&unit).unwrap();
+    std::fs::write(unit.join("cgroup.procs"), format!("{}\n", std::process::id())).unwrap();
+    cgroups
+}
+
+/// One CONNECT sent on projects' socket of a proxy serving `projects`, with this test's account as alice's agent
+/// where `an_agent`: the answer's head and body, and the record.
+async fn asked_on_projects_socket(an_agent: bool, projects: torq_model_proxy::Projects) -> (String, String, String) {
+    let (model, _got) = model("model.pem", "model.key", vec![]).await;
+    let p = proxy_serving(model, an_agent, closed(), dial_to(None), Limits::default(), None, Some(projects)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("projects.sock");
+    tokio::spawn(p.proxy.clone().serve_projects(tokio::net::UnixListener::bind(&socket).unwrap()));
+    let mut c = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    c.write_all(b"CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\nConnection: close\r\n\r\n").await.unwrap();
+    let mut back = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), c.read_to_end(&mut back)).await.expect("answered").unwrap();
+    let (head, body) = parts(&back);
+    (head, String::from_utf8_lossy(&body).into_owned(), everything(p.record.path()))
+}
+
+/// The account a person's projects' VMs run as, in the unit of one of that person's projects, is that project
+/// (ADR-062 4, amended 2026-12-18): served, the web as projects have it, and recorded under the project's name and
+/// the person's agent's.
+#[tokio::test]
+async fn the_projects_account_in_a_projects_unit_is_served_as_that_project() {
+    let cgroups = a_projects_unit_holding_this_process("alice", "web");
+    let alice = Agent { account: "torq-agent-alice".into(), person: "alice".into(), project: None };
+    let projects = torq_model_proxy::Projects { web: true, cgroups: cgroups.path().into(), accounts: [(me(), alice)].into() };
+    // No agent's account at all is this test's: the projects' account is enough, and is all that counts here.
+    let (head, body, record) = asked_on_projects_socket(false, projects).await;
+    // Allowed (projects' web is open), and not reached (this test's way out reaches nothing).
+    assert!(head.starts_with("HTTP/1.1 502 "), "{head}{body}");
+    let line: serde_json::Value = serde_json::from_str(record.lines().next().expect("recorded")).unwrap();
+    assert_eq!((line["project"].as_str(), line["person"].as_str(), line["agent"].as_str(), line["host"].as_str(), line["allowed"].as_bool()), (Some("web"), Some("alice"), Some("torq-agent-alice"), Some("example.org"), Some(true)), "{record}");
+}
+
+/// The person's agent's own account is no project's VM, even with its process in a project's unit of that person's:
+/// what makes a caller a project is the projects' account (the audit of 2026-12-18, M1: were the agent's account
+/// taken here, the agent would have the web that projects have). Nor is the projects' account one in a unit of
+/// another person's project, or in no project's unit.
+#[tokio::test]
+async fn an_agents_account_is_no_project_whatever_unit_its_process_is_in() {
+    let alice = Agent { account: "torq-agent-alice".into(), person: "alice".into(), project: None };
+    // This test's account is alice's agent, and only that; its process is in alice's project's unit.
+    let cgroups = a_projects_unit_holding_this_process("alice", "web");
+    let projects = torq_model_proxy::Projects { web: true, cgroups: cgroups.path().into(), accounts: HashMap::new() };
+    let (head, body, record) = asked_on_projects_socket(true, projects).await;
+    assert!(head.starts_with("HTTP/1.1 403 ") && body.contains("the caller is none"), "{head}{body}");
+    assert_eq!(record, "", "nothing was recorded");
+    // The projects' account of alice, in a unit of bob's project: not alice's project, and not bob's account.
+    let cgroups = a_projects_unit_holding_this_process("bob", "web");
+    let projects = torq_model_proxy::Projects { web: true, cgroups: cgroups.path().into(), accounts: [(me(), alice.clone())].into() };
+    let (head, body, _) = asked_on_projects_socket(false, projects).await;
+    assert!(head.starts_with("HTTP/1.1 403 ") && body.contains("the caller is none"), "{head}{body}");
+    // And in no project's unit at all.
+    let cgroups = tempfile::tempdir().unwrap();
+    let projects = torq_model_proxy::Projects { web: true, cgroups: cgroups.path().into(), accounts: [(me(), alice)].into() };
+    let (head, body, _) = asked_on_projects_socket(false, projects).await;
+    assert!(head.starts_with("HTTP/1.1 403 ") && body.contains("the caller is none"), "{head}{body}");
+}
+
+#[test]
+fn the_projects_accounts_are_the_accounts_the_machine_says_and_never_an_agents() {
+    let passwd = "root:x:0:0::/root:/bin/sh\ntorq-agent-alice:x:994:991::/var/lib/torq-agent-alice:/sbin/nologin\ntorq-project-alice:x:993:990::/var/empty:/sbin/nologin\nalice:x:1000:100::/home/alice:/bin/zsh\ntorq-project-root:x:0:0::/:/bin/sh\ntorq-project-carol:x:1001:100::/home/c:/bin/sh\ntorq-agent-dave:x:992:989::/var/lib/torq-agent-dave:/sbin/nologin\ntorq-project-dave:x:992:989::/var/empty:/sbin/nologin\ntorq-project-erin:x:991:988::/var/empty:/sbin/nologin\n";
+    let map = |pairs: &[(&str, &str)]| pairs.iter().map(|(a, p)| (a.to_string(), p.to_string())).collect::<BTreeMap<_, _>>();
+    let agent = |uid: u32, person: &str| (uid, Agent { account: format!("torq-agent-{person}"), person: person.into(), project: None });
+    let agents: HashMap<u32, Agent> = [agent(994, "alice"), agent(992, "dave"), agent(900, "root"), agent(901, "carol")].into();
+    let ok = torq_model_proxy::projects_by_uid(passwd, &map(&[("torq-project-alice", "alice")]), &agents).unwrap();
+    // By the projects' account's own uid; what it stands for is the person's agent, in a project.
+    assert_eq!(ok.get(&993), Some(&Agent { account: "torq-agent-alice".into(), person: "alice".into(), project: None }));
+    assert_eq!(ok.len(), 1, "the agent's own uid is not among them");
+    for (account, person, why) in [
+        ("torq-project-bob", "bob", "bob has no agent"),
+        ("torq-agent-alice", "alice", "not the projects' account"),
+        ("torq-project-alice", "dave", "not the projects' account"),
+        ("torq-project-root", "root", "uid 0"),
+        ("torq-project-carol", "carol", "uid 1001"),
+        ("torq-project-dave", "dave", "which is an agent's"),
+        ("torq-project-erin", "erin", "erin has no agent"),
+        ("torq-project-", "", "not the projects' account"),
+    ] {
+        let e = torq_model_proxy::projects_by_uid(passwd, &map(&[(account, person)]), &agents).unwrap_err();
+        assert!(e.contains(why), "{account}: {e}");
+    }
+    let gone = torq_model_proxy::projects_by_uid("root:x:0:0::/root:/bin/sh\n", &map(&[("torq-project-alice", "alice")]), &agents).unwrap_err();
+    assert!(gone.contains("not an account on this machine"), "{gone}");
 }
 
 #[test]

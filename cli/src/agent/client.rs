@@ -44,7 +44,7 @@ pub enum Unreachable {
 impl std::fmt::Display for Unreachable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Unreachable::NoAgent(agent) => write!(f, "you have no agent account on this machine ({agent}): `torq agent people` names who has one (the owner, by default) — adding you is a system change, an administrator's"),
+            Unreachable::NoAgent(agent) => write!(f, "you have no agent account on this machine ({agent}): the setting `torq agent people` names who has one (the owner, by default) — adding you is a system change, an administrator's"),
             Unreachable::IsAgent => write!(f, "this is an agent: it has no agent of its own to ask"),
             Unreachable::NoService(path) => write!(f, "your agent has no model yet: no provider is chosen. An administrator sets one (`set torq agent provider anthropic; set torq agent model <model>; commit`), then adds the API key on the Secrets page or with `request system secret set`. ({path} is not there.)"),
             Unreachable::NotYours(path) => write!(f, "{path}: not yours to connect to"),

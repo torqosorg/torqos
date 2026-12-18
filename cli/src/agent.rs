@@ -71,7 +71,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Run> {
     let usage = "usage: torq agent run [--share <folder>] [--] [<command> …] — a program as your agent. Also: torq agent instructions [edit | clear] — what your agent is always told";
     let mut it = args.iter();
     if it.next().map(String::as_str) != Some("run") {
-        bail!("{usage}");
+        bail!("{usage}. The agent's settings are set in torqcli: `configure; set torq agent ...; commit`.");
     }
     let rest: Vec<&String> = it.collect();
     let (share, rest) = match rest.as_slice() {
@@ -173,7 +173,7 @@ pub(crate) fn owned(dir: &Path, uid: u32) -> Result<(Vec<PathBuf>, Vec<PathBuf>)
 pub(crate) fn has_agent(agent: &str) -> Result<()> {
     let passwd = std::fs::read_to_string("/etc/passwd").context("reading /etc/passwd")?;
     if !passwd.lines().any(|l| l.split(':').next() == Some(agent)) {
-        bail!("you have no agent account on this machine ({agent}): `torq agent people` names who has one (the owner, by default) — adding you is a system change, an administrator's");
+        bail!("you have no agent account on this machine ({agent}): the setting `torq agent people` names who has one (the owner, by default) — adding you is a system change, an administrator's");
     }
     Ok(())
 }

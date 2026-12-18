@@ -14,13 +14,13 @@ pub fn valid_user(name: &str) -> bool {
 fn check_error(msg: &str) -> (String, Option<String>) {
     let name = msg.split('\'').nth(1).unwrap_or_default();
     if msg.contains("is not a package in nixpkgs") {
-        (format!("\"{name}\" isn't a package."), Some(format!("Find the right name: show packages available {name}")))
+        (format!("\"{name}\" isn't a package."), Some(format!("Find the right name: show packages {name}")))
     } else if let Some((_, how)) = msg.split_once(" is unfree: ") {
         (format!("{name} is unfree: {how}"), None)
     } else if msg.contains("is not available here") {
         (format!("{name} can't be installed here: it is broken, insecure, or not built for this machine."), None)
     } else if msg.contains("is not a package name") {
-        (format!("\"{name}\" isn't a package name."), Some("Find one: show packages available <words>".into()))
+        (format!("\"{name}\" isn't a package name."), Some("Find one: show packages <words>".into()))
     } else {
         (msg.to_string(), None)
     }
@@ -209,7 +209,7 @@ mod tests {
     fn errors_say_what_to_do() {
         assert_eq!(
             explain_check_error("torq.packages: 'htpo' (user viper) is not a package in nixpkgs"),
-            "\"htpo\" isn't a package. Find the right name: show packages available htpo"
+            "\"htpo\" isn't a package. Find the right name: show packages htpo"
         );
         assert_eq!(
             explain_check_error("torq.packages: 'vscode' (user viper) is unfree: allow it with `set torq unfree packages vscode`, or every unfree package with `set torq unfree all true`"),
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(what_is_wrong("torq.packages: 'htpo' (user viper) is not a package in nixpkgs"), "\"htpo\" isn't a package.");
         assert_eq!(what_is_wrong("torq.packages: 'a b' (user viper) is not a package name"), "\"a b\" isn't a package name.");
         assert_eq!(what_is_wrong("something else"), "something else");
-        assert_eq!(explain_check_error("torq.packages: 'a b' (user viper) is not a package name"), "\"a b\" isn't a package name. Find one: show packages available <words>");
+        assert_eq!(explain_check_error("torq.packages: 'a b' (user viper) is not a package name"), "\"a b\" isn't a package name. Find one: show packages <words>");
     }
 
     #[test]

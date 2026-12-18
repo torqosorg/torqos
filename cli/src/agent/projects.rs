@@ -1,10 +1,11 @@
-//! `torq ai <harness> [project]` (ADR-062 10): a harness, as the person's agent, in one of their projects' VM.
+//! `torq ai <harness> [project]` (ADR-062 10): a harness, for the person, in one of their projects' VM.
 //!
 //! The project named, or the one whose folder the person is in; none, and they are asked once whether to make the
 //! folder they are in a project (`set users <you> agent project <name> folder <path>`, committed as them, their own
-//! decision: the broker checks it). The first time, the agent is given the folder (its ACLs, as `torq agent run
-//! --share` gives them, set by the person while the project's VM is stopped: then nothing of the agent's can be in
-//! the folder, and its programs on the host cannot reach a home). Then the VM is started (the person's own unit, by
+//! decision: the broker checks it). The first time, the account their projects' VMs run as (`torq-project-<person>`,
+//! never their agent's `torq-agent-<person>`: modules/agent-guest.nix) is given the folder (its ACLs, as `torq agent run
+//! --share` gives them, set by the person while the project's VM is stopped: then nothing of that account's can be in
+//! the folder, and its programs on the host cannot reach a home). Their agent is given nothing of it. Then the VM is started (the person's own unit, by
 //! polkit's leave), and the person's terminal attached to the harness in it: `ssh` through the session's bridge with
 //! that start's key, into a tmux session named for the harness, in the folder, so that closing the terminal leaves
 //! it running and `torq ai` attaches to it again.
@@ -21,6 +22,16 @@ const HARNESSES: &[(&str, &str, &str, &str)] = &[("claude-code", "claude", "Clau
 
 const CONFIG: &str = "/var/lib/torq/config";
 const SESSIONS: &str = "/run/torq-session";
+/// The harnesses this machine serves in projects' VMs (modules/agent-projects.nix writes it).
+const ENABLED: &str = "/etc/torq/agent-projects.json";
+/// What the account a person's projects' VMs run as is named: `torq-project-<person>` (modules/agent-guest.nix).
+const PROJECT_PREFIX: &str = "torq-project-";
+
+/// The account `person`'s projects' VMs run as: the one given a project's folder. Never their agent's account, which
+/// is given nothing of a project (the audit of 2026-12-18, M1).
+pub fn projects_account(person: &str) -> String {
+    format!("{PROJECT_PREFIX}{person}")
+}
 const SYSTEMCTL: &str = "/run/current-system/sw/bin/systemctl";
 const SSH: &str = "/run/current-system/sw/bin/ssh";
 /// How long a VM has to make its session's bridge after it is started.
@@ -62,19 +73,20 @@ pub fn ai(args: &[String]) -> Result<i32> {
         [p, socket] if p == "--pipe" => pipe(Path::new(socket)).map(|()| 0),
         [h] => start(h, None),
         [h, project] => start(h, Some(project)),
-        _ => bail!("usage: torq ai <harness> [project]   (claude, opencode): a harness as your agent, in your project's VM"),
+        _ => bail!("usage: torq ai <harness> [project]   (claude, opencode): a harness in your project's folder, in a VM of its own"),
     }
 }
 
 fn start(word: &str, named: Option<&str>) -> Result<i32> {
     let (id, name, program) = harness(word).with_context(|| format!("{word}: not a harness TorqOS knows (claude, opencode)"))?;
     let me = crate::me()?;
-    if super::is_agent(&me) {
-        bail!("this is an agent's account already ({me}): only a person starts their agent");
+    if super::is_agent(&me) || me.starts_with(PROJECT_PREFIX) {
+        bail!("this is an agent's account already ({me}): only a person starts a harness in a project of theirs");
     }
-    let enabled = std::fs::read_to_string("/etc/torq/agent-harness.json").unwrap_or_default();
+    // What modules/agent-projects.nix writes: the harnesses this machine serves in projects' VMs.
+    let enabled = std::fs::read_to_string(ENABLED).unwrap_or_default();
     if !serde_json::from_str::<serde_json::Value>(&enabled).ok().and_then(|v| v["harnesses"].as_array().cloned()).unwrap_or_default().iter().any(|h| h == id) {
-        bail!("{name} is not enabled on this machine: an administrator enables it (`set torq agent harness {id} enable true`, then commit)");
+        bail!("{name} is not enabled on this machine: an administrator enables it (`set torq agent projects harness {id} enable true`, then commit)");
     }
     let passwd = std::fs::read_to_string("/etc/passwd").context("reading /etc/passwd")?;
     let (uid, home) = passwd
@@ -99,16 +111,17 @@ fn start(word: &str, named: Option<&str>) -> Result<i32> {
             }
         }
     };
-    let agent = super::agent_of(&me);
-    // The folder given to the agent, the first time, while its VM is stopped.
-    if !super::shared_before(Path::new(&project.folder), &agent) {
+    // The account the project's VM runs as: the folder is given to it, and never to the person's agent.
+    let account = projects_account(&me);
+    // The folder given to that account, the first time, while its VM is stopped.
+    if !super::shared_before(Path::new(&project.folder), &account) {
         let unit = format!("torq-project-{me}@{}.service", project.name);
         let active = Command::new(SYSTEMCTL).args(["is-active", "--quiet", &unit]).status().is_ok_and(|s| s.success());
         if active {
-            bail!("{} is not given to your agent yet and its VM runs: stop it first (systemctl stop {unit})", project.folder);
+            bail!("{} is not given to your projects' VMs yet and its VM runs: stop it first (systemctl stop {unit})", project.folder);
         }
-        super::share_acls(Path::new(&project.folder), uid, &agent, &me)?;
-        eprintln!("{} is given to your agent (it can read and change what is in it, and nothing else of yours).", project.folder);
+        super::share_acls(Path::new(&project.folder), uid, &account, &me)?;
+        eprintln!("{} is given to this project's VM (what runs there can read and change what is in it, and nothing else of yours).", project.folder);
     }
     let unit = format!("torq-project-{me}@{}.service", project.name);
     let started = Command::new(SYSTEMCTL).args(["start", &unit]).status().context("starting the project's VM")?;
@@ -148,10 +161,11 @@ fn make(me: &str, home: &str, uid: u32, here: &Path, id: &str, name: &str, mine:
         bail!("{folder} holds your project {} ({}): a folder is one project's", p.name, p.folder);
     }
     let project = name_for(&dir, mine);
-    eprint!("Start {name} as your agent in {folder}? It works in this folder and nowhere else of yours, reaching the web (recorded), as project {project}. [Y/n] ");
+    eprint!("Start {name} in {folder}, in a VM of its own? It works in this folder and nowhere else of yours, reaching the web (recorded), as project {project}. [y/N] ");
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer).context("reading your answer")?;
-    if !matches!(answer.trim(), "" | "y" | "Y" | "yes") {
+    let answer = answer.trim();
+    if !(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")) {
         bail!("nothing started");
     }
     let q = crate::tree::quote;
@@ -228,5 +242,8 @@ mod tests {
         assert_eq!(remote_command("claude-code", "claude", "/home/alice/My Code/web"), "exec tmux new-session -A -s 'claude-code' -c '/home/alice/My Code/web' 'claude'");
         assert_eq!(remote_command("opencode", "opencode", "/home/alice/it's"), "exec tmux new-session -A -s 'opencode' -c '/home/alice/it'\\''s' 'opencode'");
         assert_eq!(session_folder("alice", "web"), Path::new("/run/torq-session/alice/web"));
+        // The folder is given to the account the VMs run as, never to the person's agent.
+        assert_eq!(projects_account("alice"), "torq-project-alice");
+        assert_ne!(projects_account("alice"), crate::agent::agent_of("alice"));
     }
 }

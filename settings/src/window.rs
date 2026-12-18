@@ -2029,7 +2029,7 @@ impl Settings {
             let mut section = settings::section().title("Results");
             match found {
                 Loaded::Waiting => section = section.add(waiting()),
-                Loaded::Failed(why) => section = section.add(failed(why, "show packages available", Message::Refresh)),
+                Loaded::Failed(why) => section = section.add(failed(why, "show packages", Message::Refresh)),
                 Loaded::Got(list) if list.is_empty() => section = section.add(widget::text::body("Nothing found.")),
                 Loaded::Got(list) => {
                     for a in list {
@@ -2046,7 +2046,7 @@ impl Settings {
         }
         match &self.apps {
             Loaded::Waiting => page = page.push(waiting()),
-            Loaded::Failed(why) => page = page.push(failed(why, "show packages available", Message::Refresh)),
+            Loaded::Failed(why) => page = page.push(failed(why, "show packages", Message::Refresh)),
             Loaded::Got(list) if list.is_empty() => page = page.push(widget::text::body("No apps installed. Search to install one in your profile. No password.")),
             Loaded::Got(list) => {
                 let mut section = settings::section().title("Your apps");
@@ -2083,7 +2083,7 @@ impl Settings {
             let mut section = settings::section().title("Results");
             match found {
                 Loaded::Waiting => section = section.add(waiting()),
-                Loaded::Failed(why) => section = section.add(failed(why, "show packages available", Message::Refresh)),
+                Loaded::Failed(why) => section = section.add(failed(why, "show packages", Message::Refresh)),
                 Loaded::Got(list) if list.is_empty() => section = section.add(widget::text::body("Nothing found.")),
                 Loaded::Got(list) => {
                     for t in list.iter().take(app::TOOLS_LISTED) {

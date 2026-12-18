@@ -439,7 +439,7 @@ pub fn change(machine: &dyn Machine, repo: &Repo, name: &str, user: Option<&str>
     if let Act::Allow(Grant::Agent(Some(p))) = act {
         let passwd = std::fs::read_to_string("/etc/passwd").context("reading /etc/passwd")?;
         if !agent_here(&passwd, p) {
-            bail!("{p} has no agent on this machine ({}-{p}): `torq agent people` names who has one", w::AGENT);
+            bail!("{p} has no agent on this machine ({}-{p}): the setting `torq agent people` names who has one", w::AGENT);
         }
     }
     let new = (!rules.is_empty()).then(|| w::render(&rules));

@@ -79,7 +79,7 @@ fn retired(args: &[String]) -> Option<String> {
         ["pkg", "add", ..] => "configure; set users <you> packages <name>; commit   (--system: set system packages <name>)",
         ["pkg", "remove", ..] => "configure; delete users <you> packages <name>; commit",
         ["pkg", "list", ..] => "show configuration users <you> packages   (and: show configuration system packages)",
-        ["pkg", "search", ..] => "show packages available <term>",
+        ["pkg", "search", ..] => "show packages <words>",
         ["pkg", ..] => "configure; set users <you> packages <name>; commit",
         ["service", "list", ..] => "show services",
         ["service", "enable", ..] => "configure; set services <name>; commit",
@@ -134,7 +134,7 @@ pub(crate) fn name_of(passwd: &str, uid: u32) -> Option<String> {
     })
 }
 
-/// Search this machine's nixpkgs (`show packages available`): what matches, as (name, version,
+/// Search this machine's nixpkgs (`show packages <words>`): what matches, as (name, version,
 /// description), sorted by name. Nix's own progress goes to the log (`log`), never the screen.
 fn search(repo: &Path, terms: &[String], log: &Path) -> Result<Vec<(String, String, String)>> {
     let out = Command::new("nix")
@@ -417,7 +417,18 @@ pub(crate) struct NotValid {
 
 impl std::fmt::Display for NotValid {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&pkg::explain_check_error(&self.why))
+        // Nix failed for something other than the configuration: no word about the change, which may be fine.
+        // (A person who is no administrator is refused at Nix's daemon: KNOWN-GAPS, "a person who is no
+        // administrator cannot commit". Until that is closed, the words say so.)
+        match self.outside {
+            None => f.write_str(&pkg::explain_check_error(&self.why)),
+            Some(what) if what == crate::nixerr::NO_DAEMON => write!(
+                f,
+                "Not checked, so not committed: {what} ({}). Your change is kept. On this release Nix admits administrators only: if you are not one, ask an administrator to commit it.",
+                self.why
+            ),
+            Some(what) => write!(f, "Not checked, so not committed: {what} ({}). Your change is kept.", self.why),
+        }
     }
 }
 

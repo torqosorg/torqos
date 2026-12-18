@@ -284,7 +284,7 @@ fn offer_network(first: &mut bool, online: bool, show: impl FnOnce(), step: impl
 fn dev_notes(found: &serde_json::Value) -> Vec<&'static str> {
     let mut notes = vec![];
     if found["dev"].as_bool().unwrap_or(false) {
-        notes.push("It turns development mode on (torq dev enable): sudo asks no password here either. For developing TorqOS only.");
+        notes.push("It turns development mode on (the setting `torq dev enable`): sudo asks no password here either. For developing TorqOS only.");
     }
     if found["files"].as_array().is_some_and(|f| !f.is_empty()) {
         notes.push("Its attached Nix files were not read for development mode: if one turns it on, this machine becomes a development machine.");
@@ -334,7 +334,7 @@ fn adopt_questions() -> Result<Option<Adopting>> {
             Ok(v) => break v,
             Err(e) => {
                 println!("  {}", crate::history::clean(&format!("{e:#}")));
-                if line("Try again? (yes / no)", "yes")? != "yes" {
+                if !confirm("Try again? (yes / no)")? {
                     return Ok(None);
                 }
             }
@@ -372,7 +372,7 @@ fn adopt_questions() -> Result<Option<Adopting>> {
     match found["remote"].as_str() {
         Some(r) if r == url => {}
         Some(r) => println!("  ! It names another remote: {}", crate::history::one_line(r, 100)),
-        None => println!("  ! It names no remote: this machine will not push there until `torq remote url` is set."),
+        None => println!("  ! It names no remote: this machine will not push there until the setting `torq remote url` is set."),
     }
     for note in dev_notes(&found) {
         println!("  ! {note}");
@@ -390,7 +390,7 @@ fn adopt_questions() -> Result<Option<Adopting>> {
         }
         break hash(&p)?;
     };
-    if line("Become this machine? (yes / no)", "yes")? != "yes" {
+    if !confirm("Become this machine? (yes / no)")? {
         return Ok(None);
     }
     Ok(Some(Adopting { url, host, user, hash, head, tip }))
@@ -477,7 +477,7 @@ fn ask() -> Result<Answers> {
         Remote::Both => "SSH with your password or key",
     };
     println!("\n  machine {}, time zone {}, user {}, logging in: {how}", a.host, a.zone, a.user);
-    if line("Set up the machine with these? (yes / no)", "yes")? != "yes" {
+    if !confirm("Set up the machine with these? (yes / no)")? {
         return ask();
     }
     Ok(a)
@@ -608,6 +608,17 @@ pub(crate) fn until<T>(mut ask: impl FnMut() -> Result<String>, check: impl Fn(&
 /// One answer, `default` if none is typed.
 fn line(question: &str, default: &str) -> Result<String> {
     line_under(&welcome, question, default)
+}
+
+/// A yes or no answer, asked until it is one: "y" or "yes" is yes, "n" or "no" is no.
+fn confirm(question: &str) -> Result<bool> {
+    loop {
+        match line(question, "yes")?.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => return Ok(true),
+            "n" | "no" => return Ok(false),
+            _ => println!("  Please answer yes or no."),
+        }
+    }
 }
 
 /// One answer under `heading` (shown again if the console is taken over: `asked`), `default` if
