@@ -2462,3 +2462,26 @@ Its §5 lists claims without a test.
      that is the final answer, not the first words it said on the way. A model that answers with a sentence rather
      than a name has that sentence cleaned and cut to 60 characters; the first question is the fallback only when the
      call fails or cleans to nothing.
+
+6zzzf. **The audit before 0.4.0 (2026-12-18, `docs/AUDIT-2026-12-18.md`; by reading only, nothing in it was run).**
+   No high finding. All open on the day it was written:
+   - **M1, medium, open: the person's agent and their projects' VMs are one account** (`torq-agent-<person>`), and the
+     agent's unit may write the whole of that account's home, `projects/` included: the VMs' disks, their hypervisor
+     sockets and each start's root key. An agent whose model has been turned (a prompt injected) reads a coding tool's
+     sign-in from a VM's disk, and while a VM runs is root in it: the project's folder without its person's yes, and
+     the web, which projects have. Only on a machine where a projects' harness is enabled (off by default). Confirmed
+     in the units by the controlling session (`modules/agent-guest.nix`, the VM's unit; `modules/agent.nix`, the
+     agent's `ReadWritePaths`); not reproduced in a VM. Until it is fixed (an account of the VMs' own, and a test),
+     no release says projects may be used beside the agent.
+   - **L1, low, open:** the projects' fence on the way back covers what was in the folder when the VM started; a
+     `.git`, `.envrc`, `.mcp.json` or `.claude/settings.json` that did not exist can be made by the VM.
+   - **L2, low, open:** the tunnel to `platform.claude.com` is open to every agent and not recorded, and since
+     ADR-064 TorqOS's own agent signs in nowhere.
+   - **L3, low, open:** `release.yml`'s guard against an older release passes when `stable` cannot be fetched.
+   - **L4, low, open:** the broker fetches a changed lock's inputs again as root, whatever their kind (an
+     administrator's approved change is needed first).
+   - **L5, low, open:** NixOS's old names for units (`jobs`, `boot.systemd.services`, `boot.systemd.sockets`) go
+     round the units' fence (an administrator's approval is needed).
+   - **L6, low, open:** the agents' accounts and `torq-secrets` are not asserted to be in no group but their own, as
+     `torq-check`, the proxy and `torq-llm` are.
+   - The notes (N1 to N7) are in the audit; N3 says 6c above reads as open and is fixed.
