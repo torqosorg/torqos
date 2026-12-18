@@ -409,9 +409,20 @@ pub fn broker_json_live(broker: Call, log: &std::path::Path, live: bool) -> Resu
         (Some(OK), Some(v)) => Outcome::Done(v),
         (Some(BUSY), _) => Outcome::Busy,
         // 77: it needs the caller's password, and none was given or it was wrong (ADR-040).
-        (Some(REFUSED | NEED_PASSWORD), Some(v)) => Outcome::Refused(v["error"].as_str().unwrap_or_default().to_string()),
+        (Some(REFUSED), Some(v)) => Outcome::Refused(v["error"].as_str().unwrap_or_default().to_string()),
+        (Some(NEED_PASSWORD), Some(v)) => Outcome::Refused(need_password(v["error"].as_str().unwrap_or_default())),
         (code, _) => Outcome::Broken(broken(code)),
     })
+}
+
+/// The broker's "this needs <name>'s password", where no password was asked (a script, a pipe: nowhere to ask it),
+/// with what to do about it; any other word of the broker's (a wrong password) as it is.
+fn need_password(why: &str) -> String {
+    if why.ends_with("'s password") && !std::io::stdin().is_terminal() {
+        format!("{why}, which is asked at a terminal: run this in one")
+    } else {
+        why.to_string()
+    }
 }
 
 /// `status --json` is an answer whatever its exit code — 0 all well, 1 problems found, 75 busy —
