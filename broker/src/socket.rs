@@ -119,7 +119,7 @@ pub fn gate(who: &Caller, cmd: &str, change: Option<&Change>, user: Option<&str>
         if who.admin {
             Gate::Password
         } else {
-            Gate::Refused(format!("{} is not an administrator ({ADMINS}): a system change is theirs to approve", who.name))
+            Gate::Refused(format!("{} is not an administrator of this machine: a system change needs one", who.name))
         }
     };
     // A model's key is the model proxy's to ask, and it asks nothing else (ADR-059): the proxy adds the key to the

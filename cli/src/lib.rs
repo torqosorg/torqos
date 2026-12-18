@@ -79,7 +79,7 @@ fn retired(args: &[String]) -> Option<String> {
         ["pkg", "add", ..] => "configure; set users <you> packages <name>; commit   (--system: set system packages <name>)",
         ["pkg", "remove", ..] => "configure; delete users <you> packages <name>; commit",
         ["pkg", "list", ..] => "show configuration users <you> packages   (and: show configuration system packages)",
-        ["pkg", "search", ..] => "show packages available <term>",
+        ["pkg", "search", ..] => "show packages <words>",
         ["pkg", ..] => "configure; set users <you> packages <name>; commit",
         ["service", "list", ..] => "show services",
         ["service", "enable", ..] => "configure; set services <name>; commit",
@@ -134,7 +134,7 @@ pub(crate) fn name_of(passwd: &str, uid: u32) -> Option<String> {
     })
 }
 
-/// Search this machine's nixpkgs (`show packages available`): what matches, as (name, version,
+/// Search this machine's nixpkgs (`show packages <words>`): what matches, as (name, version,
 /// description), sorted by name. Nix's own progress goes to the log (`log`), never the screen.
 fn search(repo: &Path, terms: &[String], log: &Path) -> Result<Vec<(String, String, String)>> {
     let out = Command::new("nix")

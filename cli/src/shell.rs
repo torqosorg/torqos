@@ -1929,7 +1929,7 @@ fn ask_person(question: &str) -> crate::session::Answer {
     let _ = std::io::stdout().flush();
     let _seen = Echo::set(true);
     let mut answer = String::new();
-    if stdin.lock().read_line(&mut answer).is_ok() && matches!(answer.trim(), "y" | "yes") {
+    if stdin.lock().read_line(&mut answer).is_ok() && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
         crate::session::Answer::Yes
     } else {
         crate::session::Answer::No

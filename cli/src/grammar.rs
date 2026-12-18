@@ -91,6 +91,7 @@ impl Value {
         let whole = |w: &str, what: &str, low: u64, high: u64| -> Result<u64> {
             match w.parse::<u64>() {
                 Ok(n) if (low..=high).contains(&n) => Ok(n),
+                Ok(_) if high == u64::MAX => bail!("'{w}' is out of range: {what} start at {low}"),
                 Ok(_) => bail!("'{w}' is out of range: {what} go from {low} to {high}"),
                 Err(_) => bail!("'{w}' is not a number ({what}: {low}, {}, …)", low + 1),
             }

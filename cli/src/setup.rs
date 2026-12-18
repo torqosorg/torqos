@@ -334,7 +334,7 @@ fn adopt_questions() -> Result<Option<Adopting>> {
             Ok(v) => break v,
             Err(e) => {
                 println!("  {}", crate::history::clean(&format!("{e:#}")));
-                if line("Try again? (yes / no)", "yes")? != "yes" {
+                if !confirm("Try again? (yes / no)")? {
                     return Ok(None);
                 }
             }
@@ -390,7 +390,7 @@ fn adopt_questions() -> Result<Option<Adopting>> {
         }
         break hash(&p)?;
     };
-    if line("Become this machine? (yes / no)", "yes")? != "yes" {
+    if !confirm("Become this machine? (yes / no)")? {
         return Ok(None);
     }
     Ok(Some(Adopting { url, host, user, hash, head, tip }))
@@ -477,7 +477,7 @@ fn ask() -> Result<Answers> {
         Remote::Both => "SSH with your password or key",
     };
     println!("\n  machine {}, time zone {}, user {}, logging in: {how}", a.host, a.zone, a.user);
-    if line("Set up the machine with these? (yes / no)", "yes")? != "yes" {
+    if !confirm("Set up the machine with these? (yes / no)")? {
         return ask();
     }
     Ok(a)
@@ -608,6 +608,17 @@ pub(crate) fn until<T>(mut ask: impl FnMut() -> Result<String>, check: impl Fn(&
 /// One answer, `default` if none is typed.
 fn line(question: &str, default: &str) -> Result<String> {
     line_under(&welcome, question, default)
+}
+
+/// A yes or no answer, asked until it is one: "y" or "yes" is yes, "n" or "no" is no.
+fn confirm(question: &str) -> Result<bool> {
+    loop {
+        match line(question, "yes")?.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => return Ok(true),
+            "n" | "no" => return Ok(false),
+            _ => println!("  Please answer yes or no."),
+        }
+    }
 }
 
 /// One answer under `heading` (shown again if the console is taken over: `asked`), `default` if

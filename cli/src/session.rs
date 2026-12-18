@@ -1444,8 +1444,7 @@ impl<'a> Session<'a> {
             }
             syntax::Request::AgentSelect { id } => {
                 let list = crate::agent::client::Client::mine()?.select(&id)?;
-                let short: String = list.current.chars().take(8).collect();
-                Ok(format!("Conversation {short}. `show system agent sessions` lists them.\n"))
+                Ok(format!("You are now in conversation {}. `show system agent sessions` lists them.\n", list.current))
             }
             syntax::Request::AgentRename { id, title } => {
                 crate::agent::client::Client::mine()?.rename(&id, &title)?;
@@ -1453,8 +1452,7 @@ impl<'a> Session<'a> {
             }
             syntax::Request::AgentDelete { id } => {
                 let list = crate::agent::client::Client::mine()?.delete(&id)?;
-                let short: String = list.current.chars().take(8).collect();
-                Ok(format!("The conversation is deleted. You are in {short}.\n"))
+                Ok(format!("The conversation is deleted. You are now in conversation {}.\n", list.current))
             }
             syntax::Request::RemoteKey => self.machine.remote_key(),
             syntax::Request::DesktopSave => {
