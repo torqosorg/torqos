@@ -55,6 +55,9 @@ pkgs.testers.runNixOSTest {
     nixpkgs.hostPlatform = pkgs.stdenv.hostPlatform.system;
     users.users.root.hashedPasswordFile = lib.mkForce null;
     virtualisation.memorySize = 4096;
+    # COSMIC drawn in software on one core is slower than this test's waits (the check host, 2026-12-18: the
+    # session up after 300 s, and a different wait timed out in each of four runs); a desktop has more than one.
+    virtualisation.cores = 4;
     torq.broker.rebuildCommand = "true";
     # Her agent exists, so that its window has an agent to talk of when the key opens it.
     torq.agent.people = [ "alice" ];

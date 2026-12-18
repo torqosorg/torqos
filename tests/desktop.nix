@@ -25,6 +25,9 @@ pkgs.testers.runNixOSTest {
     users.users.root.hashedPasswordFile = lib.mkForce null;
     # COSMIC's session and its applications: NixOS's own COSMIC test gives it 4 GB.
     virtualisation.memorySize = 4096;
+    # COSMIC drawn in software on one core is slower than this test's waits (the check host, 2026-12-18: the
+    # session up after 300 s, and a different wait timed out in each of four runs); a desktop has more than one.
+    virtualisation.cores = 4;
     # What a change does here does not matter: this proves who may approve it, and how.
     torq.broker.rebuildCommand = "true";
     environment.etc."torq-test/desktop.nix".text = "{ nightLight = false; }\n";
