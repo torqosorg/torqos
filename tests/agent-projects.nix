@@ -2,16 +2,20 @@
 # are given and can see. cloud-hypervisor stands in (it writes down what it was given and what it sees, then waits:
 # a VM inside this test's VM would be too slow to boot on the check host, tests/agent-guest.nix); virtiofsd is the
 # real one. The claims, each failing if its guard is taken out:
-# - a person's project starts in its unit as their agent account: virtiofsd serves the project's folder, bound for
+# - a person's project starts in its unit as the account of their projects (torq-project-<person>, never their agent's):
+#   `torq ai` gives that account the folder, and their agent nothing; virtiofsd serves the project's folder, bound for
 #   the unit, at a place of its own (/run/torq-project-vm/folder), and the VM is told the folder's own path;
 # - nothing of any home is seen from the unit (ProtectHome), and the bound folder is root's alone outside it;
-# - the VM's own folder and disks are made by the launcher, as the agent, in its home;
+# - the VM's own folder and disks are made by the launcher, as that account, in a place of its own (0700);
+# - the person's agent reaches nothing of it (the audit of 2026-12-18, M1): not the VMs' disks and sockets, not the
+#   session's key and bridge, not the project's folder, not the VM's processes; and it is no project at the proxy;
+#   the projects' account has no network, no Nix daemon, and nothing at the broker;
 # - refused, saying why, before anything runs: a project the person's file does not name; a folder reached through
 #   a link (one put where the folder was, to ~/.ssh); a folder in the home that is not the person's own; another
 #   person's project, asked for in one's own unit;
 # - its one way out is the model proxy's socket for projects, which names the project by its unit (the record says
-#   so) and turns away the same agent outside a project's unit;
-# - a session's way in: the session folder is the person's and their agent's alone, the bridge in it reaches the guest's
+#   so) and turns away the person's agent, and the projects' account outside a project's unit;
+# - a session's way in: the session folder is the person's and the projects' account's alone, the bridge in it reaches the guest's
 #   sshd through the VM's vsock, with this start's key; the person starts and stops their project's VM (polkit), and
 #   another person does neither;
 # - the way back fenced: the folder's git hooks, git settings and .envrc are read-only to the VM's programs (a link
@@ -27,6 +31,8 @@ let
     for a in "$@"; do [ "$prev" = --api-socket ] && api=$a; prev=$a; done
     state=$(${pkgs.coreutils}/bin/dirname "$api")
     printf '%s\n' "$@" > "$state/args"
+    # Its API socket, as cloud-hypervisor makes one: whoever reaches it is answered.
+    ${pkgs.socat}/bin/socat UNIX-LISTEN:"$api",fork SYSTEM:'echo API' &
     # Its vsock socket, as cloud-hypervisor's hybrid vsock answers a host's connection: `CONNECT <port>`, `OK <port>`; the
     # guest standing in says what it was asked.
     ${pkgs.socat}/bin/socat UNIX-LISTEN:"$state/vsock.sock",fork SYSTEM:'read l; echo "OK 1"; echo "guest got: $l"' &
@@ -76,7 +82,7 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
-    import base64, json
+    import base64, json, shlex
     machine.wait_for_unit("multi-user.target")
     projects = "/var/lib/torq/config/users/alice/projects.json"
     machine.succeed("mkdir -p /var/lib/torq/config/users/alice /var/lib/torq/config/users/bob")
@@ -84,19 +90,37 @@ pkgs.testers.runNixOSTest {
     machine.succeed(f"""cat > {projects} <<'EOF'
     {{"web.folder": "/home/alice/My Code/web", "linked.folder": "/home/alice/linked", "link.folder": "/home/alice/link", "theirs.folder": "/home/alice/theirs", "gone.folder": "/home/alice/gone"}}
     EOF""")
-    # alice's folder, given to her agent as torqcli gives it (ACLs, as her), beside what is hers alone.
+    # alice's folder, beside what is hers alone. Nothing gives it to anyone yet: `torq ai` does, below.
     machine.succeed("su - alice -c 'mkdir -p \"/home/alice/My Code/web\" ~/.ssh && echo code > \"/home/alice/My Code/web/main.rs\" && echo key > ~/.ssh/id && chmod 700 ~/.ssh'")
     machine.succeed("su - alice -c 'cd \"/home/alice/My Code/web\" && mkdir -p .git/hooks && echo \"[core]\" > .git/config && echo \"export X=1\" > .envrc'")
-    machine.succeed("su - alice -c 'setfacl -R -m u:torq-agent-alice:rwX \"/home/alice/My Code/web\" && setfacl -R -d -m u:torq-agent-alice:rwX,u:alice:rwX \"/home/alice/My Code/web\"'")
-    state = "/var/lib/torq-agent-alice/projects/web"
+    state = "/var/lib/torq-project-alice/web"
+    session = "/run/torq-session/alice/web"
+    agent, vms = "torq-agent-alice", "torq-project-alice"
 
-    with subtest("a project starts in its unit, as the agent, its folder shared at a place of the unit's own"):
+    def as_account(account, cmd):
+        return machine.execute(f"runuser -u {account} -- sh -c {shlex.quote(cmd)} 2>&1")
+
+    def denied(account, cmd, why="Permission denied"):
+        status, out = as_account(account, cmd)
+        assert status != 0 and why in out, f"{account}: {cmd}: {status}: {out}"
+
+    with subtest("`torq ai` gives the folder to the account of the person's projects, never to their agent, and starts the VM"):
+        # As alice, at no terminal. Its last step, SSH into the guest, meets this test's stand-in and fails: what it
+        # did before that is what is looked at.
+        _, out = machine.execute("su - alice -c 'timeout 90 torq ai opencode web' < /dev/null 2>&1")
+        assert "/home/alice/My Code/web is given to this project's VM" in out, out
+        acl = machine.succeed("getfacl -p '/home/alice/My Code/web' '/home/alice/My Code/web/main.rs'")
+        assert [l for l in acl.splitlines() if vms in l] == [f"user:{vms}:rwx", f"default:user:{vms}:rwx", f"user:{vms}:rw-"], acl
+        assert agent not in acl, acl
+        machine.succeed("systemctl is-active torq-project-alice@web.service")
+
+    with subtest("a project starts in its unit, as the account of the person's projects, its folder shared at a place of the unit's own"):
         # Started by alice herself: her own project's unit is hers to start (polkit), no administrator needed.
         machine.succeed("su - alice -c \"systemctl start torq-project-alice@web.service\"")
         # (The proxy waits up to 30 s for the site, which this machine, with no network, never reaches.)
         machine.wait_until_succeeds(f"test -s {state}/home", timeout=120)
         who = machine.succeed(f"cat {state}/who").strip()
-        assert who == "torq-agent-alice", who
+        assert who == vms, who
         sees = machine.succeed(f"cat {state}/sees")
         assert sorted(sees.split()) == [".envrc", ".git", "main.rs"], sees + machine.succeed(f"cat {state}/debug | grep -v nix/store")
         path = machine.succeed(f"cat {state}/path")
@@ -105,14 +129,18 @@ pkgs.testers.runNixOSTest {
         coded = base64.b64encode(b"/home/alice/My Code/web").decode()
         assert any(a.startswith("oem_strings=[") and f"io.systemd.credential.binary:torq.folder={coded}" in a for a in args), args
         assert f"socket={state}/project.sock,tag=project" in args, args
-        # virtiofsd, the real one, as the agent, serving the bound folder (not the home's path).
+        # virtiofsd, the real one, as that account, serving the bound folder (not the home's path).
         procs = machine.succeed("ps -eo user:20,args | grep '[v]irtiofsd'")
         assert "--shared-dir=/run/torq-project-vm/folder" in procs and "--shared-dir=/nix/store" in procs, procs
-        assert all(l.split()[0] == "torq-agent-alice" for l in procs.splitlines()), procs
+        assert all(l.split()[0] == vms for l in procs.splitlines()), procs
         assert "--sandbox=namespace" in procs, procs
+        # The unit's account is that one, in no group but its own and the hypervisor's device's.
+        unit = machine.succeed("systemctl show -P User -P Group -P SupplementaryGroups torq-project-alice@web.service").split()
+        assert unit == [vms, vms, "kvm"], unit
+        ids = machine.succeed(f"id -Gn {vms}; id -Gn {agent}").splitlines()
+        assert ids == [vms, agent], ids
 
-
-    with subtest("its way out: the model proxy, which names the project by its unit; anything else there is turned away"):
+    with subtest("its way out: the model proxy, which names the project by its unit and its account; anything else there is turned away"):
         answer = machine.succeed(f"cat {state}/proxy-answer")
         # Allowed, and not reached: this test machine has no network.
         assert "HTTP/1.1 502" in answer, "answer: " + repr(answer) + machine.succeed(f"ls -la {state} /run/torq-model-proxy; ss -xlp | grep torq; journalctl -b -u torq-model-proxy -o cat | tail -20")
@@ -120,18 +148,22 @@ pkgs.testers.runNixOSTest {
         assert link == "/run/torq-model-proxy/projects.sock", link
         lines = [json.loads(l) for l in machine.succeed("cat /var/lib/torq-model-proxy/alice/*.jsonl").splitlines()]
         reached = [l for l in lines if l.get("host") == "example.org"]
-        assert len(reached) == 1 and reached[0]["project"] == "web" and reached[0]["allowed"] and reached[0]["why"] == "web" and reached[0]["agent"] == "torq-agent-alice", lines
-        # The same agent, outside a project's unit: no project, so not served there.
-        _, out = machine.execute("printf 'CONNECT example.org:443 HTTP/1.1\\r\\n\\r\\n' | runuser -u torq-agent-alice -- timeout 10 socat -d -d -t 5 - UNIX-CONNECT:/run/torq-model-proxy/projects.sock 2>&1")
-        assert "HTTP/1.1 403" in out and "the caller is none" in out, out + machine.succeed("journalctl -b -u torq-model-proxy -o cat | tail -5")
+        # Recorded as before: the person's, their agent's name, the project's.
+        assert len(reached) == 1 and reached[0]["project"] == "web" and reached[0]["allowed"] and reached[0]["why"] == "web" and reached[0]["agent"] == agent, lines
+        # The person's agent is no project, and so has not the web that projects have; nor is the projects' account one
+        # outside a project's unit.
+        for account in [agent, vms]:
+            _, out = machine.execute(f"printf 'CONNECT example.org:443 HTTP/1.1\\r\\n\\r\\n' | runuser -u {account} -- timeout 10 socat -d -d -t 5 - UNIX-CONNECT:/run/torq-model-proxy/projects.sock 2>&1")
+            assert "HTTP/1.1 403" in out and "the caller is none" in out, account + out + machine.succeed("journalctl -b -u torq-model-proxy -o cat | tail -5")
+        lines = [json.loads(l) for l in machine.succeed("cat /var/lib/torq-model-proxy/alice/*.jsonl").splitlines()]
+        assert len([l for l in lines if l.get("host") == "example.org"]) == 1, lines
 
-    with subtest("a session's way in: the person's and their agent's alone; the bridge reaches the guest's sshd"):
-        session = "/run/torq-session/alice/web"
+    with subtest("a session's way in: the person's and the projects' account's alone; the bridge reaches the guest's sshd"):
         mode = machine.succeed(f"stat -c %U:%a {session}; ls -la {session}")
         # (Its group bits show the ACL's mask, r-x: the folder's own group has nothing, below.)
-        assert mode.startswith("torq-agent-alice:750"), mode
+        assert mode.startswith(f"{vms}:750"), mode
         acl = machine.succeed(f"getfacl -p {session}")
-        assert "user:alice:r-x" in acl and "group::---" in acl and "other::---" in acl and "user:bob" not in acl, acl
+        assert "user:alice:r-x" in acl and "group::---" in acl and "other::---" in acl and "user:bob" not in acl and agent not in acl, acl
         key = machine.succeed(f"su - alice -c 'head -c 35 {session}/key'")
         assert key.startswith("-----BEGIN OPENSSH PRIVATE KEY-----"), key
         out = machine.succeed(f"su - alice -c 'timeout 10 socat -t 2 - UNIX-CONNECT:{session}/session.sock < /dev/null'")
@@ -143,6 +175,67 @@ pkgs.testers.runNixOSTest {
         machine.fail(f"su - bob -c 'cat {session}/key'")
         # Nor does bob start or stop alice's project.
         machine.fail("su - bob -c 'systemctl stop torq-project-alice@web.service'")
+        machine.succeed("systemctl is-active torq-project-alice@web.service")
+
+    with subtest("the person's agent reaches nothing of the project's VM: its disks and sockets, the session's key, the folder, its processes"):
+        # (The audit of 2026-12-18, M1. Each thing is there, and the VMs' own account's to use: only then is the
+        # agent's refusal a refusal. As the agent's account, outside any sandbox: the agent's service and `torq
+        # agent run` only take away from that.)
+        # What the VMs keep: 0700, the account's, and nothing of it under the agent's home.
+        assert machine.succeed(f"stat -c %U:%G:%a /var/lib/{vms} {state}").split() == [f"{vms}:{vms}:700"] * 2
+        machine.fail(f"test -e /var/lib/{agent}/projects")
+        assert as_account(vms, f"ls {state}")[0] == 0 and as_account(vms, f"head -c 1 {state}/var.img | wc -c")[1].strip() == "1"
+        for cmd in [f"ls /var/lib/{vms}", f"ls {state}", f"head -c 1 {state}/var.img", f"echo x >> {state}/var.img", f"cat {state}/args", f"touch {state}/mine"]:
+            denied(agent, cmd)
+        # The hypervisor's sockets (its API, the VM's vsock: with the key, a root shell) and the shares'.
+        for sock, answer in [("api.sock", "API"), ("vsock.sock", "OK 1")]:
+            status, out = as_account(vms, f"echo CONNECT 22 | timeout 10 socat -t 2 - UNIX-CONNECT:{state}/{sock}")
+            assert status == 0 and answer in out, f"{sock}: {out}"
+        for sock in ["api.sock", "vsock.sock", "project.sock", "store.sock"]:
+            machine.succeed(f"test -S {state}/{sock}")
+            denied(agent, f"echo CONNECT 22 | timeout 10 socat -t 2 - UNIX-CONNECT:{state}/{sock}")
+        # The session: this start's key and the bridge to the guest's sshd.
+        for cmd in [f"ls {session}", f"cat {session}/key", f"timeout 10 socat -t 2 - UNIX-CONNECT:{session}/session.sock < /dev/null"]:
+            denied(agent, cmd)
+        # The project's folder: where it is bound for the VM, and where it is.
+        machine.succeed("test -e /run/torq-project/alice/web/folder/main.rs")
+        for cmd in ["ls /run/torq-project/alice/web/folder", "cat /run/torq-project/alice/web/folder/main.rs", "ls '/home/alice/My Code/web'", "cat '/home/alice/My Code/web/main.rs'", "echo x >> '/home/alice/My Code/web/main.rs'"]:
+            denied(agent, cmd)
+        # The VM's processes: not signalled, not looked into.
+        pids = machine.succeed(f"systemctl show -P MainPID torq-project-alice@web.service; pgrep -u {vms} -f virtiofsd | head -n 1").split()
+        assert len(pids) == 2 and "0" not in pids, pids
+        for pid in pids:
+            assert as_account(vms, f"kill -0 {pid}")[0] == 0, pid
+            denied(agent, f"kill -0 {pid}", "not permitted")
+            denied(agent, f"kill -STOP {pid}", "not permitted")
+            denied(agent, f"ls /proc/{pid}/root/")
+            denied(agent, f"cat /proc/{pid}/environ")
+            denied(agent, f"ls /proc/{pid}/fd")
+        machine.succeed("systemctl is-active torq-project-alice@web.service")
+        # And the other way: the projects' account has nothing of the agent's.
+        denied(vms, f"ls /var/lib/{agent}")
+
+    with subtest("the projects' account has no network, no Nix daemon and nothing at the broker; polkit refuses it"):
+        # The fence's table names it, and refuses its every packet: the proxy's port too, which an agent reaches.
+        uid = machine.succeed(f"id -u {vms}").strip()
+        rule = [l for l in machine.succeed("${pkgs.nftables}/bin/nft list table inet torq_agents").splitlines() if "reject with icmpx admin-prohibited" in l and "skuid" in l]
+        assert len(rule) == 1 and (vms in rule[0] or uid in rule[0].replace(",", " ").split()), rule
+        assert as_account(agent, "timeout 10 socat -t 1 - TCP:127.0.0.1:7801 < /dev/null")[0] == 0, "an agent reaches the proxy's port"
+        status, out = as_account(vms, "timeout 10 socat -t 1 - TCP:127.0.0.1:7801 < /dev/null")
+        assert status != 0, out
+        # The Nix daemon serves it nothing, as it serves an agent nothing (and serves a person: alice is an administrator).
+        assert machine.execute("su - alice -c 'nix store info'")[0] == 0
+        for account in [vms, agent]:
+            denied(account, "HOME=$(mktemp -d) nix store info", "cannot open connection to remote store")
+        # The broker: nothing, the ledger everyone else may read included.
+        diff = "--- /dev/null\n+++ b/users/alice/packages.json\n@@ -0,0 +1 @@\n+[]\n"
+        for request in [{"args": ["--json", "log"]}, {"args": ["--json", "status"]}, {"args": ["--json", "verify"]}, {"args": ["--json", "propose", "--base=0", "--reason=x"], "diff": diff}]:
+            line = json.dumps(request)
+            status, out = as_account(vms, f"printf '%s\\n' {shlex.quote(line)} | timeout 30 socat -t 30 - UNIX-CONNECT:/run/torq/broker.sock")
+            assert "it asks the broker nothing" in out, f"{request}: {status}: {out}"
+        # polkit: never the person at the machine, its own person's project included.
+        status, out = as_account(vms, "systemctl stop torq-project-alice@web.service")
+        assert status != 0, out
         machine.succeed("systemctl is-active torq-project-alice@web.service")
 
     with subtest("the way back fenced: what the person's own programs run from the folder is read-only to the VM"):
@@ -158,12 +251,13 @@ pkgs.testers.runNixOSTest {
         seen = machine.succeed(f"cat {state}/home")
         assert "alice" not in seen.splitlines()[0:1] and ".ssh" not in seen and "My Code" not in seen, seen
         assert machine.succeed("stat -c %U:%a /run/torq-project/alice").strip() == "root:700"
-        machine.fail("runuser -u torq-agent-alice -- ls /run/torq-project/alice")
+        for account in [agent, vms]:
+            denied(account, "ls /run/torq-project/alice")
         assert "/run/torq-project/alice/web/folder" in machine.succeed("findmnt -n -o TARGET,OPTIONS /run/torq-project/alice/web/folder")
         assert "nosuid" in machine.succeed("findmnt -n -o OPTIONS /run/torq-project/alice/web/folder")
 
-    with subtest("the VM's own folder and disk, made by the launcher, as the agent, in its home"):
-        assert machine.succeed(f"stat -c %U {state} {state}/var.img").split() == ["torq-agent-alice", "torq-agent-alice"]
+    with subtest("the VM's own folder and disk, made by the launcher, as the projects' account, in its own place"):
+        assert machine.succeed(f"stat -c %U:%a {state} {state}/var.img").split() == [f"{vms}:700", f"{vms}:600"]
         assert "torq-var" in machine.succeed(f"${pkgs.e2fsprogs}/bin/dumpe2fs -h {state}/var.img 2>/dev/null | grep 'volume name'")
 
     with subtest("stopped: the bind undone, its place removed"):

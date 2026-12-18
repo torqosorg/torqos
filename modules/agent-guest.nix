@@ -4,7 +4,7 @@
 #
 # What it is:
 # - microvm.nix's guest module (its kernel, its initrd, the store overlay), run by cloud-hypervisor, which TorqOS's
-#   launcher starts as the person's agent account (torq-project-vm, agent/src/project);
+#   launcher starts as the account of that person's projects (torq-project-vm, agent/src/project; the account: below);
 # - the host's /nix/store read-only (virtiofs, tag `ro-store`) under a writable overlay on a disk of the VM's own
 #   (label `torq-store`), and /var on another (label `torq-var`): what the agent installs there stays the VM's,
 #   between its starts, and never reaches the host; `/` is memory;
@@ -38,7 +38,7 @@ let
     ];
 
     # The project's folder, at its own path: the path is the launcher's credential `torq.folder` (base64, so that
-    # any folder's name passes); the share is the launcher's virtiofsd, as the person's agent.
+    # any folder's name passes); the share is the launcher's virtiofsd, as the account of the person's projects.
     systemd.services.torq-project-folder = {
       description = "The project's folder, at its own path";
       wantedBy = [ "multi-user.target" ];
@@ -95,8 +95,28 @@ let
   # reaches no nixpkgs of its own: what the `free` check would miss (ADR-039).
   guest = cfg.nixosSystem { modules = [ guestModule ] ++ cfg.guestModules; };
   g = guest.config;
+  # Where a harness is enabled: each person's projects can be started, each in its VM.
+  served = lib.any (h: h.enable) (lib.attrValues cfg.projects.harness);
+  # The account a person's projects' VMs run as (ADR-062, amended 2026-12-18): `torq-project-<person>`, never the
+  # person's agent's (`torq-agent-<person>`). The person's agent answers to whatever its model was last told; were
+  # the VMs its own account's, it would read their disks, use each start's key and be root in them: the project's
+  # folder without its person's yes, and the web, which projects have and it has not (the audit of 2026-12-18, M1).
+  # An account's name is at most 31 characters on NixOS: `torq-project-` and a name of at most 18.
+  projectOf = person: "torq-project-${person}";
+  nameLimit = 18;
+  fits = p: lib.stringLength (projectOf p) <= 31;
+  accounts = lib.listToAttrs (map (p: lib.nameValuePair (projectOf p) p) (lib.filter fits cfg.people));
+  noShell = "${pkgs.shadow}/bin/nologin";
 in
 {
+  options.torq.agent.projectAccounts = lib.mkOption {
+    type = lib.types.attrsOf lib.types.str;
+    internal = true;
+    readOnly = true;
+    default = lib.optionalAttrs served accounts;
+    description = "Each account a person's projects' VMs run as (`torq-project-<person>`) and that person, where a harness is enabled: whom the model proxy serves on its socket for projects, and whom the fence, polkit and the system bus refuse.";
+  };
+
   options.torq.agent.microvmModule = lib.mkOption {
     type = lib.types.deferredModule;
     internal = true;
@@ -136,8 +156,49 @@ in
     description = "The programs a project's VM runs, by their store paths (a VM test puts a stand-in for cloud-hypervisor here).";
   };
 
-  # Where a harness is enabled: each person's projects can be started, each in its VM, as their agent.
-  config = lib.mkIf (lib.any (h: h.enable) (lib.attrValues cfg.projects.harness)) {
+  # Where a harness is enabled: each person's projects can be started, each in its VM, as the account of their projects.
+  config = lib.mkIf served {
+    assertions = map (p: {
+      assertion = fits p;
+      message = "torq.agent.projects.harness: ${projectOf p} (the account ${p}'s projects' VMs run as) is longer than an account's and its group's name may be (31 characters on NixOS): ${p} is too long a name to have projects (at most ${toString nameLimit} characters). Take ${p} out of `torq agent people`, or leave the harnesses off.";
+    }) cfg.people
+    # Each such account is what it is said to be, whatever else the configuration says of it, as the checker's and
+    # the proxy's are (modules/broker.nix, modules/model-proxy.nix): each line is one way it could become more
+    # (tests/agent-assertions.nix). Its unit is given `kvm` for the hypervisor's one device; the account has no group.
+    ++ lib.mapAttrsToList (account: person: {
+      assertion = let u = config.users.users.${account}; nix = config.nix.settings; in
+        u.isSystemUser && !u.isNormalUser && u.group == account && u.extraGroups == [ ]
+        && lib.all (g: !(builtins.elem account g.members)) (lib.attrValues config.users.groups)
+        && lib.all (n: n == account || config.users.users.${n}.group != account) (lib.attrNames config.users.users)
+        # Never one the Nix daemon serves: by its name, by its group, or as everyone.
+        && lib.all (t: !(builtins.elem t (nix.trusted-users or [ ])) && !(builtins.elem t (nix.allowed-users or [ ]))) [ account "@${account}" "*" ]
+        && u.hashedPassword == "!" && u.password == null && u.hashedPasswordFile == null
+        && u.initialPassword == null && u.initialHashedPassword == null
+        && u.shell == noShell && u.home == "/var/empty" && !u.createHome && u.linger == false
+        && u.openssh.authorizedKeys.keys == [ ] && u.openssh.authorizedKeys.keyFiles == [ ];
+      message = "users.users.${account}: the account ${person}'s projects' VMs run as (ADR-062) is a system account in its own group and no other, alone in that group, with no password, no shell, no home, no SSH key and no user manager, and never one the Nix daemon serves (nix.settings.trusted-users and allowed-users name neither it, nor its group, nor `*`): what runs in a project's VM is the project's code.";
+    }) cfg.projectAccounts;
+
+    # Static system users (the proxy names a project's VM by its uid, from /etc/passwd): no password, no shell, no
+    # home, no group but its own. Never the person's agent's account, and nothing of the agent's is this account's.
+    users.users = lib.mapAttrs (account: person: {
+      isSystemUser = true;
+      group = account;
+      description = "${person}'s projects' VMs (ADR-062)";
+      hashedPassword = "!";
+      shell = noShell;
+      home = "/var/empty";
+      createHome = false;
+      linger = false;
+    }) cfg.projectAccounts;
+    users.groups = lib.mapAttrs (_: _: { }) cfg.projectAccounts;
+
+    # What the VMs keep (each project's disks, its hypervisor's and shares' sockets): /var/lib/torq-project-<person>,
+    # that account's alone, 0700, outside the agent's home: no other account lists it, the person's agent included.
+    systemd.tmpfiles.settings."10-torq-project" = lib.mapAttrs' (account: _: lib.nameValuePair "/var/lib/${account}" {
+      d = { mode = "0700"; user = account; group = account; };
+    }) cfg.projectAccounts;
+
     environment.etc."torq/agent-guest.json".text = builtins.toJSON cfg.guest;
     # Each its own default, so that a test may stand one in and keep the others.
     torq.agent.projectPrograms = lib.mapAttrs (_: lib.mkDefault) {
@@ -152,7 +213,8 @@ in
 
     # Each person starts, stops and restarts their own projects' VMs, and no one else's, without an administrator
     # (ADR-062 1: a project is the person's decision): `torq-project-<their name>@…`, to its `@`, so that alice is
-    # never bob's prefix. What runs is the unit as this module wrote it, as their agent; root's part is its own.
+    # never bob's prefix. What runs is the unit as this module wrote it, as the account of their projects; root's part
+    # is its own. (The person's agent, and that account itself, are refused everything by polkit: modules/agent.nix.)
     security.polkit.enable = true;
     security.polkit.extraConfig = ''
       polkit.addRule(function(action, subject) {
@@ -167,8 +229,8 @@ in
     '';
 
     # One template for each person with an agent: `torq-project-<person>@<project>.service`, the VM itself, its disks
-    # and its shares, run as the person's agent account, sandboxed, seeing the folder root bound at /run/torq-project-vm
-    # and nothing of any home.
+    # and its shares, run as the account of the person's projects (`torq-project-<person>`, above; not their agent's),
+    # sandboxed, seeing the folder root bound at /run/torq-project-vm and nothing of any home.
     # Root's part, a unit of its own with no namespace (so that its bind is the machine's, which the VM's unit then
     # carries into its own: run inside the VM's unit, even with `+`, it was made in that unit's namespace and seen by
     # nothing else; found in tests/agent-projects.nix). Started with the VM's unit, stopped with it.
@@ -182,23 +244,27 @@ in
         ExecStart = "${cfg.package}/bin/torq-project-prepare start ${person} %i";
         ExecStop = "${cfg.package}/bin/torq-project-prepare stop ${person} %i";
       };
-    }) cfg.people) // lib.listToAttrs (map (person: let agent = "torq-agent-${person}"; in lib.nameValuePair "torq-project-${person}@" {
+    }) (lib.attrValues cfg.projectAccounts)) // lib.listToAttrs (map (person: let account = projectOf person; in lib.nameValuePair "torq-project-${person}@" {
       description = "${person}'s project %i, in its VM (ADR-062)";
       requires = [ "torq-project-prepare-${person}@%i.service" ];
       after = [ "torq-project-prepare-${person}@%i.service" ];
       environment = cfg.projectPrograms;
       serviceConfig = {
         Type = "simple";
-        User = agent;
-        Group = agent;
+        # The account of this person's projects: not their agent's, which so reaches nothing of a VM (its disks, its
+        # sockets, its processes, the session's key) and nothing of the project's folder.
+        User = account;
+        Group = account;
         SupplementaryGroups = [ "kvm" ];
-        ExecStart = "${cfg.package}/bin/torq-project-vm --guest /etc/torq/agent-guest.json --project /run/torq-project-vm --state /var/lib/${agent}/projects/%i --proxy /run/torq-model-proxy/projects.sock --session /run/torq-session/${person}/%i";
+        ExecStart = "${cfg.package}/bin/torq-project-vm --guest /etc/torq/agent-guest.json --project /run/torq-project-vm --state /var/lib/${account}/%i --proxy /run/torq-model-proxy/projects.sock --session /run/torq-session/${person}/%i";
+        # What it makes is its own alone (its disks, its sockets): no group's, no one else's.
+        UMask = "0077";
         # The folder root bound, and its path, at a place of the unit's own: nothing else of the person's.
         BindPaths = [ "/run/torq-project/${person}/%i:/run/torq-project-vm" ];
         ProtectHome = true;
         ProtectSystem = "strict";
-        # Its home (the VM's disks and sockets, under projects/) and the session folder root made it, nothing else, written.
-        ReadWritePaths = [ "/var/lib/${agent}" "/run/torq-session/${person}/%i" ];
+        # What its VMs keep (the VM's disks and sockets) and the session folder root made it, nothing else, written.
+        ReadWritePaths = [ "/var/lib/${account}" "/run/torq-session/${person}/%i" ];
         PrivateTmp = true;
         NoNewPrivileges = true;
         # The hypervisor's one device.
@@ -220,6 +286,6 @@ in
         RestrictNamespaces = "user mnt pid net ipc uts";
         KillMode = "control-group";
       };
-    }) cfg.people);
+    }) (lib.attrValues cfg.projectAccounts));
   };
 }

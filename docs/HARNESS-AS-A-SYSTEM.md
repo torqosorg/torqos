@@ -213,6 +213,9 @@ from normal NixOS user space (`claude`, `opencode`, Paseo) and opt-in Project mi
       harnesses run in the projects' VMs only (`torq.agent.projects.harness`), enabled by an administrator; user
       space stays free (ADR-063 dropped). Heavy ADR-062 bridges (git push gateway, desktop port/paste/watcher
       bridges, virtio-mem) deferred until after Phase 5 (UX & Desktop). Not yet tried end to end on a real machine.
+      Since 2026-12-18 (the audit's M1, ADR-062 amended) the VMs run as an account of their own, `torq-project-<person>`,
+      not as the person's agent: what they keep is in `/var/lib/torq-project-<person>`, and the internal agent reaches
+      nothing of a VM, its session or its folder (`tests/agent-projects.nix`).
 - [x] One full check for ADR-064 (2026-12-11, cf97e1a): 40 of 42; `agent-run` passed after bf3f290; `desktop-defaults` failed as on `main` before (the bug sweep's).
 - [x] One full check for the Projects MVP (2026-12-18, `main` at d726846 on rogertorq: 41 of 43; `local-model` cannot be built on that CPU and passed on GitHub; `desktop` failed on a fault of its test and one of `torq-markdown --check`, neither the Projects').
 

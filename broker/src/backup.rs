@@ -80,11 +80,12 @@ fn uid_of(passwd: &str, name: &str) -> Option<u32> {
 
 /// Whether `uid` is an agent's (ADR-051 3): any account with it that the broker's map names, or that
 /// is named as an agent account is (`torq-agent-…`, and the single `torq-agent` of before) — a folder
-/// of an agent's is never written from a backup, the map's or one left behind.
+/// of an agent's is never written from a backup, the map's or one left behind. And the same for the account a
+/// person's projects' VMs run as (`torq-project-…`): what the VMs keep was in the agent's home until 2026-12-18.
 fn agents_uid(passwd: &str, uid: u32, agents: &crate::agent::Limits) -> bool {
     passwd.lines().any(|l| {
         let f: Vec<&str> = l.split(':').collect();
-        f.len() >= 3 && f[2].parse() == Ok(uid) && (agents.serves(f[0]).is_some() || f[0] == "torq-agent" || f[0].starts_with(crate::socket::AGENT_PREFIX))
+        f.len() >= 3 && f[2].parse() == Ok(uid) && (agents.serves(f[0]).is_some() || f[0] == "torq-agent" || f[0].starts_with(crate::socket::AGENT_PREFIX) || f[0].starts_with(crate::socket::PROJECT_PREFIX))
     })
 }
 
@@ -565,6 +566,20 @@ impl Broker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder is never restored from a backup into an agent's account's hands: the map's agents, an account named
+    /// as one, and the account a person's projects' VMs run as (ADR-062, amended 2026-12-18).
+    #[test]
+    fn an_agents_and_a_projects_accounts_folders_are_not_restored() {
+        let passwd = "root:x:0:0::/root:/bin/sh\nalice:x:1000:100::/home/alice:/bin/sh\ntorq-agent-alice:x:990:990::/var/lib/torq-agent-alice:/sbin/nologin\ntorq-project-alice:x:989:989::/var/empty:/sbin/nologin\ntorq-agent-gone:x:988:988::/var/empty:/sbin/nologin\npostgres:x:71:71::/var/lib/postgresql:/sbin/nologin\n";
+        let agents = crate::agent::Limits { agents: [("torq-agent-alice".to_string(), "alice".to_string())].into(), settings: vec![] };
+        assert!(agents_uid(passwd, 990, &agents), "the map's agent");
+        assert!(agents_uid(passwd, 988, &agents), "named as an agent, in no map");
+        assert!(agents_uid(passwd, 989, &agents), "the projects' account");
+        assert!(agents_uid(passwd, 989, &crate::agent::Limits::default()), "the projects' account, whatever the map");
+        assert!(!agents_uid(passwd, 71, &agents), "a service's");
+        assert!(!agents_uid(passwd, 1000, &agents), "a person's");
+    }
 
     #[test]
     fn names_snapshots_and_keys() {

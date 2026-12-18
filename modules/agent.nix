@@ -31,7 +31,8 @@ let
   isLauncher = c: lib.hasInfix "torq-agent-run" (if builtins.isString c then c else c.command);
   launcherSetenv = lib.filter (c: isLauncher c && !(builtins.isString c) && builtins.elem "SETENV" c.options) (lib.concatMap (r: r.commands) config.security.sudo.extraRules)
     ++ lib.filter (l: lib.hasInfix "torq-agent-run" l && lib.hasInfix "SETENV" l) (lib.splitString "\n" config.security.sudo.extraConfig);
-  personsLikeAgents = lib.attrNames (lib.filterAttrs (n: u: u.isNormalUser && lib.hasPrefix "torq-agent" n) config.users.users);
+  # (And as the account of a person's projects' VMs is, `torq-project-<person>`: modules/agent-guest.nix.)
+  personsLikeAgents = lib.attrNames (lib.filterAttrs (n: u: u.isNormalUser && (lib.hasPrefix "torq-agent" n || lib.hasPrefix "torq-project" n)) config.users.users);
   agents = lib.listToAttrs (map (p: lib.nameValuePair (agentOf p) p) (lib.filter fits cfg.people));
   # Where the agent's service is (its socket, its unit): where a model's service is chosen (ADR-064).
   bridged = cfg.provider != null;
@@ -264,9 +265,10 @@ let
   # process is in and whatever the action's own default. (No person is named as an agent is: the assertion below.)
   polkitRuleFile = "polkit-1/rules.d/00-torq-agents.rules";
   polkitRule = ''
-    // TorqOS (modules/agent.nix): an agent's account (torq-agent-<person>) is never the person at the machine.
+    // TorqOS (modules/agent.nix): an agent's account (torq-agent-<person>) is never the person at the machine,
+    // and nor is the account a person's projects' VMs run as (torq-project-<person>).
     polkit.addRule(function(action, subject) {
-      if (subject.user.indexOf("torq-agent-") === 0) {
+      if (subject.user.indexOf("torq-agent-") === 0 || subject.user.indexOf("torq-project-") === 0) {
         return polkit.Result.NO;
       }
     });
@@ -456,8 +458,8 @@ in
         message = "torq.agent.people: ${agentOf p} (the account made for ${p}'s agent) is longer than an account's and its group's name may be (31 characters on NixOS): ${p} is too long a name for an agent of its own (at most ${toString nameLimit} characters).";
       }
       {
-        assertion = !(lib.hasPrefix "torq-agent" p);
-        message = "torq.agent.people: ${p} is named as an agent account is; a person's name never begins with torq-agent.";
+        assertion = !(lib.hasPrefix "torq-agent" p) && !(lib.hasPrefix "torq-project" p);
+        message = "torq.agent.people: ${p} is named as an agent account is; a person's name never begins with torq-agent or torq-project.";
       }
     ]) cfg.people
     ++ [{
@@ -475,8 +477,27 @@ in
       # No person is named as an agent account is, whether they have an agent or not: torqcli tells an
       # agent by its name (cli/src/agent.rs, is_agent), and would take such a person for one.
       assertion = personsLikeAgents == [ ];
-      message = "users.users: ${lib.concatStringsSep ", " personsLikeAgents} is a person named as an agent account is (torq-agent…): a person's name never begins so.";
-    }
+      message = "users.users: ${lib.concatStringsSep ", " personsLikeAgents} is a person named as an agent account is (torq-agent…, or torq-project… as the account of a person's projects' VMs): a person's name never begins so.";
+    }]
+    # Each agent's account is what the option says it is, whatever else the configuration says of it, as the
+    # checker's and the proxy's are (modules/broker.nix, modules/model-proxy.nix; the audit of 2026-12-18, L6): each
+    # line is one way it could become more (tests/agent-assertions.nix). `users.groups.wheel.members` naming it would
+    # make it one the Nix daemon serves and, in dev mode, one sudo asks no password of.
+    ++ lib.mapAttrsToList (agent: person: {
+      assertion = let u = config.users.users.${agent}; nix = config.nix.settings; in
+        u.isSystemUser && !u.isNormalUser && u.group == agent
+        # No group but its own; and the journal's, only where `torq agent journal` gives it.
+        && u.extraGroups == lib.optional cfg.journal "systemd-journal"
+        && lib.all (g: (cfg.journal && g == "systemd-journal") || !(builtins.elem agent config.users.groups.${g}.members)) (lib.attrNames config.users.groups)
+        && lib.all (n: n == agent || config.users.users.${n}.group != agent) (lib.attrNames config.users.users)
+        # Never one the Nix daemon serves: by its name, by its group, or as everyone.
+        && lib.all (t: !(builtins.elem t (nix.trusted-users or [ ])) && !(builtins.elem t (nix.allowed-users or [ ]))) [ agent "@${agent}" "*" ]
+        && u.hashedPassword == "!" && u.password == null && u.hashedPasswordFile == null
+        && u.initialPassword == null && u.initialHashedPassword == null
+        && u.openssh.authorizedKeys.keys == [ ] && u.openssh.authorizedKeys.keyFiles == [ ];
+      message = "users.users.${agent}: ${person}'s agent account (ADR-051 3) is a system account in its own group and no other (the journal's, only by `torq agent journal`), alone in that group, with no password and no SSH key, and never one the Nix daemon serves (nix.settings.trusted-users and allowed-users name neither it, nor its group, nor `*`): what runs as it answers to its model.";
+    }) agents
+    ++ [
     {
       # ADR-064: what the agent asks is named whole: a model for every provider but the local one.
       assertion = cfg.provider == null || model != null;

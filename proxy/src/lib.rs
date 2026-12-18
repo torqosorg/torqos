@@ -236,6 +236,33 @@ pub fn agents_by_uid(passwd: &str, agents: &BTreeMap<String, String>) -> Result<
     Ok(by_uid)
 }
 
+/// The accounts the projects' VMs run as, by uid, as `/etc/passwd` (its text) has them (ADR-062, amended
+/// 2026-12-18): each `torq-project-<person>`, a system account, never root, never an agent's own uid, for a person
+/// who has an agent. What each stands for is that person's agent in a project: the record's `agent`, and whose key
+/// is asked for, stay `torq-agent-<person>`. Anything else and the proxy does not start.
+pub fn projects_by_uid(passwd: &str, accounts: &BTreeMap<String, String>, agents: &HashMap<u32, Agent>) -> Result<HashMap<u32, Agent>, String> {
+    let mut by_uid = HashMap::new();
+    for (account, person) in accounts {
+        if person.is_empty() || *account != format!("torq-project-{person}") {
+            return Err(format!("{account} is not the projects' account of a person named {person:?}"));
+        }
+        let Some(agent) = agents.values().find(|a| a.person == *person) else {
+            return Err(format!("{account}: {person} has no agent, so no projects"));
+        };
+        let uid = passwd.lines().find_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            (f.len() > 2 && f[0] == account).then(|| f[2].parse::<u32>().ok()).flatten()
+        });
+        match uid {
+            Some(uid) if agents.contains_key(&uid) => return Err(format!("{account} has uid {uid}, which is an agent's: the projects' VMs never run as an agent's account")),
+            Some(uid) if uid != 0 && uid < 1000 => by_uid.insert(uid, agent.clone()),
+            Some(uid) => return Err(format!("{account} has uid {uid}: not a system account, so not a projects' account")),
+            None => return Err(format!("{account} is not an account on this machine")),
+        };
+    }
+    Ok(by_uid)
+}
+
 /// TLS as the proxy speaks it to the model's service: certificates checked against the authorities in
 /// `authorities` (a file of them, PEM), HTTP/1.1.
 pub fn tls(authorities: &Path) -> io::Result<Arc<ClientConfig>> {
@@ -441,6 +468,9 @@ pub struct Projects {
     pub web: bool,
     /// Where the cgroup tree is, in which each project's VM's unit is found (`project::CGROUPS`; a test's own).
     pub cgroups: PathBuf,
+    /// The accounts the projects' VMs run as, by uid (`projects_by_uid`): each stands for its person's agent in a
+    /// project. A caller on projects' socket with any other uid, an agent's own among them, is turned away.
+    pub accounts: HashMap<u32, Agent>,
 }
 
 /// What the proxy is given for projects (`/etc/torq/model-proxy.json`'s `projects`), where one is served.
@@ -448,13 +478,15 @@ pub struct Projects {
 #[serde(deny_unknown_fields)]
 pub struct ProjectSettings {
     pub web: bool,
+    /// Each account a person's projects' VMs run as (`torq-project-<person>`), and that person.
+    pub accounts: BTreeMap<String, String>,
 }
 
 /// The proxy's address as a project's guest has it (its forwarder, modules/agent-guest.nix): what a refusal names.
 pub const PROJECT_PORT: u16 = 7801;
 
 /// What a caller on the projects socket that is no project's VM is told.
-const NOT_A_PROJECT: &str = "TorqOS: this is the model proxy's door for projects' VMs, and the caller is none (its process is in no project's unit of its agent's).\n";
+const NOT_A_PROJECT: &str = "TorqOS: this is the model proxy's door for projects' VMs, and the caller is none (it is not the account a person's projects' VMs run as, in a unit of one of that person's projects).\n";
 
 /// A connection counted as open (`Open`) for as long as this is held.
 struct Held {
@@ -510,8 +542,9 @@ impl Proxy {
     }
 
     /// Serves projects' VMs on `listener` (ADR-062 4), for ever: each connection a project's, as its unit says
-    /// (`project::of_pid`), its agent's by the kernel's word (SO_PEERCRED), or turned away with nothing of what it
-    /// sends read as a request (`turn_away_unix`).
+    /// (`project::of_pid`), and its person's by the kernel's word (SO_PEERCRED: the uid of the account that person's
+    /// projects' VMs run as, and no other: not the person's agent's, whatever unit its process is in), or turned away
+    /// with nothing of what it sends read as a request (`turn_away_unix`).
     pub async fn serve_projects(self: Arc<Self>, listener: tokio::net::UnixListener) -> io::Result<()> {
         let Some(projects) = self.projects.as_ref().map(|p| p.cgroups.clone()) else {
             return Err(io::Error::other("no projects are served here"));
@@ -529,7 +562,7 @@ impl Proxy {
             tokio::spawn(async move {
                 let cred = stream.peer_cred().ok();
                 let who = cred.and_then(|c| {
-                    let agent = proxy.agents.get(&c.uid())?.clone();
+                    let agent = proxy.projects.as_ref()?.accounts.get(&c.uid())?.clone();
                     let pid = u32::try_from(c.pid()?).ok()?;
                     let (person, project) = project::of_pid(&cgroups, pid, [agent.person.as_str()])?;
                     (person == agent.person).then_some((c.uid(), Agent { project: Some(project), ..agent }))
@@ -1252,8 +1285,13 @@ fn start(settings: &Path) -> Result<(), String> {
             (Upstream { name: host.clone(), at: format!("{host}:{cport}"), tls: tls_cfg.clone() }, target),
         );
     }
+    let agents = agents_by_uid(&passwd, &settings.agents)?;
+    let projects = match &settings.projects {
+        Some(p) => Some(Projects { web: p.web, cgroups: project::CGROUPS.into(), accounts: projects_by_uid(&passwd, &p.accounts, &agents)? }),
+        None => None,
+    };
     let proxy = Arc::new(Proxy {
-        agents: agents_by_uid(&passwd, &settings.agents)?,
+        agents,
         policy: policy::Policy { hosts: settings.hosts, web: settings.web, model: MODEL.to_string(), extra_models },
         upstream: Upstream { name: MODEL.to_string(), at: format!("{MODEL}:{}", policy::HTTPS), tls: tls_cfg },
         recorder: record::Recorder::new(activity::DIR.into(), record::Bounds::default()),
@@ -1267,7 +1305,7 @@ fn start(settings: &Path) -> Result<(), String> {
         local: settings.local.then(|| local::SOCKET.into()),
         openai_upstreams,
         pinned_model: settings.model,
-        projects: settings.projects.as_ref().map(|p| Projects { web: p.web, cgroups: project::CGROUPS.into() }),
+        projects,
     });
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     let mut fds = listenfd::ListenFd::from_env();

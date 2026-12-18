@@ -58,7 +58,7 @@ pub struct Start {
     /// The store the guest is given, read-only: the host's, /nix/store (a test's build gives a copy of the guest's
     /// closure in one folder: a build's /nix/store is many mounts, which virtiofsd's sandbox does not carry).
     pub store: String,
-    /// Where its disks and sockets are kept (the agent's, in its home).
+    /// Where its disks and sockets are kept (the projects' account's own: /var/lib/torq-project-<person>/<project>).
     pub state: PathBuf,
     pub memory_mib: u64,
     /// The model proxy's socket for projects (ADR-062 4), which the guest's port `PROXY_PORT` reaches: none, no way out.
@@ -85,7 +85,7 @@ impl Start {
 
     /// virtiofsd's arguments for the host's store (read-only) and for the project's folder. Each in its own
     /// namespace sandbox (virtiofsd's default, said here): it serves its folder and nothing above it, so that one
-    /// project's VM never reaches another project's folder, which the same agent account may also read.
+    /// project's VM never reaches another project's folder, which the same account (the person's projects') may also read.
     pub fn virtiofsd(&self) -> [Vec<String>; 2] {
         let common = |socket: &str, dir: &str| vec![format!("--socket-path={}", self.at(socket)), format!("--shared-dir={dir}"), "--sandbox=namespace".into(), "--cache=auto".into()];
         let mut store = common(STORE_SOCKET, &self.store);
@@ -195,7 +195,7 @@ mod tests {
         Guest::parse(r#"{"kernel":"/nix/store/k/vmlinux","initrd":"/nix/store/i/initrd","cmdline":"console=ttyS0 init=/nix/store/t/init","volumes":[{"image":"store.img","label":"torq-store","size":65536},{"image":"var.img","label":"torq-var","size":65536}],"toplevel":"/nix/store/t"}"#).unwrap()
     }
     fn start() -> Start {
-        Start { folder: "/home/alice/My Projects/web".into(), share: "/run/torq-project-vm/folder".into(), store: "/nix/store".into(), state: "/var/lib/torq-agent-alice/projects/web".into(), memory_mib: 6144, proxy: None, ssh_key: Some("ssh-ed25519 AAAA torq".into()), cpus: 4 }
+        Start { folder: "/home/alice/My Projects/web".into(), share: "/run/torq-project-vm/folder".into(), store: "/nix/store".into(), state: "/var/lib/torq-project-alice/web".into(), memory_mib: 6144, proxy: None, ssh_key: Some("ssh-ed25519 AAAA torq".into()), cpus: 4 }
     }
 
     #[test]
@@ -219,17 +219,17 @@ mod tests {
     fn the_programs_arguments() {
         let s = start();
         let [store, project] = s.virtiofsd();
-        assert_eq!(store, ["--socket-path=/var/lib/torq-agent-alice/projects/web/store.sock", "--shared-dir=/nix/store", "--sandbox=namespace", "--cache=auto", "--readonly"]);
-        assert_eq!(project, ["--socket-path=/var/lib/torq-agent-alice/projects/web/project.sock", "--shared-dir=/run/torq-project-vm/folder", "--sandbox=namespace", "--cache=auto"]);
+        assert_eq!(store, ["--socket-path=/var/lib/torq-project-alice/web/store.sock", "--shared-dir=/nix/store", "--sandbox=namespace", "--cache=auto", "--readonly"]);
+        assert_eq!(project, ["--socket-path=/var/lib/torq-project-alice/web/project.sock", "--shared-dir=/run/torq-project-vm/folder", "--sandbox=namespace", "--cache=auto"]);
         let ch = s.cloud_hypervisor(&guest()).join(" ");
         for part in [
             "--cpus boot=4",
             "--kernel /nix/store/k/vmlinux --initramfs /nix/store/i/initrd --cmdline console=ttyS0 init=/nix/store/t/init",
             "--memory shared=on,size=6144M",
             "--platform oem_strings=[io.systemd.credential.binary:torq.folder=L2hvbWUvYWxpY2UvTXkgUHJvamVjdHMvd2Vi,io.systemd.credential.binary:torq.ssh=c3NoLWVkMjU1MTkgQUFBQSB0b3Jx]",
-            "--vsock cid=3,socket=/var/lib/torq-agent-alice/projects/web/vsock.sock",
-            "--fs socket=/var/lib/torq-agent-alice/projects/web/store.sock,tag=ro-store socket=/var/lib/torq-agent-alice/projects/web/project.sock,tag=project",
-            "--disk path=/var/lib/torq-agent-alice/projects/web/store.img,image_type=raw path=/var/lib/torq-agent-alice/projects/web/var.img,image_type=raw",
+            "--vsock cid=3,socket=/var/lib/torq-project-alice/web/vsock.sock",
+            "--fs socket=/var/lib/torq-project-alice/web/store.sock,tag=ro-store socket=/var/lib/torq-project-alice/web/project.sock,tag=project",
+            "--disk path=/var/lib/torq-project-alice/web/store.img,image_type=raw path=/var/lib/torq-project-alice/web/var.img,image_type=raw",
         ] {
             assert!(ch.contains(part), "{part}: {ch}");
         }

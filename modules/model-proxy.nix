@@ -47,9 +47,13 @@ let
     model = let a = config.torq.agent; in if a.model != null then a.model else if a.provider == "local" then a.local.model else null;
     # Projects' VMs (ADR-062 4), where a harness is enabled: served on a socket of their own (below), the web as the
     # owner says for them.
+    # And the account each person's projects' VMs run as (modules/agent-guest.nix): a caller on that socket is a
+    # project's VM only as that account, in that person's project's unit; never as the person's agent's.
   } // lib.optionalAttrs projectsServed {
-    projects.web = config.torq.agent.projects.web;
+    projects = { web = config.torq.agent.projects.web; accounts = projectAccounts; };
   }));
+  # Each account a person's projects' VMs run as, and that person (modules/agent-guest.nix); none where no harness is enabled.
+  projectAccounts = config.torq.agent.projectAccounts;
   # Where projects' VMs reach the proxy (ADR-062 4): where a harness is enabled, as their VMs are (modules/agent-guest.nix).
   projectsServed = lib.any (h: h.enable) (lib.attrValues config.torq.agent.projects.harness);
   projectsSocket = "/run/torq-model-proxy/projects.sock";
@@ -62,6 +66,9 @@ let
   # packet is let through to the proxy's port on 127.0.0.1, from 127.0.0.1 exactly (the daemons name their caller
   # by its ports, which on another loopback address anyone could take), and the secrets daemon's, where there is one,
   # and refused otherwise, at once, so a program fails quickly and says "connection refused".
+  # The accounts the projects' VMs run as (ADR-062, modules/agent-guest.nix) have no network at all: their unit makes
+  # unix sockets only, and its way to the proxy is the proxy's unix socket for projects. Whatever else were ever run as
+  # one is refused every packet here, the proxy's port and the secrets daemon's included.
   rules = pkgs.writeText "torq-agents.nft" ''
     table inet torq_agents
     delete table inet torq_agents
@@ -69,7 +76,7 @@ let
       chain out {
         type filter hook output priority filter; policy accept;
         meta skuid { ${quoted (lib.attrNames agents)} } jump agent
-      }
+    ${lib.optionalString (projectAccounts != { }) "    meta skuid { ${quoted (lib.attrNames projectAccounts)} } reject with icmpx admin-prohibited\n"}  }
       chain agent {
         oifname "lo" ip saddr 127.0.0.1 ip daddr 127.0.0.1 tcp dport { ${lib.concatMapStringsSep ", " toString ([ cfg.port ] ++ lib.optional config.torq.secrets.enable secretsPort)} } accept
         meta l4proto tcp reject with tcp reset
@@ -235,8 +242,9 @@ in
       wantedBy = [ "sockets.target" ];
       socketConfig = {
         # Its port; and where a harness is enabled, projects' socket, the second handed over (ADR-062 4). Anyone may
-        # connect to that: the proxy serves only a connection whose process is in a project's VM's unit, by the kernel's
-        # word, and turns every other away (proxy/src/project.rs).
+        # connect to that: the proxy serves only a connection of the account a person's projects' VMs run as, whose process
+        # is in a unit of one of that person's projects, by the kernel's word, and turns every other away, that person's
+        # agent among them (proxy/src/project.rs, proxy/src/lib.rs `serve_projects`).
         ListenStream = [ "127.0.0.1:${toString cfg.port}" ] ++ lib.optional projectsServed projectsSocket;
         SocketMode = "0666";
         Accept = false;
@@ -338,7 +346,8 @@ in
 
     # systemd-resolved answers a name for anyone on the system bus, and so does avahi (mDNS, where a desktop runs it:
     # modules/cosmic/cosmic.nix; it also browses and publishes on the local network for whoever asks). An agent's
-    # account is refused at both: a name looked up is a message sent, and the fence closes DNS. (Avahi's own socket
+    # account is refused at both, and so is the account a person's projects' VMs run as (it was the agent's own until
+    # 2026-12-18, and its unit makes unix sockets): a name looked up is a message sent, and the fence closes DNS. (Avahi's own socket
     # is hidden where an agent runs: modules/agent.nix, modules/agent-run.sh.)
     services.dbus.packages = [
       (pkgs.writeTextDir "share/dbus-1/system.d/torq-agents.conf" ''
@@ -351,7 +360,7 @@ in
             <deny send_destination="org.freedesktop.resolve1"/>
             <deny send_destination="org.freedesktop.Avahi"/>
           </policy>
-        '') (lib.attrNames agents)}</busconfig>
+        '') (lib.attrNames agents ++ lib.attrNames projectAccounts)}</busconfig>
       '')
     ];
 
