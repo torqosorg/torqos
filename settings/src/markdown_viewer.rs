@@ -95,18 +95,21 @@ fn check(path: &Path) -> std::process::ExitCode {
     let items: Vec<markdown::Item> = cosmic::widget::markdown::parse(&text).collect();
     let dir = path.parent().unwrap_or(Path::new("."));
     let stats = markdown_doc::stats(&items, dir);
-    println!("{}: {} bytes, {} lines, {} blocks", path.display(), text.len(), text.lines().count(), stats.blocks);
-    println!(
-        "headings {}, code {}, lists {}, tables {}, quotes {}, rules {}",
+    let mut out = format!("{}: {} bytes, {} lines, {} blocks\n", path.display(), text.len(), text.lines().count(), stats.blocks);
+    out += &format!(
+        "headings {}, code {}, lists {}, tables {}, quotes {}, rules {}\n",
         stats.headings, stats.code_blocks, stats.lists, stats.tables, stats.quotes, stats.rules
     );
-    println!(
-        "images: {} shown, {} remote (never fetched), {} not shown",
+    out += &format!(
+        "images: {} shown, {} remote (never fetched), {} not shown\n",
         stats.images_local, stats.images_remote, stats.images_unshown
     );
     if truncated {
-        println!("showing the first {} MiB", MAX_BYTES / (1024 * 1024));
+        out += &format!("showing the first {} MiB\n", MAX_BYTES / (1024 * 1024));
     }
+    // Written at once, and a reader that has gone is no failure: `println!` panics on a closed pipe, which a
+    // `| grep -q` closes as soon as it has its line (tests/desktop.nix failed so on 2026-12-18).
+    let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), out.as_bytes());
     std::process::ExitCode::SUCCESS
 }
 
