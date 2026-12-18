@@ -172,9 +172,9 @@ pkgs.testers.runNixOSTest {
         fields = ["MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1", "COREDUMP_UID=1000", "COREDUMP_PID=1", "COREDUMP_EXE=/forged/exe", "COREDUMP_SIGNAL_NAME=SIGSEGV", "MESSAGE=forged"]
         forge = "{ " + "; ".join(f"echo {f}" for f in fields) + "; } | logger --journald"
         in_session(forge)
-        machine.sleep(5)
         # (grep -c reads to the end: a grep -q that leaves early breaks the pipe, and the test's shell has pipefail.)
-        machine.succeed("journalctl --no-pager COREDUMP_EXE=/forged/exe | grep -c forged > /dev/null")
+        # Waited for, not slept on: on the check host on 2026-12-18 it was not in the journal five seconds after.
+        machine.wait_until_succeeds("journalctl --no-pager COREDUMP_EXE=/forged/exe | grep -c forged > /dev/null", timeout=60)
         # ($$$$: systemd makes $$ of it, the shell's own pid. Its exit status is not what is checked: the watcher's word is.)
         machine.execute("systemd-run --user --machine=alice@ --pipe --wait --quiet /bin/sh -c 'ulimit -c unlimited; kill -SEGV $$$$'")
         # By the name it logs under (its unit runs bin/torq-crash-watch and names no other), not by its unit: journald
