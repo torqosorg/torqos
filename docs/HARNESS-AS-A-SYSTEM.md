@@ -214,7 +214,7 @@ from normal NixOS user space (`claude`, `opencode`, Paseo) and opt-in Project mi
       space stays free (ADR-063 dropped). Heavy ADR-062 bridges (git push gateway, desktop port/paste/watcher
       bridges, virtio-mem) deferred until after Phase 5 (UX & Desktop). Not yet tried end to end on a real machine.
 - [x] One full check for ADR-064 (2026-12-11, cf97e1a): 40 of 42; `agent-run` passed after bf3f290; `desktop-defaults` failed as on `main` before (the bug sweep's).
-- [ ] One full check for the Projects MVP.
+- [x] One full check for the Projects MVP (2026-12-18, `main` at d726846 on rogertorq: 41 of 43; `local-model` cannot be built on that CPU and passed on GitHub; `desktop` failed on a fault of its test and one of `torq-markdown --check`, neither the Projects').
 
 ### Phase 5: the agent in the desktop (UX & Desktop track)
 Its place is the **TorqOS AI dock** (the owner, 2026-11-15): a slim rail on the **left edge** of the

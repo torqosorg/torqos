@@ -169,12 +169,12 @@ agent's home a btrfs subvolume with a simple-quota limit, `show system agent` sa
    the agent socket (keeping `ProtectHome=true`). Removes Claude Code/opencode subprocess bridges, opencode port
    fencing, and plain `claude` PATH hijacking so normal NixOS tools (`claude`, `opencode`, Paseo) run freely outside
    TorqOS.
-2. **ADR-062 MVP (Projects, `work/agent-projects-mvp`, built 2026-12-11 on post-ADR-064 `main`, pending its full
-   check):** explicit opt-in isolated micro-VMs (`torq ai <harness> [project]`) with read-only host-exec fence and
+2. **ADR-062 MVP (Projects, on `main` since 2026-12-11, 356b293; checked with the rest on 2026-12-18,
+   below):** explicit opt-in isolated micro-VMs (`torq ai <harness> [project]`) with read-only host-exec fence and
    project-tagged proxy, no PATH hijacking, ADR-063 dropped (recommend Projects instead of blocking user space);
    heavier bridges deferred until after UX & Desktop.
 3. **UX & Desktop (Phase 5 + M4 gaps)**, then a focused bug sweep.
-4. **ADR-067 (several conversations), built on `work/agent-sessions` (2026-12-12, pending its full check):** each
+4. **ADR-067 (several conversations), on `main` since 2026-12-13 (35bbfe3; checked with the rest on 2026-12-18):** each
    conversation one file in the agent state folder, ids `torq-<unix>-<n>`, the cap `torq.agent.sessions.max` (50),
    one current conversation for `torq ask`, the applet and the window, `show/request system agent sessions`, and a
    title the model writes once after the first answer (the first question when it cannot). See the ADR.
@@ -251,7 +251,13 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   conversation state; run 2026-12-12); it is checked with `nix develop .#torq-settings`.
   VM tests are `checks` in `flake.nix`, one file each in `tests/`. CI's `test` workflow runs on pull
   requests, by hand and inside each release, **not on pushes to `main`**, and GitHub does not run the
-  full `nix flake check` for development: it runs on the check host. The last full check ran on 2026-12-11 at cf97e1a
+  full `nix flake check` for development: it runs on the check host; since 2026-12-18 the `test` workflow is one job for each check (all 43 in one
+  `nix flake check` need about 25 GB to evaluate, more than GitHub's runner has: its runs died from mid-November).
+  The last full check ran on 2026-12-18 on rogertorq: `main` at d726846, 41 of 43 (`local-model` cannot be built on
+  that CPU; `desktop` failed on two faults of its own, a test that sent one SIGSEGV to a Rust program, which lives
+  through the first, and `torq-markdown --check` panicking on a closed pipe); with those fixed, nixpkgs at
+  nixos-unstable of 2026-12-16 and four cores for the desktop VMs, 2599ac9 passed 42 of 43 there (`local-model`
+  again) and 44 of 45 jobs on GitHub (`snapshots` failed on a race in its test, fixed after). The one before ran on 2026-12-11 at cf97e1a
   (ADR-064; each of the 42 checks alone: 40 passed, `agent-run` failed on a stale expectation and passed after bf3f290,
   `desktop-defaults` failed as it did on `main` at 4131f6b, the agent's applet in the panel, a 90 s timeout, and passed
   alone on merged `main`: a flake under load, open).
@@ -262,15 +268,19 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   are type-checked only. The real Claude Code 2.1.316 was put through the proxy by hand on the check host, outside
   any unit (2026-11-16); never on the laptop. No test presses a button in the approval dialog (a VM test has the applet see a waiting use and send its yes). Say what was actually run; do not write that
   something is tested when it only exists.
-- **The dev host** is peterTorq, "the check host" (user `cwdavis`, repo `~/torqos`), an x86_64 ESXi VM with KVM
-  (8 vCPU, 32 GB; a Xeon E5-2690, Sandy Bridge: AVX but no AVX2, FMA or BMI2), since 2026-12-06: development and every heavy build (`nix flake check`, VM tests, the images)
-  run there. It replaces torq5 (user `viper`, repo `~/torq`, 2026-11-15 to 2026-12-05), which stopped booting and was
-  deleted; what it held is in `~/torq5-recovery` on peterTorq, and its never-pushed branches under `refs/torq5/` in
-  `~/torqos`. "The check host" in older entries of the docs means torq5. The owner's laptop (hostname `torqlaptop`,
-  192.168.50.14, user `cwdavis`) is a TorqOS machine, the only one the desktop runs on, and is the try-it-out machine:
-  it follows peterTorq's main over `git+https://192.168.50.25/torqos.git?ref=main` (2026-12-12), and nothing
-  is developed on it. Session worktrees live beside `~/torqos` (a full
-  check's in `~/checks/integ`); do not edit in another session's.
+- **The dev host** is rogertorq, "the check host" (user `cwdavis`, repo `~/torqos`), since 2026-12-17: an x86_64 VM with KVM
+  (32 vCPU, 58 GB; a Xeon E5-2690, Sandy Bridge: AVX but no AVX2, FMA or BMI2, so `local-model` cannot be built there
+  and is checked by GitHub alone), running TorqOS in dev mode. Development and every heavy build (the full check, VM
+  tests, the images) run there. Its system disk is a 239 GB SSD to be kept light; bulk goes on `/data` (a 700 GB
+  rotational disk, ext4, mounted by hand since 2026-12-17 and not yet in the machine's configuration): worktrees in
+  `/data/work/<name>`, a full check's logs in `/data/checks/<date>-<rev>/`, run by `/data/checks/run-full-check.sh
+  <rev> <outdir> [parallel] [check…]` (each check built alone; two at a time is the most that host runs without the
+  graphical VMs timing out). It replaces peterTorq (from 2026-12-06) and before it torq5 (user `viper`,
+  repo `~/torq`, 2026-11-15 to 2026-12-05, deleted; its never-pushed branches are under `refs/torq5/` in `~/torqos`).
+  "The check host" in older entries of the docs means whichever it was then. The owner's laptop (hostname
+  `torqlaptop`, user `cwdavis`) is a TorqOS machine, the only one the desktop runs on, and is the try-it-out machine:
+  nothing is developed on it (it followed peterTorq's main on 2026-12-12; where it follows now is the owner's to say).
+  Do not edit in another session's worktree.
 - **Known limits** are in `docs/KNOWN-GAPS.md` (the desktop and launcher items 6zx and 6zy, and 6zz,
   `torq agent run`'s set-id sweep, are fixed; the agents' own are 6zzk to 6zzo, the approval flow's 6zzs, the bridge's 6zzt,
   the old loop's removal 6zzu, the check of an agent's proposal 6zzv, what that check does not bound 6zzw, the model proxy and the agents' network 6zzx, opencode 6zzy, the model's key 6zzz, what an agent keeps 6zzza, the local model 6zzzb, TorqOS as the agent's harness 6zzzc).
