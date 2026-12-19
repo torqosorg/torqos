@@ -350,6 +350,14 @@ the acceptance tests, each a VM test.
       value, and the `tests/desktop.nix` check that a non-dumpable program still gets the approval dialog,
       ran and passed in the full check of 2026-11-14.
 
+## Before 0.5.0 (the owner, 2026-12-18): the release waits for these
+
+- [ ] **A binary cache for TorqOS's own packages**, so a machine downloads torqcli, the broker, TorqOS Settings and
+      the rest, signed, instead of compiling them on every update (KNOWN-GAPS 6zzzg; amends ADR-039, which
+      deferred it). Where it lives is the owner's to decide.
+- [ ] **A commit evaluates the configuration once**, not in torqcli and again in the broker (KNOWN-GAPS 6zzzg).
+- [ ] Then: the version bump (PR #7), the tag, and a "what is new" in the release's notes.
+
 ## After 0.3.0: in the next cycle
 
 - [x] **One vocabulary for the socket and the ledger, steps 0 and 1** (ADR-044, KNOWN-GAPS 6zp; built

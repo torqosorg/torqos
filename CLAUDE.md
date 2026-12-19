@@ -132,7 +132,7 @@ virtualisation). Without it QEMU falls back to TCG and they take minutes.
 Released so far: `v0.1.0` to `v0.3.2` (v0.3.2 on 2026-11-09), and `v0.4.0-rc1` as a pre-release
 (2026-11-11): the **desktop** (the COSMIC line) and **secrets** (ADR-052 steps 1 to 3, command line
 only). No `rc2` tag exists. Releases, version bumps and upgrade-path hardening are parked by the
-owner since 2026-11-12 (there is no install base): polish and the pending features come first.
+owner since 2026-11-12 (there is no install base): polish and the pending features come first. **0.5.0 is held** (the owner, 2026-12-18) for a binary cache of TorqOS's own packages and one evaluation per commit (ROADMAP, "Before 0.5.0"; KNOWN-GAPS 6zzzg).
 
 On `main` and not released: the agents work (ADR-051 as amended by ADR-055: one agent account per person,
 `torq-agent-<person>`, its service, applet and window, `torq-mcp`), secrets steps

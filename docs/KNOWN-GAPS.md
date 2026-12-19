@@ -2549,3 +2549,23 @@ Its §5 lists claims without a test.
      done: fencing `users.users.torq-*` or `users.groups.*.members` in the tree (the assertion refuses the result,
      whoever set it), and the warning in `mayPropose.settings`' text about `users`, `nix` and `boot`.
    - The notes (N1 to N7) are in the audit; N3 says 6c above reads as open and is fixed.
+
+6zzzg. **A machine builds TorqOS's own programs itself, and a commit evaluates twice: 0.5.0 waits for both**
+   (the owner, 2026-12-18, after the 0.4.0 ISO on a 2017 iMac 27" with a Fusion Drive: its first commit took 12
+   minutes, the next more than 20). Seen only there; nothing measured on that machine yet.
+   - **No binary cache for TorqOS's own packages.** Everything from nixpkgs comes built from `cache.nixos.org`
+     (ADR-023), but torqcli, the broker, the agent's service, the proxy, TorqOS Settings and the applets come from
+     no cache: a machine compiles each from Rust source whenever it needs one it does not have (turning the desktop
+     on; any new TorqOS version). The ISO carries the base system's TorqOS programs built, not the desktop's. That
+     this is where the iMac's minutes went is a reading, not yet confirmed there (`ps -eo etime,comm | grep rustc`
+     during a commit would show it). ADR-039 deferred "TorqOS's own pieces prebuilt" until there are users, and
+     CLAUDE.md lists "a cache of our own" as a not-goal: both need amending by the decision that makes one. Open:
+     where it lives (Cachix, or hosted by the owner), the release workflow pushing what it built there, and
+     machines trusting its key beside cache.nixos.org's.
+   - **A plain `commit` evaluates the configuration twice:** torqcli evaluates it to show what the change does
+     (SSH, warnings) before asking the password, then the broker evaluates it again to build. Only a `commit` of
+     what `commit check` already checked skips torqcli's evaluation (since 2026-11-08). About 20 s each on
+     rogertorq; slower on a hard disk, but minutes, not the bulk of 20. The fix moves the check into one place
+     (the broker evaluates once and torqcli shows its result before the password): a change to the broker, so it
+     gets an independent reader.
+   **The 0.5.0 release is held until both are done** (the version bump is PR #7, open and not merged).
