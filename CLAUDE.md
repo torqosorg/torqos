@@ -131,8 +131,10 @@ virtualisation). Without it QEMU falls back to TCG and they take minutes.
 
 Released so far: `v0.1.0` to `v0.3.2` (v0.3.2 on 2026-11-09), and `v0.4.0-rc1` as a pre-release
 (2026-11-11): the **desktop** (the COSMIC line) and **secrets** (ADR-052 steps 1 to 3, command line
-only). No `rc2` tag exists. Releases, version bumps and upgrade-path hardening are parked by the
-owner since 2026-11-12 (there is no install base): polish and the pending features come first. **0.5.0 is held** (the owner, 2026-12-18) for a binary cache of TorqOS's own packages and one evaluation per commit (ROADMAP, "Before 0.5.0"; KNOWN-GAPS 6zzzg).
+only). No `rc2` tag exists. Releases were parked by the owner from 2026-11-12 to 2026-12-18; on 2026-12-18 the
+owner asked for 0.5.0 (the source says 0.5.0 since then). Nothing is released until its tag's workflow has published it.
+A binary cache of TorqOS's own packages and one evaluation per commit come after 0.5.0 (the owner, 2026-12-18:
+deferred, not a hold; ROADMAP "After 0.5.0", KNOWN-GAPS 6zzzg).
 
 On `main` and not released: the agents work (ADR-051 as amended by ADR-055: one agent account per person,
 `torq-agent-<person>`, its service, applet and window, `torq-mcp`), secrets steps
@@ -214,7 +216,7 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
 
 - **What is released:** `v0.1.0` to `v0.3.2`, and `v0.4.0-rc1` as a pre-release (2026-11-11), x86_64
   only (images: qcow2, VMDK; the ISO installer since v0.2.0). No aarch64 downloads exist for 0.3.x,
-  and nothing builds or tests aarch64. Releases and version bumps are parked (above).
+  and nothing builds or tests aarch64. Releases: see the milestone above.
 - **What `main` holds beyond rc1:** the agents work, secrets steps 4 and 5 and several polish rounds
   (above), none of it released. The desktop (in rc1): COSMIC through NixOS's modules, TorqOS Settings,
   a panel applet, an SSH-tunnels applet, approval through a polkit dialog (`modules/desktop.nix`,
