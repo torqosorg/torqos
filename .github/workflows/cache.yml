@@ -38,6 +38,11 @@ jobs:
           git fetch -q --depth=1 origin "refs/tags/$REF:refs/tags/$REF"
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$REF^{commit}")"
 
+      # torqcli's tests run its filters in bubblewrap, in the build's sandbox: Ubuntu's AppArmor refuses the user
+      # namespace that needs, as test.yml and image.yml say.
+      - name: User namespaces as on NixOS
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - uses: cachix/install-nix-action@v31
 
       # Pushes what this job builds and nothing else (cache.nixos.org's paths are left out by cachix itself).
