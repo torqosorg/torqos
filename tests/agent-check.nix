@@ -56,7 +56,8 @@ let
     # A person who is no administrator.
     users.users.bob = { isNormalUser = true; hashedPasswordFile = lib.mkForce null; hashedPassword = hash; };
     torq.agent.people = [ "alice" ];
-    torq.broker.rebuildCommand = "true";
+    # What the build is given, for (d): the derivation the broker evaluated, in place of the commit's installable (ADR-069).
+    torq.broker.rebuildCommand = "echo {flake}#nixosConfigurations.torq.config.system.build.toplevel >> /tmp/built";
     environment.systemPackages = [ pkgs.tmux ];
     # What an evaluation reads, in the VM's store and known to it: this TorqOS and every input it locks.
     system.extraDependencies = [ src.outPath ] ++ map (n: self.inputs.${n}.outPath) (lib.attrNames self.inputs);
@@ -177,6 +178,24 @@ pkgs.testers.runNixOSTest {
         assert code == 0 and "By name only" in out and "\n  htop\n" in out and "remote store" not in out, (code, out)
         code, out = run_as(machine, "alice", "torq agent run -- torqcli -c 'configure; set users alice packages jq; commit check'")
         assert code == 0 and "TorqOS checks an agent's change when it is proposed" in out and "remote store" not in out, (code, out)
+
+    with subtest("(d) a person's commit is evaluated once, by the broker, and what is built is that commit's own system (ADR-069)"):
+        n = len(entries(machine))
+        code, out = run_as(machine, "alice", "torqcli -c 'configure; set users alice packages jq; commit'")
+        assert code == 0 and "commit complete" in out, (code, out)
+        new = entries(machine)[n:]
+        assert [e["kind"] for e in new] == ["proposal", "applied"], new
+        applied = new[-1]
+        head = machine.succeed(f"git -C {repo} rev-parse HEAD").strip()
+        drv = applied["data"]["derivation"]
+        assert applied["data"]["commit"] == head and drv.startswith("/nix/store/") and drv.endswith(".drv"), applied
+        # The build was given that derivation, not the flake to evaluate again.
+        built = machine.succeed("tail -n 1 /tmp/built").strip()
+        assert built == f"{drv}^out", (built, drv)
+        # And it is the commit's own system: the flake at that commit, as a build of it evaluates it, names the same.
+        again = machine.succeed(f"nix eval --raw 'git+file://{repo}?rev={head}#nixosConfigurations.torq.config.system.build.toplevel.drvPath'").strip()
+        assert again == drv, (again, drv)
+        machine.fail(f"git -C {repo} rev-parse -q --verify refs/torq/prepared")
 
     set_up(unchecked)
 

@@ -4742,23 +4742,36 @@ content at the next), and a proposal must be judged on what it does, not on what
      (`check_inputs`) before anything evaluates them; the commit made as a git object (`commit-tree` of
      `proposal_tree`, its parent HEAD, the message `apply` writes) under `refs/torq/prepared`, not on the branch; one
      `nix eval` of it as root, with the build's own URL (`flake_at`, `rev=` only) and flags: its toplevel's
-     derivation, SSH before (HEAD) and after, whether it reads the tree, NixOS's warnings (bounded and cleaned).
-  3. Those findings go to the caller as one frame, and the broker waits (at most two minutes) for one answer line on
-     the same connection, which `serve` passes on and nothing else can send. torqcli shows the SSH review and the
-     warnings, refuses what it refused before (no keys, a configuration that does not read its tree), and asks only
-     if there is something to read.
+     derivation, SSH after, whether it reads the tree, NixOS's warnings (the first and last 64 KiB of Nix's
+     standard error, cleaned by torqcli before it is shown). Where SSH is on after the change, SSH before it too,
+     before the question: kept from the commit the last `apply --ask` landed (`state/ssh-head.json`, by commit id),
+     or evaluated at HEAD the same way (as amended after the code review, 2026-12-19: torqcli reading it itself
+     would have spent the person's two minutes evaluating).
+  3. Those findings go to the caller as one frame, and the broker waits (at most two minutes, said with the question)
+     for one answer line on the same connection, which `serve` passes on; one already sent before the question went
+     out, or a caller that closed its side, is a no. torqcli shows the SSH review and the warnings, refuses what it
+     refused before (no keys, a configuration that does not read its tree), and asks only if there is something to
+     read; a yes that came too late is told so.
   4. Yes: the outside switch is checked again, the pending record written, the branch fast-forwarded to the
      prepared commit (`head()` must then be it), and the derivation built (`nix build '<drv>^out'`, its path's shape
-     checked; if it is no longer valid, the flake is built as before), then switched, ledgered, as `apply`. No, a
-     hang-up, the time running out or a failed evaluation: nothing lands; the proposal is declined in the ledger as
-     the broker's (`not applied: …`), so no change is left waiting for anyone to apply; the prepared ref is deleted.
+     checked; if it is no longer in the store, or the command names no installable to put it in place of, the
+     command runs as it is), then switched, ledgered as `apply` with the derivation built (`data.derivation`). No,
+     torqcli's refusal, a hang-up, the time running out, a failed evaluation or anything failing after the commit
+     was prepared: nothing lands; the proposal is declined in the ledger as the broker's (`not applied: …`), so no
+     change is left waiting for anyone to apply; the prepared ref is deleted (and by any later `apply`, if a broker
+     died holding it). A broker killed while it waits leaves the proposal waiting, as an interrupted `apply` does.
   5. A configuration whose system needs no build (`builds_nothing`) is not evaluated. Unchanged: `commit check`
-     (evaluates as the person, by request), `commit at`, an agent's proposal and its checker, `request system apply`,
-     `commit confirmed` with no question to ask (`--ask` takes `--confirm` as `apply` does).
-- **Consequences:** one evaluation for a commit, root's own, after authentication, as before; no token, record or
-  expiry. The broker's lock is held while a person reads (two minutes at most). A typo the evaluation finds now costs
-  the password and a declined proposal in the ledger, where torqcli used to find it before asking. Tests: the
-  broker's (findings, yes, no, hang-up, timeout, a failed evaluation, an outside switch, a vanished derivation, the
-  build is of the derivation and not the flake), serve's (an answer only after an ask, one line), torqcli's (no
-  evaluation of its own; the question after the findings), the drvPath the same before and after the branch moves,
-  and the trust loop in a VM.
+     (evaluates as the person, by request), `commit at` (evaluated as the person before it is approved; a scheduled
+     proposal is refused `--ask`), an agent's proposal and its checker, `request system apply`, the desktop's and
+     secrets' own commits; `commit confirmed` (`--ask` takes `--confirm` as `apply` does). The module asserts the
+     evaluation command is set and the configuration's name plain (torqcli has no other way to commit).
+- **Consequences:** one evaluation for a commit, root's own, after authentication, as before (two where SSH is on and
+  the commit before it was not landed by `apply --ask`); no token, record or expiry. The broker's lock is held while a
+  person reads (two minutes at most). A typo the evaluation finds now costs the password and a declined proposal in
+  the ledger, where torqcli used to find it before asking; `commit check` still finds it first. Tests: the broker's
+  (`broker/tests/ask.rs`: findings, yes, no, no answer, a failed evaluation, a change made meanwhile, a vanished
+  derivation, the derivation built and not the flake, commit confirmed, nothing to evaluate, a scheduled proposal, SSH
+  before read and kept, no derivation recorded where none was built, the command's own question and answer), serve's
+  (an answer is one line, after the question), torqcli's (the question after the findings, the findings read as an
+  evaluation), and in a VM (`tests/agent-check.nix` (d)): a person's commit through the socket builds the derivation
+  the broker evaluated, which is the one the flake at that commit names.

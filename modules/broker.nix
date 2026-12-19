@@ -144,7 +144,7 @@ in
       description = ''
         Evaluate a commit before it lands: `{flake}` is the commit as the build names it, `{apply}` the Nix
         function that reads what torqcli shows from the configurations. Part of the broker's fixed settings.
-        Empty: the broker evaluates nothing itself, and torqcli's commit evaluates twice, as before.
+        Not empty (an assertion): torqcli's commit asks the broker for it (`apply --ask`), and has no other way.
       '';
     };
     activateCommand = lib.mkOption {
@@ -489,6 +489,11 @@ in
     } {
       assertion = !config.torq.snapshots.enable || (lib.all (m: (config.fileSystems.${m}.fsType or "") == "btrfs") [ "/home" "/var/lib" "/.snapshots" ] && config.fileSystems ? "/var/lib/torq" && config.fileSystems."/var/lib/torq".device != config.fileSystems."/var/lib".device);
       message = "torq.snapshots: /home, /var/lib and /.snapshots must each be a btrfs subvolume, and /var/lib/torq a file system of its own: otherwise every snapshot of /var/lib would hold the ledger and the password hashes, and filling the disk would leave the record no room. Without that layout, set torq.snapshots.enable = false.";
+    } {
+      # `apply --ask` (ADR-069): torqcli's commit has no other way, and the broker uses only a plain name (torq-wire's
+      # `config_name_ok`), so either wrong would refuse every commit after the password instead of here.
+      assertion = cfg.evaluateCommand != "" && builtins.match "[A-Za-z0-9_][A-Za-z0-9_-]{0,63}" cfg.configName != null;
+      message = "torq.broker: evaluateCommand must not be empty, and configName must be a plain name (letters, digits, - and _, not starting with -, at most 64): torqcli's commit asks the broker to evaluate it (ADR-069).";
     }] (lib.mkIf cfg.guardEtcNixos [{
       # With a mutable /etc overlay, moving the old file aside leaves a whiteout that hides the stub.
       assertion = !(config.system.etc.overlay.enable or false);

@@ -272,6 +272,10 @@ pub struct Evaluated {
     pub ssh: SshFacts,
     /// Whether the configuration reads the tree's files (`configDir`).
     pub reads_tree: bool,
+    /// SSH as the configuration before the change has it, where the broker read it with the change's evaluation
+    /// (ADR-069: SSH on after it). None: not read there (torqcli's own check reads it itself, as ever).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_before: Option<SshFacts>,
 }
 
 /// `commit check`'s result, kept with the candidate it checked: a `commit` of exactly those changes
@@ -2155,13 +2159,20 @@ impl<'a> Session<'a> {
             }
             let mut read = String::new();
             if ssh_relevant {
-                read.push_str(&ssh_review(m, || ssh_before(m, &cache, &base), &found.ssh, "committed", &ui)?);
+                // SSH before the change, as the broker read it with the change (ADR-069); a stand-in that did not: read here.
+                let before = || match found.ssh_before.clone() {
+                    Some(b) => Ok(b),
+                    None => ssh_before(m, &cache, &base),
+                };
+                read.push_str(&ssh_review(m, before, &found.ssh, "committed", &ui)?);
             }
             read.push_str(&warned_lines(&ui, &found.warnings));
             after = Some(found.ssh.clone());
             match &asks {
                 Some(why) if !read.trim().is_empty() => {
-                    let stop = m.ask(&format!("{read}{} ", ui.line("", &format!("{why} Commit?")))).go_on("committed")?;
+                    // The broker waits this long for the answer, its lock held (ADR-069): said with the question.
+                    let within = torq_wire::socket::ANSWER_SECONDS / 60;
+                    let stop = m.ask(&format!("{read}{} ", ui.line("", &format!("{why} Commit? (answer within {within} minutes)")))).go_on("committed")?;
                     let yes = stop.is_none();
                     declined = stop;
                     Ok(yes)
@@ -3032,7 +3043,7 @@ mod tests {
             let passwords = has("nixos/services.json", &|v| v.pointer("/openssh/settings/PasswordAuthentication") == yes);
             let state = self.ssh_state.map_or(Ssh { on: old || nixos, passwords }, |s| s.1);
             let paths: Vec<&String> = files.iter().map(|(p, _)| p).collect();
-            Ok(Evaluated { warnings: self.warnings.clone(), ssh: SshFacts { state, admits: serde_json::json!({ "when": "after", "files": paths }) }, reads_tree: true })
+            Ok(Evaluated { warnings: self.warnings.clone(), ssh: SshFacts { state, admits: serde_json::json!({ "when": "after", "files": paths }) }, reads_tree: true, ssh_before: None })
         }
         /// SSH before the change: off, unless a test says.
         fn ssh_at(&self, _base: &str) -> Result<SshFacts> {

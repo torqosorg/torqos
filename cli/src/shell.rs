@@ -54,13 +54,16 @@ impl Real<'_> {
         }
         let asking = review.is_some();
         // What the review could not accept (or the evaluation's failure), said as the commit's error.
-        let mut failed: Option<anyhow::Error> = None;
+        let (mut failed, mut said_yes): (Option<anyhow::Error>, bool) = (None, false);
         let mut reviewed = review.map(|review| {
             move |v: &serde_json::Value| -> std::result::Result<bool, anyhow::Error> { crate::findings(v).and_then(|found| review(found.as_ref())) }
         });
         let mut asker = |v: &serde_json::Value| -> bool {
             match reviewed.as_mut().map(|r| r(v)) {
-                Some(Ok(yes)) => yes,
+                Some(Ok(yes)) => {
+                    said_yes = yes;
+                    yes
+                }
                 Some(Err(e)) => {
                     failed = Some(e);
                     false
@@ -80,6 +83,11 @@ impl Real<'_> {
             return Err(e);
         }
         match outcome.and_then(|o| done(o, "commit")) {
+            // Yes, but the broker had stopped waiting (ADR-069: two minutes): it declined it, and says why not.
+            Ok(e) if e["kind"] == "declined" && said_yes => bail!(
+                "not committed: the answer came after the {} minutes the broker waits for it; nothing was changed, and your change is kept (commit again)",
+                torq_wire::socket::ANSWER_SECONDS / 60
+            ),
             Ok(e) if e["kind"] == "declined" => Ok(None),
             Ok(applied) => applied["seq"].as_u64().context("the broker did not say which change it applied").map(Some),
             // The answer was lost, or unclear: the ledger says whether the change was made. (A

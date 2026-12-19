@@ -469,7 +469,7 @@ fn ssh_facts(v: &serde_json::Value) -> session::SshFacts {
 fn evaluate(copy: &Path, log: &Path, live: bool) -> Result<session::Evaluated> {
     let what = EVALUATE_NIX;
     let (v, stderr) = eval_config(copy, what, log, live, true)?;
-    Ok(session::Evaluated { warnings: nixerr::warnings(&stderr), ssh: ssh_facts(&v["ssh"]), reads_tree: v["readsTree"] == true })
+    Ok(session::Evaluated { warnings: nixerr::warnings(&stderr), ssh: ssh_facts(&v["ssh"]), reads_tree: v["readsTree"] == true, ssh_before: None })
 }
 
 /// What the broker's one evaluation found (`apply --ask`, ADR-069), read as torqcli's own is: None, nothing was evaluated
@@ -488,7 +488,8 @@ pub(crate) fn findings(v: &serde_json::Value) -> Result<Option<session::Evaluate
         let why = history::one_line(&last_error(stderr.as_bytes()), 300);
         return Err(NotValid { why, outside: nixerr::outside(code, stderr) }.into());
     }
-    Ok(Some(session::Evaluated { warnings: nixerr::warnings(stderr), ssh: ssh_facts(&v["ssh"]), reads_tree: v["readsTree"] == true }))
+    let ssh_before = v.get("sshBefore").filter(|b| !b.is_null()).map(ssh_facts);
+    Ok(Some(session::Evaluated { warnings: nixerr::warnings(stderr), ssh: ssh_facts(&v["ssh"]), reads_tree: v["readsTree"] == true, ssh_before }))
 }
 
 /// SSH as the configuration in `copy` has it (the state before a change), evaluated.

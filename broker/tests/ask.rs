@@ -286,3 +286,50 @@ fn the_command_asks_on_its_output_and_reads_its_input() {
     assert_eq!(entry["kind"], "declined", "{text}");
     assert!(out.status.success(), "a no is an answer, not a failure: {}", String::from_utf8_lossy(&out.stderr));
 }
+
+/// SSH on after the change: SSH before it is read by the broker too, before the question — evaluated the first time, and
+/// kept from the commit `apply --ask` landed after that, so the person's two minutes are not spent evaluating.
+#[test]
+fn ssh_before_is_read_before_the_question_and_kept() {
+    let evaluate = r#"case {apply} in *drv*) printf '%s\n' '{"drv":"DRV","readsTree":true,"ssh":{"on":true,"passwords":false,"admits":"after"}}';; *) printf '%s\n' '{"on":true,"passwords":true,"admits":"before"}';; esac"#;
+    let m = Machine::new(evaluate);
+    let first = m.b.repo.head().unwrap();
+    let seq = m.propose(NIGHT_LIGHT);
+    let mut seen = Vec::new();
+    m.b.apply_ask(seq, "casey", false, None, &mut |f| {
+        seen.push(f.clone());
+        Ok(true)
+    })
+    .unwrap();
+    assert_eq!(seen[0]["sshBefore"], serde_json::json!({ "on": true, "passwords": true, "admits": "before" }));
+    let evaluated = |log: &str| log.lines().filter(|l| l.starts_with("evaluate ")).map(String::from).collect::<Vec<_>>();
+    let root = m.b.repo.root().display().to_string();
+    let landed = m.b.repo.head().unwrap();
+    assert_eq!(evaluated(&m.log()), [format!("evaluate git+file://{root}?rev={landed}"), format!("evaluate git+file://{root}?rev={first}")], "the change, then SSH before it");
+    // The next commit: SSH before it is the last one's after, kept; one evaluation.
+    let d = m.dir.path().join("theme.diff");
+    fs::write(&d, "--- a/users/casey.nix\n+++ b/users/casey.nix\n@@ -1 +1 @@\n-{ theme = \"dark\"; }\n+{ theme = \"light\"; }\n").unwrap();
+    let seq = m.b.propose_on(Some(&landed), &d, "theme", Actor::User, false).unwrap().body.seq;
+    m.b.apply_ask(seq, "casey", false, None, &mut |f| {
+        seen.push(f.clone());
+        Ok(true)
+    })
+    .unwrap();
+    assert_eq!(seen[1]["sshBefore"]["admits"], "after", "the last commit's SSH, as it was evaluated");
+    assert_eq!(evaluated(&m.log()).len(), 3, "{}", m.log());
+    let a = m.last();
+    assert_eq!(a.body.data["derivation"].as_str(), Some(m.drv.to_str().unwrap()), "what was built, on the record");
+}
+
+/// A build command that does not name the system's installable (a machine's own, a test's) builds what it builds: the
+/// derivation is not put in its place, and the record says nothing of one.
+#[test]
+fn a_derivation_is_on_the_record_only_where_it_was_built() {
+    let m = Machine::new(EVALUATES);
+    let store = m.drv.parent().unwrap().to_path_buf();
+    let b = Broker::new(m.b.repo.root(), m.dir.path().join("state"), "true").with_evaluate(EVALUATES.replace("DRV", m.drv.to_str().unwrap()), "torq", &store);
+    let seq = m.propose(NIGHT_LIGHT);
+    let a = b.apply_ask(seq, "casey", false, None, &mut |_| Ok(true)).unwrap();
+    assert_eq!(a.body.kind, "applied");
+    assert!(a.body.data.get("derivation").is_none(), "{}", a.body.data);
+}
