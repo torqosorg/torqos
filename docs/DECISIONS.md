@@ -4723,3 +4723,35 @@ content at the next), and a proposal must be judged on what it does, not on what
   take that trust sets `torq.binaryCache.enable = false`. If Cachix goes away or the cache is emptied, machines
   compile, as before. `checks.binary-cache` shows the image and a machine trust exactly that key beside NixOS's, and
   that turning it off leaves NixOS's alone.
+
+## ADR-069 — A commit is evaluated once, by the broker, after the password
+- **Context:** a person's `commit` evaluated the configuration twice: torqcli, as the person, to show what the
+  change does (SSH, NixOS's warnings, whether the configuration reads the tree) before asking; then the broker's
+  `nix build` of the flake, as root, which evaluates it all again. About 20 s each on the check host, a minute or
+  more on a hard disk (KNOWN-GAPS 6zzzg). Building what torqcli evaluated is not an answer: an administrator could
+  hand the broker a system other than the one the ledger records (ADR-035: root, not silently). Nor is building what
+  the checker (`torq-check`, ADR-056) evaluated: its word would choose what root runs. The owner chose (2026-12-19)
+  to have the password asked before the warnings rather than evaluate twice.
+- **Decision:** the broker evaluates once, as root, after the password, and builds exactly what it evaluated.
+  1. `commit` in torqcli evaluates nothing. It shows the change (`show | compare`) and asks, as before; the person
+     types their password (or approves in the desktop's dialog).
+  2. **`apply <seq> --prepare`** (gated as `apply`): every check `apply` makes, then the commit itself made as a git
+     object, its parent HEAD and its message the one `apply` writes, under `refs/torq/prepared/<seq>`, not on the
+     branch; then one `nix eval` of that commit (`git+file://…?rev=…`) as root: its toplevel's derivation, SSH as it
+     will be, whether it reads the tree, NixOS's warnings. The derivation is kept from garbage collection. Recorded in
+     the broker's state, with HEAD and the ledger's length then, the caller's uid, an expiry (10 minutes) and the hash of
+     a one-time token returned to the caller with what was found.
+  3. torqcli shows what was found (the SSH review, the warnings, a configuration that does not read its tree is
+     refused) and asks only if there is something to read; then **`apply <seq> --prepared`** with the token, no second
+     password: the same uid, the token, not expired, and HEAD, the ledger's length and the proposal's tree still as
+     prepared. Then the branch moves to the prepared commit and the system built is that derivation (`nix build
+     <drv>^*`): no evaluation. Anything else ends in a refusal or, where the state moved on, the old path (evaluate
+     and build the flake), never in building something not evaluated from that commit.
+  4. Unchanged: `commit check` (evaluates as the person, by request), `commit at`, an agent's proposal and its
+     checker, `request system apply`, `commit confirmed`'s timer.
+- **Consequences:** one evaluation for a commit, and it is root's own, after authentication, as before. The person sees
+  the warnings after typing the password, and a no then stops before anything is committed (the prepared commit is
+  dropped). New: a one-time token stands for the password for one prepared change, for its caller, for minutes; and
+  the broker's state holds a prepared commit and a derivation for that long. Tests: the broker's (prepare and go,
+  refused with another uid, a wrong or used token, after expiry, after HEAD or the ledger moved; built from the
+  derivation, not the flake), torqcli's (one evaluation; the question after it), and the trust loop in a VM.
