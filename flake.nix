@@ -177,6 +177,24 @@
           assert evaluates null;
           assert !(evaluates 0);
           pkgs.runCommand "torq-boot-menu" { } "touch $out";
+        # TorqOS's binary cache (ADR-068): the image, and a machine made from it, take TorqOS's programs from it, signed
+        # by its one key, beside cache.nixos.org; `torq.binaryCache.enable = false` takes it away and leaves NixOS's.
+        binary-cache = let
+          system = pkgs.stdenv.hostPlatform.system;
+          cache = "https://torqos.cachix.org";
+          key = "torqos.cachix.org-1:E8J/iNLRCxph8W6v5tazHRd6pfEfdTibdIij8kgy+bU=";
+          nixos = "https://cache.nixos.org/";
+          settings = c: c.config.nix.settings;
+          image = settings self.nixosConfigurations."image-${system}";
+          machine = settings (self.lib.mkSystem { inherit system; modules = [ ./hosts/dev-vm ]; });
+          off = settings (self.lib.mkSystem { inherit system; modules = [ ./hosts/dev-vm { torq.binaryCache.enable = false; } ]; });
+          has = s: builtins.elem cache s.substituters && builtins.elem key s.trusted-public-keys && builtins.elem nixos s.substituters;
+          torqKeys = s: builtins.filter (k: lib.hasPrefix "torqos." k) s.trusted-public-keys;
+        in
+          assert has image && has machine;
+          assert torqKeys image == [ key ];
+          assert !(builtins.elem cache off.substituters) && torqKeys off == [ ] && builtins.elem nixos off.substituters;
+          pkgs.runCommand "torq-binary-cache" { } "touch $out";
         # torq-wire's own tests (ADR-044): the bytes on the socket, pinned. The ledger's fixtures are the broker's tests.
         wire = pkgs.rustPlatform.buildRustPackage {
           pname = "torq-wire";

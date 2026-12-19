@@ -352,9 +352,9 @@ the acceptance tests, each a VM test.
 
 ## After 0.5.0 (the owner, 2026-12-18: deferred, the release does not wait for them)
 
-- [ ] **A binary cache for TorqOS's own packages**, so a machine downloads torqcli, the broker, TorqOS Settings and
+- [x] **A binary cache for TorqOS's own packages** (ADR-068, built 2026-12-19: `torqos.cachix.org`, pushed by the release), so a machine downloads torqcli, the broker, TorqOS Settings and
       the rest, signed, instead of compiling them on every update (KNOWN-GAPS 6zzzg; amends ADR-039, which
-      deferred it). Where it lives is the owner's to decide.
+      deferred it). A machine trusts it from the first release that carries it.
 - [ ] **A commit evaluates the configuration once**, not in torqcli and again in the broker (KNOWN-GAPS 6zzzg).
 
 ## After 0.3.0: in the next cycle
