@@ -8,8 +8,8 @@ and the installer's other ways (ROADMAP M3.5).
 
 ## From download to a running machine
 
-1. **The project builds a release** (ADR-028): the images (`torqos-<arch>.qcow2`,
-   `torqos-<arch>.vmdk.gz`, and the installer `torqos-<arch>.iso`; x86_64 only since v0.3.0), their checksums (`SHA256SUMS`), and a signature of that
+1. **The project builds a release** (ADR-028): the images (`torqos-<version>-<arch>.qcow2`,
+   `torqos-<version>-<arch>.vmdk.gz`, and the installer `torqos-<version>-<arch>.iso`; x86_64 only since v0.3.0), their checksums (`SHA256SUMS`), and a signature of that
    file made with the TorqOS release key (`SHA256SUMS.sig`), with the key (`allowed_signers`).
    Plain files on the release page of `torqosorg/torqos-releases`: no service.
 2. **Someone downloads and (optionally) checks it**, with OpenSSH and coreutils:
@@ -60,13 +60,13 @@ and the installer's other ways (ROADMAP M3.5).
 The image is one EFI disk; first-boot setup is on its console (give the VM a display). The disk is
 small (about 6 GB): give the VM a bigger one, and the root file system grows to fill it at boot.
 
-- **UTM, QEMU, Proxmox:** `torqos-x86_64-linux.qcow2` (`nix build .#image`), as it is, UEFI firmware.
-- **VMware ESXi** (x86_64): `torqos-x86_64-linux.vmdk` (a release has it gzipped: `gunzip` it first;
+- **UTM, QEMU, Proxmox:** `torqos-<version>-x86_64-linux.qcow2` from a release (`nix build .#image` makes it as `torqos-x86_64-linux.qcow2`), as it is, UEFI firmware.
+- **VMware ESXi** (x86_64): `torqos-<version>-x86_64-linux.vmdk` (a release has it gzipped: `gunzip` it first;
   or `nix build .#image-vmdk`, or the `image` workflow's artifact), a sparse VMDK, which ESXi copies
   into a disk of its own:
   1. Upload it to a datastore (Storage → Datastore browser → Upload).
   2. In the ESXi shell (SSH to the host), in that datastore's folder:
-     `vmkfstools -i torqos-x86_64-linux.vmdk torqos.vmdk -d thin`, then delete the upload.
+     `vmkfstools -i torqos-<version>-x86_64-linux.vmdk torqos.vmdk -d thin`, then delete the upload.
   3. Create a VM: guest OS Linux, "Other Linux (64-bit)" (the newest kernel offered); remove the
      new disk it proposes and add an existing one, `torqos.vmdk`, growing it to the size wanted;
      VM Options → Boot Options → firmware **EFI**, Secure Boot off (ROADMAP: later). Any of ESXi's
@@ -77,11 +77,11 @@ small (about 6 GB): give the VM a bigger one, and the root file system grows to 
 
 ### Real hardware: the ISO installer (ADR-031)
 
-`torqos-<arch>.iso` (`nix build .#iso`) puts the same image on a real machine's disk. It starts on
+`torqos-<version>-<arch>.iso` (`nix build .#iso` makes it as `torqos-<arch>.iso`) puts the same image on a real machine's disk. It starts on
 UEFI machines only, as the image does (turn off Secure Boot: ROADMAP, later).
 
 1. Write it to a USB stick of 2 GB or more, as it is — it is not a file to copy onto the stick:
-   `sudo dd if=torqos-x86_64-linux.iso of=/dev/sdX bs=4M conv=fsync` on Linux (or any tool that
+   `sudo dd if=torqos-<version>-x86_64-linux.iso of=/dev/sdX bs=4M conv=fsync` on Linux (or any tool that
    writes a disk image raw: balenaEtcher, Rufus in DD mode). Everything on the stick is erased.
 2. Start the machine from the stick (its firmware's boot menu). The console shows the installer: no
    login, nothing listening.

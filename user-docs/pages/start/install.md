@@ -10,9 +10,9 @@ Get the image for your platform from the
 
 | File | For |
 |---|---|
-| `torqos-x86_64-linux.qcow2` | QEMU/KVM, Proxmox VE, libvirt |
-| `torqos-x86_64-linux.vmdk.gz` | VMware ESXi: `gunzip` it first |
-| `torqos-x86_64-linux.iso` | A real machine: the installer, written to a USB stick |
+| `torqos-<version>-x86_64-linux.qcow2` | QEMU/KVM, Proxmox VE, libvirt |
+| `torqos-<version>-x86_64-linux.vmdk.gz` | VMware ESXi: `gunzip` it first |
+| `torqos-<version>-x86_64-linux.iso` | A real machine: the installer, written to a USB stick |
 
 TorqOS is built and tested for x86_64 only. The `v0.3.x` releases have no aarch64 images (earlier
 releases do, but they are older and are not tested now).
@@ -54,12 +54,12 @@ The image is a single EFI disk. Whatever your hypervisor:
 
 === "QEMU / KVM / libvirt"
 
-    Use `torqos-x86_64-linux.qcow2` as the VM's disk, with UEFI firmware. With libvirt, for example:
+    Use `torqos-<version>-x86_64-linux.qcow2` as the VM's disk, with UEFI firmware. With libvirt, for example:
 
     ```sh
-    qemu-img resize torqos-x86_64-linux.qcow2 20G
+    qemu-img resize torqos-<version>-x86_64-linux.qcow2 20G
     virt-install --name torqos --import --boot uefi \
-      --disk torqos-x86_64-linux.qcow2 --osinfo linux2022 \
+      --disk torqos-<version>-x86_64-linux.qcow2 --osinfo linux2022 \
       --memory 4096 --vcpus 2 --graphics vnc
     ```
 
@@ -69,7 +69,7 @@ The image is a single EFI disk. Whatever your hypervisor:
        add an EFI disk with **pre-enrolled keys**, untick that option (it turns on Secure Boot).
     2. Copy the qcow2 to the Proxmox host and import it as the VM's disk:
        ```sh
-       qm disk import <vmid> torqos-x86_64-linux.qcow2 <storage>
+       qm disk import <vmid> torqos-<version>-x86_64-linux.qcow2 <storage>
        ```
     3. In the VM's **Hardware**, attach the imported disk, resize it if you want more space, and
        make it first in **Options → Boot Order**.
@@ -79,10 +79,10 @@ The image is a single EFI disk. Whatever your hypervisor:
 
     The ISO starts on UEFI machines only, with Secure Boot off.
 
-    1. Write `torqos-x86_64-linux.iso` to a USB stick of 2 GB or more, as it is (not by copying the
+    1. Write `torqos-<version>-x86_64-linux.iso` to a USB stick of 2 GB or more, as it is (not by copying the
        file onto the stick). On Linux:
        ```sh
-       sudo dd if=torqos-x86_64-linux.iso of=/dev/sdX bs=4M conv=fsync
+       sudo dd if=torqos-<version>-x86_64-linux.iso of=/dev/sdX bs=4M conv=fsync
        ```
        Check the device name first: everything on the stick is erased. Other tools that write a
        disk image raw (balenaEtcher, Rufus in DD mode) work too.
@@ -102,12 +102,12 @@ The image is a single EFI disk. Whatever your hypervisor:
 
 === "VMware ESXi"
 
-    1. `gunzip torqos-x86_64-linux.vmdk.gz`, then upload the `.vmdk` to a datastore
+    1. `gunzip torqos-<version>-x86_64-linux.vmdk.gz`, then upload the `.vmdk` to a datastore
        (**Storage → Datastore browser → Upload**).
     2. In the ESXi shell (SSH to the host), in that datastore's folder, copy it into a disk of its
        own and delete the upload:
        ```sh
-       vmkfstools -i torqos-x86_64-linux.vmdk torqos.vmdk -d thin
+       vmkfstools -i torqos-<version>-x86_64-linux.vmdk torqos.vmdk -d thin
        ```
     3. Create a VM: guest OS **Linux**, **Other Linux (64-bit)** (the newest kernel offered).
        Remove the new disk it proposes and add an existing disk, `torqos.vmdk`, growing it to the

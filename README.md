@@ -154,9 +154,11 @@ TorqOS is installed from an image: download it, check it, boot it, answer a few 
 
 | File | For |
 |---|---|
-| `torqos-x86_64-linux.qcow2` | QEMU/KVM, Proxmox VE, libvirt (x86_64) |
-| `torqos-x86_64-linux.vmdk.gz` | VMware ESXi (x86_64); `gunzip` it first |
-| `torqos-x86_64-linux.iso` | A real machine: the installer, written to a USB stick as it is (from `v0.2.0`) |
+| `torqos-<version>-x86_64-linux.qcow2` | QEMU/KVM, Proxmox VE, libvirt (x86_64) |
+| `torqos-<version>-x86_64-linux.vmdk.gz` | VMware ESXi (x86_64); `gunzip` it first |
+| `torqos-<version>-x86_64-linux.iso` | A real machine: the installer, written to a USB stick as it is (from `v0.2.0`) |
+
+Releases before 0.5.1 name them without the version (`torqos-x86_64-linux.iso`).
 
 x86_64 only while TorqOS is in development. There are no aarch64 downloads for v0.3.x (v0.2.0 and
 earlier have them); nothing builds or tests aarch64 now, and aarch64 images are planned to return
