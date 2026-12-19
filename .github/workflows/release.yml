@@ -77,6 +77,11 @@ jobs:
       - name: Checksums, signed
         run: |
           cd files
+          # Each file named for its release (torqos-0.5.1-x86_64-linux.iso): a download says what it is. The images are
+          # built as torqos-<arch>.<ext>; the version is the tag's, pre-release included (0.6.0-rc1).
+          v=${TAG#v}
+          for f in torqos-*-linux.*; do mv -n -- "$f" "torqos-$v-${f#torqos-}"; done
+          ls "torqos-$v-x86_64-linux.qcow2" "torqos-$v-x86_64-linux.vmdk" "torqos-$v-x86_64-linux.iso"
           for f in *.vmdk; do gzip -9n "$f"; done
           # A release file is at most 2 GiB (GitHub): said here, by name, not as a failed upload. The
           # ISO (about 1.9 GiB, ADR-031) is the one near it.
@@ -146,9 +151,9 @@ jobs:
           TorqOS $TAG.
 
           **Images** (how to run them: docs/INSTALL.md, "Running it"):
-          - \`torqos-<arch>.qcow2\`: UTM, QEMU, Proxmox, as it is.
-          - \`torqos-<arch>.vmdk.gz\`: VMware ESXi; \`gunzip\` it first.
-          - \`torqos-<arch>.iso\`: the installer, for a real machine's disk: write it to a USB stick as it is (docs/INSTALL.md).
+          - \`torqos-<version>-<arch>.qcow2\`: UTM, QEMU, Proxmox, as it is.
+          - \`torqos-<version>-<arch>.vmdk.gz\`: VMware ESXi; \`gunzip\` it first.
+          - \`torqos-<version>-<arch>.iso\`: the installer, for a real machine's disk: write it to a USB stick as it is (docs/INSTALL.md).
 
           **Check a download** (OpenSSH, nothing to install):
           \`\`\`

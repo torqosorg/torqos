@@ -39,7 +39,7 @@ is given on first boot.
 
 ### 2. Install TorqOS from a release image
 
-Follow `docs/INSTALL.md`: download `torqos-x86_64-linux.vmdk.gz` from the release, check its
+Follow `docs/INSTALL.md`: download `torqos-<version>-x86_64-linux.vmdk.gz` from the release, check its
 signed checksum, `gunzip` it, attach it as the VM's disk and boot. First-boot setup asks at the
 console for the host name, time zone, the owner's account and password, and how to log in
 remotely; that becomes change #1 in the ledger. No default password ships.
