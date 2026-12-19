@@ -133,7 +133,8 @@ Released so far: `v0.1.0` to `v0.3.2` (v0.3.2 on 2026-11-09), `v0.4.0-rc1` as a 
 **desktop** (the COSMIC line) and **secrets** (ADR-052 steps 1 to 3, command line only); `v0.5.0` (2026-12-19), the
 first release after releases were parked (2026-11-12 to 2026-12-18): everything below that was on `main` then; and
 `v0.5.1` (2026-12-19): the binary cache of TorqOS's own programs (ADR-068) and each release file named with its version. One
-evaluation per commit comes after (ROADMAP "After 0.5.0", KNOWN-GAPS 6zzzg). Nothing is released until its tag's
+evaluation per commit (ADR-069: the password first, then the broker evaluates once and torqcli shows what it found) is built
+after them, unreleased (ROADMAP "After 0.5.0", KNOWN-GAPS 6zzzg). Nothing is released until its tag's
 workflow has published it.
 
 Released in 0.5.0 (on `main` before it, unreleased until then): the agents work (ADR-051 as amended by ADR-055: one agent account per person,
