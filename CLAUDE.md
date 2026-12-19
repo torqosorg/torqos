@@ -132,7 +132,7 @@ virtualisation). Without it QEMU falls back to TCG and they take minutes.
 Released so far: `v0.1.0` to `v0.3.2` (v0.3.2 on 2026-11-09), and `v0.4.0-rc1` as a pre-release
 (2026-11-11): the **desktop** (the COSMIC line) and **secrets** (ADR-052 steps 1 to 3, command line
 only). No `rc2` tag exists. Releases were parked by the owner from 2026-11-12 to 2026-12-18; on 2026-12-18 the
-owner asked for 0.5.0 (the source says 0.5.0 since then). Nothing is released until its tag's workflow has published it.
+owner asked for 0.5.0, released 2026-12-19 (the source says 0.5.1 since then: the binary cache, ADR-068, and the version in the release files' names). Nothing is released until its tag's workflow has published it.
 A binary cache of TorqOS's own packages and one evaluation per commit come after 0.5.0 (the owner, 2026-12-18:
 deferred, not a hold; ROADMAP "After 0.5.0", KNOWN-GAPS 6zzzg).
 
