@@ -127,16 +127,16 @@ sudo torq-broker log && sudo torq-broker verify && sudo torq-broker status
 The VM tests need `/dev/kvm` to be quick; the check host has it (ESXi exposes nested
 virtualisation). Without it QEMU falls back to TCG and they take minutes.
 
-## Current milestone: after 0.4.0-rc1 (2026-11-14)
+## Current milestone: after 0.5.0 (2026-12-19)
 
-Released so far: `v0.1.0` to `v0.3.2` (v0.3.2 on 2026-11-09), and `v0.4.0-rc1` as a pre-release
-(2026-11-11): the **desktop** (the COSMIC line) and **secrets** (ADR-052 steps 1 to 3, command line
-only). No `rc2` tag exists. Releases were parked by the owner from 2026-11-12 to 2026-12-18; on 2026-12-18 the
-owner asked for 0.5.0 (the source says 0.5.0 since then). Nothing is released until its tag's workflow has published it.
-A binary cache of TorqOS's own packages and one evaluation per commit come after 0.5.0 (the owner, 2026-12-18:
-deferred, not a hold; ROADMAP "After 0.5.0", KNOWN-GAPS 6zzzg).
+Released so far: `v0.1.0` to `v0.3.2` (v0.3.2 on 2026-11-09), `v0.4.0-rc1` as a pre-release (2026-11-11): the
+**desktop** (the COSMIC line) and **secrets** (ADR-052 steps 1 to 3, command line only); `v0.5.0` (2026-12-19), the
+first release after releases were parked (2026-11-12 to 2026-12-18): everything below that was on `main` then; and
+`v0.5.1` is next (this source says 0.5.1): the binary cache of TorqOS's own programs (ADR-068) and each release file named with its version. One
+evaluation per commit comes after (ROADMAP "After 0.5.0", KNOWN-GAPS 6zzzg). Nothing is released until its tag's
+workflow has published it.
 
-On `main` and not released: the agents work (ADR-051 as amended by ADR-055: one agent account per person,
+Released in 0.5.0 (on `main` before it, unreleased until then): the agents work (ADR-051 as amended by ADR-055: one agent account per person,
 `torq-agent-<person>`, its service, applet and window, `torq-mcp`), secrets steps
 1 to 5 including the approval flow (ADR-052 step 4: waiting uses, grants, `secret-grant --replace`, the
 panel applet's dialog, and the Secrets page in TorqOS Settings), and several polish rounds
@@ -214,7 +214,7 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
 
 ## Current status (read this first), 2026-11-14
 
-- **What is released:** `v0.1.0` to `v0.3.2`, and `v0.4.0-rc1` as a pre-release (2026-11-11), x86_64
+- **What is released:** `v0.1.0` to `v0.3.2`, `v0.4.0-rc1` as a pre-release (2026-11-11), `v0.5.0` (2026-12-19), x86_64
   only (images: qcow2, VMDK; the ISO installer since v0.2.0). No aarch64 downloads exist for 0.3.x,
   and nothing builds or tests aarch64. Releases: see the milestone above.
 - **What `main` holds beyond rc1:** the agents work, secrets steps 4 and 5 and several polish rounds
