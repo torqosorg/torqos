@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "torq-agent"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "landlock",
@@ -268,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "torq-wire"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "rustix",
  "serde",
