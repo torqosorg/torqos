@@ -1,0 +1,53 @@
+# TorqOS's own programs, built and pushed to its binary cache (ADR-068): torqcli, the broker, the agent's
+# service, the secrets daemon, the model proxy and TorqOS Settings, which nothing in cache.nixos.org holds, so a
+# machine downloads them instead of compiling them. Run by the release (after its tests and images pass,
+# before it publishes) and by hand for a tag already released (`gh workflow run cache.yml -f ref=v0.5.0`).
+# Secret: CACHIX_AUTH_TOKEN, a token that may write the torqos cache on cachix.org.
+name: cache
+
+on:
+  workflow_call:
+    secrets:
+      CACHIX_AUTH_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "The release tag to build and push (v0.5.0)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      # By hand, only a release's tag: what the cache holds is what was released.
+      - name: A release tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          [[ $REF =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::$REF is not a release tag"; exit 1; }
+          git fetch -q --depth=1 origin "refs/tags/$REF:refs/tags/$REF"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$REF^{commit}")"
+
+      - uses: cachix/install-nix-action@v31
+
+      # Pushes what this job builds and nothing else (cache.nixos.org's paths are left out by cachix itself).
+      - uses: cachix/cachix-action@v16
+        with:
+          name: torqos
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+      - name: Build TorqOS's own programs
+        run: |
+          for p in torq torq-broker torq-agent torq-secrets torq-model-proxy torq-settings; do
+            nix build -L --no-link ".#packages.x86_64-linux.$p"
+          done

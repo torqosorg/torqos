@@ -4700,3 +4700,26 @@ content at the next), and a proposal must be judged on what it does, not on what
   counter (bumped on New/Select/Delete-of-current/Forget), and windows learn which conversation is current from
   `Event::Sessions` (a switch and a delete move the counter alike). One extra model request is recorded per new
   conversation (~24 output tokens), the question it repeats included.
+
+## ADR-068 — TorqOS's own programs from a binary cache (amends ADR-023 and ADR-039)
+- **Context:** ADR-023 had each machine build TorqOS's own pieces "in minutes", and ADR-039 deferred a cache of
+  them until there were users. By 0.5.0 those pieces are six Rust programs (torqcli, the broker, the agent's
+  service, the secrets daemon, the model proxy, TorqOS Settings), and on the owner's 2017 iMac a commit on the
+  0.4.0 ISO took 12, then over 20 minutes (KNOWN-GAPS 6zzzg). The owner asked for a free cache (2026-12-18).
+- **Decision:** a public Cachix cache, `torqos.cachix.org`, on Cachix's free plan for open source (5 GB; the least
+  recently used paths are dropped when it is full), in the owner's account, which runs no service of TorqOS's own.
+  - **What goes in:** the release workflow builds those six packages and pushes them (`.github/workflows/cache.yml`)
+    after its tests and images pass and before it publishes, so a machine is never told of a release whose programs
+    are not there. By hand for a tag already out: `gh workflow run cache.yml -f ref=v0.5.0`. Only what that job
+    builds is pushed; cachix leaves out what cache.nixos.org holds. The releases repository's copy builds the same
+    store paths (checked for v0.5.0), so what is pushed is what machines ask for.
+  - **What machines do:** `torq.binaryCache.enable`, true by default, adds the cache and its one key beside
+    cache.nixos.org's (`modules/base.nix`). False: the machine compiles them, as before.
+  - Secret: `CACHIX_AUTH_TOKEN` in torqosorg/torqos.
+- **Consequences:** a second signing key every machine trusts for *any* store path, as it trusts cache.nixos.org's:
+  whoever holds the cache's key (Cachix, which signs for the cache) or a token that may write it could serve a
+  machine a program of their choosing. That is a wider trust than before, taken on purpose; the release key
+  (ADR-028) still decides which source a machine follows, not which binaries it accepts. A machine that will not
+  take that trust sets `torq.binaryCache.enable = false`. If Cachix goes away or the cache is emptied, machines
+  compile, as before. `checks.binary-cache` shows the image and a machine trust exactly that key beside NixOS's, and
+  that turning it off leaves NixOS's alone.

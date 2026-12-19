@@ -50,8 +50,15 @@ jobs:
     needs: version
     uses: ./.github/workflows/image.yml
 
-  publish:
+  # TorqOS's own programs into its binary cache (ADR-068), before machines are told of the release.
+  cache:
     needs: [test, image]
+    uses: ./.github/workflows/cache.yml
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+  publish:
+    needs: [test, image, cache]
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.ref_name }}

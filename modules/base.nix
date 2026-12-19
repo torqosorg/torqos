@@ -11,6 +11,15 @@ in
     description = "Primary (owner) user account of this machine. None only in the image, before first-boot setup creates it (modules/setup.nix).";
   };
 
+  # TorqOS's own programs from its binary cache (ADR-068): torqcli, the broker, TorqOS Settings and the rest,
+  # built by the release and signed by the cache's key, downloaded instead of compiled on the machine. Trusting
+  # it trusts that key for any store path, as cache.nixos.org's is trusted; false: the machine builds them itself.
+  options.torq.binaryCache.enable = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = "Take TorqOS's own programs from TorqOS's binary cache (torqos.cachix.org, ADR-068), beside cache.nixos.org. False: they are compiled on this machine.";
+  };
+
   config = {
     assertions = [
       {
@@ -46,6 +55,10 @@ in
       # During a build, collect garbage when less than 1 GiB is free, until 5 GiB is.
       min-free = lib.mkDefault (1024 * 1024 * 1024);
       max-free = lib.mkDefault (5 * 1024 * 1024 * 1024);
+
+      # Beside cache.nixos.org (NixOS's default, kept): TorqOS's cache and the one key it signs with.
+      substituters = lib.mkIf cfg.binaryCache.enable [ "https://torqos.cachix.org" ];
+      trusted-public-keys = lib.mkIf cfg.binaryCache.enable [ "torqos.cachix.org-1:E8J/iNLRCxph8W6v5tazHRd6pfEfdTibdIij8kgy+bU=" ];
     };
 
     # The store must not fill the disk. Collecting old generations does not weaken undo: a broker

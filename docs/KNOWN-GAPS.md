@@ -2569,3 +2569,7 @@ Its §5 lists claims without a test.
      (the broker evaluates once and torqcli shows its result before the password): a change to the broker, so it
      gets an independent reader.
    **Deferred past 0.5.0** (the owner, 2026-12-18: first a hold, then released without waiting for them): 0.5.0 still has both.
+   **The cache, 2026-12-19 (ADR-068):** `torqos.cachix.org`, filled by each release (`cache.yml`) and trusted by a
+   machine from the first release that carries `torq.binaryCache.enable`; a 0.5.0 machine trusts it only after it
+   updates to that release (compiling once more on the way). Not yet seen on a machine: that a commit then downloads
+   instead of compiling is expected, not observed.

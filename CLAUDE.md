@@ -23,7 +23,7 @@ git, and a person's desktop or laptop that an AI can drive safely. Its goals:
    interface first, the administrator's second.
 
 Not goals: laptop-*specific* or touch-first design, reference hardware, a smoothness target;
-building a sync service or a cache of our own (ADR-038, ADR-039); preventing root (the agent
+building a sync service (ADR-038); running a service of our own for the binary cache (it is Cachix's, ADR-068); preventing root (the agent
 cannot get it; the owner can, not silently — ADR-035). Owner-rooted boot security is later
 (`docs/ROADMAP.md`).
 
