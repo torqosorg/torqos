@@ -71,7 +71,7 @@ pub struct Change {
 /// asking and who approves (the kernel's), and files (they come in the request).
 const NOT_FROM_CALLERS: &[&str] = &[
     "--repo", "--state-dir", "--rebuild-cmd", "--build-cmd", "--activate-cmd", "--boot-cmd", "--schedule-cmd",
-    "--commit-at-cmd", "--commit-at-cancel-cmd", "--check-cmd", "--current-system", "--system-profile", "--actor", "--agent", "--approved-by", "--diff", "--hash-file", "--key-file", "--value-file",
+    "--commit-at-cmd", "--commit-at-cancel-cmd", "--check-cmd", "--evaluate-cmd", "--current-system", "--system-profile", "--actor", "--agent", "--approved-by", "--diff", "--hash-file", "--key-file", "--value-file",
 ];
 
 /// Refuse arguments that name the caller, a file, or the broker's settings.
@@ -699,6 +699,8 @@ mod tests {
     fn no_caller_names_the_checker() {
         assert!(check_args(&["propose".into(), "--check-cmd=echo '{\"ok\":true,\"warnings\":[]}'".into()]).is_err());
         assert!(check_args(&["--check-cmd".into(), "true".into(), "propose".into()]).is_err());
+        assert!(check_args(&["apply".into(), "3".into(), "--ask".into(), "--evaluate-cmd=echo {}".into()]).is_err());
+        assert!(check_args(&["apply".into(), "3".into(), "--ask".into()]).is_ok());
         assert!(check_args(&["propose".into(), "--reason=--check-cmd true".into()]).is_ok(), "a reason that only says so is a reason");
     }
 

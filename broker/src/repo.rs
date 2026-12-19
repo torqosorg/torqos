@@ -30,6 +30,9 @@ pub struct ProposedFile {
 
 const NAME: &str = "torq-broker";
 const EMAIL: &str = "broker@torq.local";
+/// The commit `apply --ask` evaluates before its person answers (ADR-069): off the branch until they
+/// say yes, deleted after either answer.
+const PREPARED: &str = "refs/torq/prepared";
 
 /// A revision as git is given one here: a full commit id, `HEAD`, or a ref by its full name. Never
 /// anything git could read as an option: a commit named in a ledger is text whoever wrote the ledger
@@ -538,6 +541,38 @@ impl Repo {
         let p = path::absolute(diff_path)?.to_string_lossy().into_owned();
         self.git(&["apply", "--index", p.as_str()])?;
         self.git(&["commit", "-q", "-m", message])?;
+        self.sync()?;
+        self.head()
+    }
+
+    /// The commit `apply_and_commit` would make, made as a git object off the branch (ADR-069): `tree` (the
+    /// proposal's, `proposal_tree`), its parent `parent` (HEAD), `message`; kept reachable by `refs/torq/prepared`
+    /// while it is evaluated and asked about. The branch does not move.
+    pub fn prepare_commit(&self, tree: &str, parent: &str, message: &str) -> Result<String> {
+        revision(tree)?;
+        revision(parent)?;
+        let commit = self.git(&["commit-tree", tree, "-p", parent, "-m", message])?.trim().to_string();
+        revision(&commit)?;
+        self.git(&["update-ref", PREPARED, &commit])?;
+        self.sync()?;
+        Ok(commit)
+    }
+
+    /// The prepared commit's ref gone (nothing lands from it any more); none: nothing to do.
+    pub fn drop_prepared(&self) -> Result<()> {
+        if self.git(&["rev-parse", "-q", "--verify", PREPARED]).is_ok() {
+            self.git(&["update-ref", "-d", PREPARED])?;
+            self.sync()?;
+        }
+        Ok(())
+    }
+
+    /// Move the branch to `commit`, which must be HEAD's child (a fast-forward), working tree and index with it.
+    /// The new HEAD.
+    pub fn fast_forward(&self, commit: &str) -> Result<String> {
+        revision(commit)?;
+        self.ensure_clean()?;
+        self.git(&["merge", "-q", "--ff-only", "--no-edit", commit])?;
         self.sync()?;
         self.head()
     }

@@ -33,6 +33,7 @@ struct Cli {
     commit_at_cmd: Option<String>,
     commit_at_cancel_cmd: Option<String>,
     check_cmd: Option<String>,
+    evaluate_cmd: Option<String>,
     current_system: Option<PathBuf>,
     system_profile: Option<PathBuf>,
     /// The agent account a request is for (ADR-051 3): the socket adds it, from the kernel's answer.
@@ -50,7 +51,7 @@ enum Cmd {
     SessionTaint { id: String, source: String },
     SessionShow { id: String },
     Show { seq: u64 },
-    Apply { seq: u64, approved_by: String, confirm_tainted: bool, confirm: Option<u32> },
+    Apply { seq: u64, approved_by: String, confirm_tainted: bool, confirm: Option<u32>, ask: bool },
     Confirm { approved_by: String },
     ExpireConfirm { seq: Option<u64>, reboot: bool },
     Schedule { seq: u64, at: String, approved_by: String },
@@ -135,6 +136,7 @@ fn command_line() -> clap::Command {
         .arg(opt("commit-at-cmd", "TORQ_COMMIT_AT_CMD", "`commit at`: arm the timer that runs `{broker} run-scheduled {id}` at `{at}` [default: a transient systemd timer]."))
         .arg(opt("commit-at-cancel-cmd", "TORQ_COMMIT_AT_CANCEL_CMD", "`commit at`: stop schedule `{id}`'s timer [default: systemctl stop torq-commit-at-{id}.timer]."))
         .arg(opt("check-cmd", "TORQ_CHECK_CMD", "Check an agent's proposal before it is recorded: `{tree}`, the git tree the change leaves; one line of JSON on its output [default: torq --check-tree in a transient unit, as torq-check]."))
+        .arg(opt("evaluate-cmd", "TORQ_EVALUATE_CMD", "`apply --ask`: evaluate the prepared commit once before its person answers; `{flake}`, `{apply}`; JSON on its output [default: nix eval --no-eval-cache --json {flake}#nixosConfigurations --apply {apply}]."))
         .arg(path(
             "current-system",
             "TORQ_CURRENT_SYSTEM",
@@ -187,6 +189,9 @@ fn command_line() -> clap::Command {
                 .arg(Arg::new("confirm-tainted").long("confirm-tainted").action(ArgAction::SetTrue).help("The one applying it has read it: needed for a proposal the ledger marks tainted (every one of an agent's, and one made from untrusted text)."))
                 .arg(Arg::new("confirm").long("confirm").value_name("MINUTES").value_parser(value_parser!(u32)).help(
                     "Commit confirmed: activate without making it the boot default, and roll it back unless `confirm` runs within this many minutes (a reboot rolls it back too).",
+                ))
+                .arg(Arg::new("ask").long("ask").action(ArgAction::SetTrue).help(
+                    "Evaluate the change once before it lands (ADR-069): print {\"ask\": <what was found>} on one line, read one line (`yes` lands it; anything else, or nothing, declines it).",
                 )),
         )
         .subcommand(Command::new("confirm").about("Keep the commit confirmed that is waiting: make it the boot default.").arg(by()))
@@ -303,6 +308,7 @@ fn parse_cli() -> Cli {
             approved_by: by(sub),
             confirm_tainted: sub.get_flag("confirm-tainted"),
             confirm: sub.get_one::<u32>("confirm").copied(),
+            ask: sub.get_flag("ask"),
         },
         "confirm" => Cmd::Confirm { approved_by: by(sub) },
         "expire-confirm" => Cmd::ExpireConfirm { seq: seq(sub), reboot: sub.get_flag("reboot") },
@@ -363,6 +369,7 @@ fn parse_cli() -> Cli {
         commit_at_cmd: s(&m, "commit-at-cmd"),
         commit_at_cancel_cmd: s(&m, "commit-at-cancel-cmd"),
         check_cmd: s(&m, "check-cmd"),
+        evaluate_cmd: s(&m, "evaluate-cmd"),
         current_system: p(&m, "current-system"),
         system_profile: p(&m, "system-profile"),
         agent: sub.try_get_one::<String>("agent").ok().flatten().cloned(),
@@ -395,6 +402,18 @@ fn main() {
         }
         std::process::exit(if busy { BUSY } else { REFUSED });
     }
+}
+
+/// `apply --ask`'s question (ADR-069): what was found, on one line of stdout, and the answer, one line of stdin (no more
+/// than a few bytes of it read): `yes` alone lands the change. Over the socket, `serve` relays both (serve.rs).
+fn ask_on_stdio(findings: &serde_json::Value) -> Result<bool> {
+    use std::io::{BufRead, Read, Write};
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{}", json!({ "ask": findings }))?;
+    out.flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().take(16).read_line(&mut line).context("reading the answer")?;
+    Ok(line.trim_end_matches(['\n', '\r']) == "yes")
 }
 
 fn print_entry(e: &Entry) -> Result<()> {
@@ -432,6 +451,7 @@ fn settings(cli: &mut Cli) -> Result<Settings> {
         commit_at: cli.commit_at_cmd.clone(),
         commit_at_cancel: cli.commit_at_cancel_cmd.clone(),
         check: cli.check_cmd.clone(),
+        evaluate: cli.evaluate_cmd.clone(),
         current_system: cli.current_system.clone(),
         system_profile: cli.system_profile.clone(),
     };
@@ -459,6 +479,7 @@ fn run(mut cli: Cli, via: Option<String>, caller: Option<String>) -> Result<()> 
         .with_people(&s.people)
         .with_agent_limits(&s.agent)
         .with_check(&s.check, torq_broker::check::WAIT, torq_broker::check::TURN)
+        .with_evaluate(&s.evaluate, &s.config_name, "/nix/store")
         .as_agent(cli.agent.as_deref())
         .with_remote(s.remote.as_deref())
         .with_nix_cache(s.home.join(".cache/nix"))
@@ -749,13 +770,18 @@ fn run(mut cli: Cli, via: Option<String>, caller: Option<String>) -> Result<()> 
                 println!("\n{}", printable_text(&b.repo.show(c)?));
             }
         }
-        Cmd::Apply { seq, approved_by, confirm_tainted, confirm } => {
-            let e = match confirm {
-                Some(minutes) => b.apply_confirmed(seq, &approved_by, confirm_tainted, minutes)?,
-                None => b.apply(seq, &approved_by, confirm_tainted)?,
+        Cmd::Apply { seq, approved_by, confirm_tainted, confirm, ask } => {
+            let e = match (ask, confirm) {
+                (true, _) => b.apply_ask(seq, &approved_by, confirm_tainted, confirm, &mut ask_on_stdio)?,
+                (false, Some(minutes)) => b.apply_confirmed(seq, &approved_by, confirm_tainted, minutes)?,
+                (false, None) => b.apply(seq, &approved_by, confirm_tainted)?,
             };
             if json {
                 return print_entry(&e);
+            }
+            if e.body.kind == "declined" {
+                println!("not applied: proposal #{seq} is declined (ledger #{})", e.body.seq);
+                return Ok(());
             }
             println!("applied #{} as commit {} (ledger #{})", seq, e.body.data["commit"], e.body.seq);
             if let Some(deadline) = e.body.data["confirm"]["deadline"].as_str() {

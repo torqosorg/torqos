@@ -136,6 +136,17 @@ in
         a GC root the broker removes once the change settles.
       '';
     };
+    # `apply --ask` (ADR-069): torqcli's commit evaluates the change once, as root, before the person answers,
+    # and the build uses the derivation that found. See broker/src/config.rs `EVALUATE`.
+    evaluateCommand = lib.mkOption {
+      type = lib.types.str;
+      default = "nix eval --no-update-lock-file --no-eval-cache --json {flake}#nixosConfigurations --apply {apply}";
+      description = ''
+        Evaluate a commit before it lands: `{flake}` is the commit as the build names it, `{apply}` the Nix
+        function that reads what torqcli shows from the configurations. Part of the broker's fixed settings.
+        Empty: the broker evaluates nothing itself, and torqcli's commit evaluates twice, as before.
+      '';
+    };
     activateCommand = lib.mkOption {
       type = lib.types.str;
       default = "{system}/bin/switch-to-configuration test";
@@ -400,6 +411,9 @@ in
         restore = cfg.backupRestoreCommand;
         # What checks an agent's proposal (ADR-056).
         check = cfg.checkCommand;
+        # What evaluates a commit before its person answers (ADR-069), and which configuration it is.
+        evaluate = cfg.evaluateCommand;
+        configName = cfg.configName;
       };
      }
 

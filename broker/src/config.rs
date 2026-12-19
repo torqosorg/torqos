@@ -74,6 +74,19 @@ pub struct Settings {
     /// git tree the change leaves. Empty (an older file): nothing does, and a proposal says it was not checked.
     #[serde(default)]
     pub check: String,
+    /// `apply --ask` (ADR-069): evaluate the prepared commit once, as root, before its person answers. `{flake}` is the
+    /// commit (as the build names it), `{apply}` the Nix function that reads what torqcli shows from its configurations.
+    /// Empty (an older file): this broker evaluates nothing itself, and refuses `--ask`.
+    #[serde(default)]
+    pub evaluate: String,
+    /// The configuration in the config repo this machine is built from (`torq.broker.configName`): what `apply --ask`
+    /// evaluates, and the build it replaces with the derivation found.
+    #[serde(default = "config_name_default")]
+    pub config_name: String,
+}
+
+fn config_name_default() -> String {
+    "torq".into()
 }
 
 fn restore_default() -> String {
@@ -93,6 +106,7 @@ pub struct Requested {
     pub commit_at: Option<String>,
     pub commit_at_cancel: Option<String>,
     pub check: Option<String>,
+    pub evaluate: Option<String>,
     pub current_system: Option<PathBuf>,
     pub system_profile: Option<PathBuf>,
 }
@@ -152,6 +166,10 @@ pub const CHECK: &str = concat!(
     " /run/current-system/sw/bin/torq --check-tree {tree}"
 );
 
+/// `apply --ask`'s one evaluation (ADR-069): as the build evaluates (`--no-update-lock-file`, the same `{flake}`), and
+/// with no evaluation cache, so that NixOS's warnings are said every time.
+pub const EVALUATE: &str = "nix eval --no-update-lock-file --no-eval-cache --json {flake}#nixosConfigurations --apply {apply}";
+
 /// The fields of the fixed file, for the lenient reading below.
 const FIELDS: &[&str] = &[
     "repo", "stateDir", "rebuild", "build", "activate", "boot", "schedule", "currentSystem", "systemProfile", "path", "home",
@@ -181,6 +199,8 @@ impl Settings {
             commit_at: crate::at::SCHEDULE.into(),
             commit_at_cancel: crate::at::CANCEL.into(),
             check: CHECK.into(),
+            evaluate: EVALUATE.into(),
+            config_name: config_name_default(),
         }
     }
 
@@ -237,6 +257,7 @@ pub fn resolve(root: bool, fixed: Option<Settings>, asked: Requested, defaults: 
             check("--commit-at-cmd / TORQ_COMMIT_AT_CMD", asked.commit_at.clone(), f.commit_at.clone());
             check("--commit-at-cancel-cmd / TORQ_COMMIT_AT_CANCEL_CMD", asked.commit_at_cancel.clone(), f.commit_at_cancel.clone());
             check("--check-cmd / TORQ_CHECK_CMD", asked.check.clone(), f.check.clone());
+            check("--evaluate-cmd / TORQ_EVALUATE_CMD", asked.evaluate.clone(), f.evaluate.clone());
             check("--current-system / TORQ_CURRENT_SYSTEM", asked.current_system.as_deref().map(s), s(&f.current_system));
             check("--system-profile / TORQ_SYSTEM_PROFILE", asked.system_profile.as_deref().map(s), s(&f.system_profile));
             if !differs.is_empty() {
@@ -268,6 +289,8 @@ pub fn resolve(root: bool, fixed: Option<Settings>, asked: Requested, defaults: 
             commit_at: asked.commit_at.unwrap_or(defaults.commit_at),
             commit_at_cancel: asked.commit_at_cancel.unwrap_or(defaults.commit_at_cancel),
             check: asked.check.unwrap_or(defaults.check),
+            evaluate: asked.evaluate.unwrap_or(defaults.evaluate),
+            config_name: defaults.config_name,
         }),
     }
 }
@@ -373,6 +396,8 @@ mod tests {
             commit_at: crate::at::SCHEDULE.into(),
             commit_at_cancel: crate::at::CANCEL.into(),
             check: CHECK.into(),
+            evaluate: EVALUATE.into(),
+            config_name: config_name_default(),
         }
     }
     fn defaults() -> Settings {

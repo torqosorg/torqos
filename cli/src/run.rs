@@ -217,6 +217,57 @@ fn streamed(mut child: std::process::Child, err: &mut dyn Write, mut keep: Optio
     Ok((status?, out))
 }
 
+/// A broker run here (root's, or a test's) with `apply --ask`: its standard error to `err` as it comes, its question (the
+/// line `{"ask": …}` on standard output) put to `ask` and the answer written to its standard input; its exit status and
+/// the rest of its standard output.
+fn asked(mut child: std::process::Child, err: &mut dyn Write, ask: &mut Option<Asker>) -> Result<(std::process::ExitStatus, Vec<u8>)> {
+    use std::io::{BufRead, Read};
+    enum Got {
+        Out(Vec<u8>),
+        Err(Vec<u8>),
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut answer_to = child.stdin.take();
+    let stdout = child.stdout.take().context("the broker's output")?;
+    let mut stderr = child.stderr.take().context("the broker's errors")?;
+    let to = tx.clone();
+    std::thread::spawn(move || {
+        let mut r = std::io::BufReader::new(stdout);
+        let mut line = Vec::new();
+        while r.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+            if to.send(Got::Out(std::mem::take(&mut line))).is_err() {
+                return;
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        while let Ok(n @ 1..) = stderr.read(&mut buf) {
+            if tx.send(Got::Err(buf[..n].to_vec())).is_err() {
+                return;
+            }
+        }
+    });
+    let mut out = Vec::new();
+    for got in rx {
+        match got {
+            Got::Err(b) => {
+                let _ = err.write_all(&b);
+            }
+            Got::Out(line) => match answer_to.take_if(|_| line.starts_with(b"{\"ask\":")) {
+                Some(mut to) => {
+                    let findings = serde_json::from_slice::<Value>(&line).ok().map(|v| v["ask"].to_string()).unwrap_or_default();
+                    let yes = put_question(&findings, ask);
+                    let _ = writeln!(to, "{}", if yes { "yes" } else { "no" });
+                }
+                None => out.extend_from_slice(&line),
+            },
+        }
+    }
+    drop(answer_to);
+    Ok((child.wait().context("running the broker")?, out))
+}
+
 /// How a broker command ended, read from its exit code and JSON (CLI-DESIGN.md, "The broker's
 /// JSON interface"). Messages are the broker's text and must be cleaned before printing.
 #[derive(Debug)]
@@ -239,7 +290,7 @@ pub enum Call {
 
 /// The broker's socket and its words, the broker's own (ADR-044).
 pub use torq_wire::socket::SOCKET;
-use torq_wire::socket::{Frame, Request, BUSY, NEED_PASSWORD, NO_APPROVAL_AGENT, OK, REFUSED, USAGE};
+use torq_wire::socket::{Answer, Frame, Request, BUSY, NEED_PASSWORD, NO_APPROVAL_AGENT, OK, REFUSED, USAGE};
 
 /// The arguments torqcli builds for any broker, as a socket request: `--actor` and `--approved-by`
 /// left out (the broker decides them), `--diff`, `--hash-file` and `--key-file` sent as what they hold.
@@ -267,13 +318,31 @@ fn request(args: &[String]) -> Result<Request> {
     Ok(r)
 }
 
+/// What answers the broker's question (`apply --ask`, ADR-069): shown what its one evaluation found, yes or no.
+pub type Asker<'a> = &'a mut dyn FnMut(&Value) -> bool;
+
+/// The broker's question put to `ask` (none: no), with the progress line quiet meanwhile; findings that are not JSON: no.
+fn put_question(findings: &str, ask: &mut Option<Asker>) -> bool {
+    let Some(a) = ask.as_deref_mut() else { return false };
+    let Ok(v) = serde_json::from_str::<Value>(findings) else { return false };
+    ASKING.store(true, Ordering::Relaxed);
+    if std::io::stderr().is_terminal() {
+        eprint!("\r\x1b[2K");
+    }
+    let yes = a(&v);
+    ASKING.store(false, Ordering::Relaxed);
+    yes
+}
+
 /// One request on the socket: its exit code (None: the broker hung up before saying) and its
-/// standard output; its standard error to `err` as it comes.
-fn over_socket(r: &Request, err: &mut dyn Write) -> Result<(Option<i32>, Vec<u8>)> {
+/// standard output; its standard error to `err` as it comes. A question of the broker's (`Ask`) is
+/// put to `ask`, and its answer sent back on the same connection.
+fn over_socket(r: &Request, err: &mut dyn Write, ask: &mut Option<Asker>) -> Result<(Option<i32>, Vec<u8>)> {
     use std::io::BufRead;
     let mut s = std::os::unix::net::UnixStream::connect(SOCKET)
         .with_context(|| format!("reaching the broker at {SOCKET} (is torq-broker.socket running?)"))?;
     writeln!(s, "{}", serde_json::to_string(r)?)?;
+    let mut answers = s.try_clone().context("reaching the broker")?;
     let (mut out, mut code) = (Vec::new(), None);
     for line in std::io::BufReader::new(s).lines() {
         match serde_json::from_str::<Frame>(&line.context("reading the broker's answer")?) {
@@ -282,6 +351,11 @@ fn over_socket(r: &Request, err: &mut dyn Write) -> Result<(Option<i32>, Vec<u8>
                 let _ = err.write_all(t.as_bytes());
             }
             Ok(Frame::Exit(c)) => code = Some(c),
+            Ok(Frame::Ask(findings)) => {
+                let answer = Answer { answer: put_question(&findings, ask) };
+                // A broker that has stopped waiting has its answer already: no, and nothing landed.
+                let _ = writeln!(answers, "{}", serde_json::to_string(&answer)?);
+            }
             // A line cut short is the broker gone mid-write (its caller too slow, or serve ended):
             // what came is all there is, and no exit code — as if it hung up.
             Err(_) => break,
@@ -322,11 +396,18 @@ fn ask_password(user: &str, again: bool) -> Result<String> {
 /// Run the broker with `--json` (added once, if the arguments have not got it): its exit code and
 /// standard output. Its standard error — the rebuild's output — goes to `err`. Over the socket, a
 /// change that needs the caller's password asks for it at the terminal (three tries), and only then.
-fn exec(call: Call, err: &mut dyn Write, err_stdio: impl Fn() -> Result<Stdio>, live: bool) -> Result<(Option<i32>, Vec<u8>)> {
+/// With `ask` (`apply --ask`, ADR-069), the broker's question is put to it, and its answer sent back.
+fn exec(call: Call, err: &mut dyn Write, err_stdio: impl Fn() -> Result<Stdio>, live: bool, mut ask: Option<Asker>) -> Result<(Option<i32>, Vec<u8>)> {
     match call {
         Call::Exec(mut c) => {
             if !c.get_args().any(|a| a == "--json") {
                 c.arg("--json");
+            }
+            if ask.is_some() {
+                // sudo asks for a password at the terminal itself (/dev/tty); the broker's standard input is for the answer.
+                let child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context("running the broker")?;
+                let (status, out) = asked(child, err, &mut ask)?;
+                return Ok((status.code(), out));
             }
             c.stdin(Stdio::inherit()); // sudo may need to ask for a password
             if live {
@@ -343,14 +424,14 @@ fn exec(call: Call, err: &mut dyn Write, err_stdio: impl Fn() -> Result<Stdio>, 
             if !r.args.iter().any(|a| a == "--json") {
                 r.args.push("--json".into());
             }
-            let mut answer = over_socket(&r, err)?;
+            let mut answer = over_socket(&r, err, &mut ask)?;
             // The desktop's dialog could not appear (its agent gone, or registered with a polkit since replaced):
             // it is started again, and asked once more. Nothing was done: the broker stopped before the change.
             let said: Option<serde_json::Value> = serde_json::from_slice(&answer.1).ok();
             if answer.0 == Some(REFUSED) && said.as_ref().and_then(|v| v["error"].as_str()).is_some_and(|e| e.contains(NO_APPROVAL_AGENT)) {
                 crate::app::restart_approval_agent();
                 std::thread::sleep(std::time::Duration::from_secs(3));
-                answer = over_socket(&r, err)?;
+                answer = over_socket(&r, err, &mut ask)?;
             }
             for again in [false, true, true] {
                 if answer.0 != Some(NEED_PASSWORD) {
@@ -360,7 +441,7 @@ fn exec(call: Call, err: &mut dyn Write, err_stdio: impl Fn() -> Result<Stdio>, 
                     break; // the broker's own words say why: it needs a password, and none can be asked
                 }
                 r.password = Some(ask_password(&crate::me()?, again)?);
-                answer = over_socket(&r, err)?;
+                answer = over_socket(&r, err, &mut ask)?;
             }
             Ok(answer)
         }
@@ -370,11 +451,11 @@ fn exec(call: Call, err: &mut dyn Write, err_stdio: impl Fn() -> Result<Stdio>, 
 /// Run the broker with `--json`: its exit code and parsed stdout. stderr (and the rebuild's
 /// output) goes to `log`; so does stdout when it is not a success, since with --json the broker's
 /// own explanation is there and the log is where a person looks.
-fn call(broker: Call, log: &std::path::Path, live: bool) -> Result<(Option<i32>, Option<Value>)> {
+fn call(broker: Call, log: &std::path::Path, live: bool, ask: Option<Asker>) -> Result<(Option<i32>, Option<Value>)> {
     let mut log_file = fs::OpenOptions::new().append(true).create(true).open(log).context("opening the log")?;
     let for_child = || log_file.try_clone().map(Stdio::from).context("opening the log");
     let mut shown = Live::new(log_file.try_clone().context("opening the log")?, live);
-    let (code, stdout) = exec(broker, &mut shown, for_child, live)?;
+    let (code, stdout) = exec(broker, &mut shown, for_child, live, ask)?;
     drop(shown);
     if code != Some(0) {
         writeln!(log_file, "\ntorq-broker {code:?}: {}", String::from_utf8_lossy(&stdout).trim())?;
@@ -385,7 +466,7 @@ fn call(broker: Call, log: &std::path::Path, live: bool) -> Result<(Option<i32>,
 /// Run the broker for something it only reads (the ledger), its errors on the terminal: exit code
 /// and standard output.
 pub fn read(broker: Call) -> Result<(Option<i32>, Vec<u8>)> {
-    exec(broker, &mut std::io::stderr(), || Ok(Stdio::inherit()), false)
+    exec(broker, &mut std::io::stderr(), || Ok(Stdio::inherit()), false, None)
 }
 
 fn broken(code: Option<i32>) -> String {
@@ -404,7 +485,12 @@ pub fn broker_json(broker: Call, log: &std::path::Path) -> Result<Outcome> {
 
 /// `broker_json`, the broker's own output (the build, the switch) shown as it comes with `live`.
 pub fn broker_json_live(broker: Call, log: &std::path::Path, live: bool) -> Result<Outcome> {
-    let (code, v) = call(broker, log, live)?;
+    broker_json_asking(broker, log, live, None)
+}
+
+/// `broker_json_live`, with the broker's question (`apply --ask`, ADR-069) put to `ask`.
+pub fn broker_json_asking(broker: Call, log: &std::path::Path, live: bool, ask: Option<Asker>) -> Result<Outcome> {
+    let (code, v) = call(broker, log, live, ask)?;
     Ok(match (code, v) {
         (Some(OK), Some(v)) => Outcome::Done(v),
         (Some(BUSY), _) => Outcome::Busy,
@@ -428,7 +514,7 @@ fn need_password(why: &str) -> String {
 /// `status --json` is an answer whatever its exit code — 0 all well, 1 problems found, 75 busy —
 /// so its JSON is returned for all three (or why there is none).
 pub fn broker_status(broker: Call, log: &std::path::Path) -> Result<std::result::Result<Value, String>> {
-    let (code, v) = call(broker, log, false)?;
+    let (code, v) = call(broker, log, false, None)?;
     Ok(match (code, v) {
         (Some(OK | REFUSED | BUSY), Some(v)) if v.get("error").is_none() => Ok(v),
         (Some(REFUSED), Some(v)) => Err(crate::history::one_line(v["error"].as_str().unwrap_or("the broker refused"), 200)),

@@ -13,6 +13,7 @@ pub mod clean;
 pub mod peer;
 pub mod projects;
 pub mod desktop;
+pub mod evaluate;
 pub mod home;
 pub mod releases;
 pub mod secrets;
