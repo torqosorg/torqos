@@ -2573,3 +2573,13 @@ Its §5 lists claims without a test.
    machine from the first release that carries `torq.binaryCache.enable`; a 0.5.0 machine trusts it only after it
    updates to that release (compiling once more on the way). Not yet seen on a machine: that a commit then downloads
    instead of compiling is expected, not observed.
+
+6zzzh. **The v0.5.1 release needed two reruns' worth of help (2026-12-19).** (1) Its tag predates the fix that gives
+   `cache.yml` user namespaces, so its `cache` job could not build torqcli (its filter tests run bubblewrap in the
+   sandbox, which Ubuntu's AppArmor refuses); the cache was filled for v0.5.1 by the fixed workflow, checked out at
+   the tag, and the release's own `cache` job then downloaded what it would have built. (2) In the release's test
+   run, the broker's unit test `only_its_author_confirms_a_commit_confirmed` (`broker/tests/trust_loop.rs:1936`)
+   failed once inside the `local-model` job ("build command failed (exit status: 1)" from its stand-in build
+   command), and passed in the other 44 jobs and on the rerun: a flake, not explained. Open. Earlier on GitHub the
+   broker's tests also once hit Nix's "malformed database schema" SQLite error (2026-12-18): possibly the same
+   cause, shared state between tests run in parallel.
