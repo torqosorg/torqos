@@ -7,9 +7,10 @@ use torq_wire::activity::Why;
 /// The one port an agent reaches a site on: HTTPS.
 pub const HTTPS: u16 = 443;
 
-/// What signing in to the engine's service, and keeping the sign-in fresh, need (Claude Code 2.1.316: the
+/// What signing in to Claude Code's service, and keeping the sign-in fresh, need (Claude Code 2.1.316: the
 /// address its sign-in is exchanged and renewed at; the page a person signs in on is opened in their own
-/// browser, not from here).
+/// browser, not from here). Allowed unlisted only to a project's VM where Claude Code is a harness (`decide_with`'s
+/// `sign_in`): TorqOS's own agent signs in nowhere (ADR-064), so the agents' accounts are not given it (audit L2).
 pub const SIGN_IN: [&str; 1] = ["platform.claude.com"];
 
 /// What the owner set.
@@ -50,15 +51,16 @@ impl Policy {
     }
 
     /// Whether an agent may ask for `host` on `port`, and why, the web open or closed to it as the owner says for
-    /// the agents (`web`). (The address the name turns out to be is
+    /// the agents (`web`), and no sign-in host unless listed. (The address the name turns out to be is
     /// judged after: `address_ok`.)
     pub fn decide(&self, host: &str, port: u16) -> (bool, Why) {
-        self.decide_with(host, port, self.web)
+        self.decide_with(host, port, self.web, false)
     }
 
     /// The same, the web open or closed as `web` says: a project's session's, which the owner sets apart from the
-    /// agents' (ADR-062 4: `torq agent projects web`, open unless they close it).
-    pub fn decide_with(&self, host: &str, port: u16, web: bool) -> (bool, Why) {
+    /// agents' (ADR-062 4: `torq agent projects web`, open unless they close it); and `SIGN_IN` allowed unlisted
+    /// where `sign_in` says: a project's VM where Claude Code is a harness, and nowhere else.
+    pub fn decide_with(&self, host: &str, port: u16, web: bool, sign_in: bool) -> (bool, Why) {
         let Some(site) = site(host) else { return (false, Why::NotAName) };
         if port != HTTPS {
             return (false, Why::NotHttps);
@@ -71,7 +73,7 @@ impl Policy {
         if site == self.model || known_provider || self.extra_models.iter().any(|m| m == &site) {
             return (false, Why::TheModel);
         }
-        if SIGN_IN.contains(&site.as_str()) {
+        if sign_in && SIGN_IN.contains(&site.as_str()) {
             return (true, Why::SignIn);
         }
         if web {
@@ -242,14 +244,17 @@ mod tests {
     }
 
     #[test]
-    fn closed_by_default_but_for_signing_in() {
+    fn closed_by_default_and_signing_in_only_for_a_project_with_claude_code() {
         let p = policy(&[], false);
         assert_eq!(p.decide("example.org", 443), (false, Why::NotListed));
-        assert_eq!(p.decide("platform.claude.com", 443), (true, Why::SignIn));
-        assert_eq!(p.decide("PLATFORM.claude.com.", 443), (true, Why::SignIn), "a name is a name however it is written");
-        assert_eq!(p.decide("mcp-proxy.anthropic.com", 443), (false, Why::NotListed), "the claude.ai connectors' host is not allowed unasked");
-        assert_eq!(p.decide("evil.platform.claude.com", 443), (false, Why::NotListed));
-        assert_eq!(p.decide("platform.claude.com.evil.example", 443), (false, Why::NotListed));
+        assert_eq!(p.decide("platform.claude.com", 443), (false, Why::NotListed), "TorqOS's own agent signs in nowhere (audit L2)");
+        assert_eq!(p.decide_with("platform.claude.com", 443, false, false), (false, Why::NotListed), "a project's VM without Claude Code");
+        assert_eq!(p.decide_with("platform.claude.com", 443, false, true), (true, Why::SignIn));
+        assert_eq!(p.decide_with("PLATFORM.claude.com.", 443, false, true), (true, Why::SignIn), "a name is a name however it is written");
+        assert_eq!(p.decide_with("mcp-proxy.anthropic.com", 443, false, true), (false, Why::NotListed), "the claude.ai connectors' host is not allowed unasked");
+        assert_eq!(p.decide_with("evil.platform.claude.com", 443, false, true), (false, Why::NotListed));
+        assert_eq!(p.decide_with("platform.claude.com.evil.example", 443, false, true), (false, Why::NotListed));
+        assert_eq!(policy(&["platform.claude.com"], false).decide("platform.claude.com", 443), (true, Why::Listed), "the owner's own word allows it");
     }
 
     #[test]
