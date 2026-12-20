@@ -191,6 +191,14 @@ let
     (refuses "a lingering agent, with an engine" (withEngine { users.users.torq-agent-dev.linger = lib.mkForce null; }) "the agent account has no user manager of its own")
     (refuses "polkit's rule for the agents changed" { environment.etc."polkit-1/rules.d/00-torq-agents.rules".text = lib.mkForce "// nothing"; } "polkit refuses every agent account")
     (refuses "polkit's rule for the agents taken away" { environment.etc."polkit-1/rules.d/00-torq-agents.rules".enable = false; } "polkit refuses every agent account")
+    # A rules file that polkit reads first answers first (the audit of 2026-12-18, N7): by its name, its target, a
+    # target that climbs, or a folder of its own where the rules are. One that sorts after, or is no rules file, is not refused.
+    (refuses "a polkit rule that sorts first" { environment.etc."polkit-1/rules.d/00-a.rules".text = "// first"; } "\"polkit-1/rules.d/00-a.rules\": a polkit rules file whose name sorts before TorqOS's")
+    (refuses "a polkit rule that sorts first, by its target" { environment.etc.innocent = { target = "/polkit-1//rules.d/./0.rules"; text = "// first"; }; } "\"innocent\": a polkit rules file")
+    (refuses "a polkit rule that sorts first, climbing" { environment.etc.innocent = { target = "x/../polkit-1/rules.d/0.rules"; text = "// first"; }; } "\"innocent\": a polkit rules file")
+    (refuses "polkit's rules folder replaced" { environment.etc."polkit-1/rules.d".source = ./removed-settings; } "\"polkit-1/rules.d\": a polkit rules file")
+    (let ms = ours (failing { environment.etc."polkit-1/rules.d/50-later.rules".text = "// after"; environment.etc."polkit-1/rules.d/0-notes.txt".text = "x"; }); in
+      if ms == [ ] then "a polkit rule that sorts after" else throw "agent-assertions: a polkit rule after TorqOS's is refused: ${builtins.toJSON ms}")
     (refuses "tracing allowed" (withEngine { boot.kernel.sysctl."kernel.yama.ptrace_scope" = lib.mkForce 0; }) "kernel.yama.ptrace_scope")
     # A start that fails does not cost the person their socket (KNOWN-GAPS 6zzo): what waits on the socket is
     # turned away when the service ends, so a failed start is not tried again for the same question, and the
@@ -278,6 +286,14 @@ let
       (refuses "an SSH key for the proxy" { users.users.torq-model-proxy.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAsQmVpCCIItKDMwqNcgAQIAJH9uMP0VsxjvXJkusubc x" ]; } said)
       (refuses "an SSH key file for the proxy" { users.users.torq-model-proxy.openssh.authorizedKeys.keyFiles = [ ./removed-settings/nixos/torq.json ]; } said)
       (refuses "the packet filter emptied whole" { networking.nftables = { enable = true; flushRuleset = true; }; } "the fence that closes the agents' accounts' network")
+      # NixOS's nftables service replaces a table by its name (the audit of 2026-12-18, N7): one of its own named as the
+      # fence's, by its attribute or by its `name`, or its ruleset or deletions naming it, is refused.
+      (refuses "a table of NixOS's named as the fence's" { networking.nftables = { enable = true; tables.torq_agents = { family = "inet"; content = "chain out { }"; }; }; } "the table networking.nftables.tables.torq_agents names torq_agents")
+      (refuses "a table of NixOS's named as the fence's, by its name" { networking.nftables = { enable = true; tables.mine = { name = "torq_agents"; family = "inet"; content = "chain out { }"; }; }; } "the table networking.nftables.tables.mine names torq_agents")
+      (refuses "the fence's table in NixOS's ruleset" { networking.nftables = { enable = true; ruleset = "delete table inet torq_agents"; }; } "networking.nftables.ruleset names torq_agents")
+      (refuses "the fence's table in NixOS's deletions" { networking.nftables = { enable = true; extraDeletions = "delete table inet torq_agents"; }; } "networking.nftables.extraDeletions names torq_agents")
+      (let ms = ours (failing { networking.nftables = { enable = true; tables.mine = { family = "inet"; content = "chain out { }"; }; }; }); in
+        if ms == [ ] then "a table of NixOS's of another name" else throw "agent-assertions: a table of another name is refused: ${builtins.toJSON ms}")
       # The owner's settings for the agents' network are torq.*, never an agent's to propose.
       (refuses "the agents' network as something an agent may propose" { torq.agent.mayPropose.settings = [ "torq.agent.network" ]; } "torq.* is never the agent's")
       # And where the proxy listens, or what it is built from, is not the configuration tree's at all.
