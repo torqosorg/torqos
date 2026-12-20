@@ -2381,6 +2381,17 @@ impl Broker {
         }
         // The inputs whose `locked` changed: what is fetched again, and checked against the release key.
         let changes = inputs::changed(&old, &new)?;
+        // The releases in a form not bound to a commit the key signed (a tarball): refused before anything is
+        // fetched, in their own words (before the check of this machine's files below, which a test's releases,
+        // a folder, would trip first); the releases as git: checked below, at their address now.
+        let mut signed = vec![];
+        for (name, locked) in &changes {
+            match releases.verdict(locked) {
+                torq_wire::releases::Verdict::Other => {}
+                torq_wire::releases::Verdict::Release(rev) => signed.push((name.clone(), rev)),
+                torq_wire::releases::Verdict::Refused(why) => bail!("refused: {name}: {why}"),
+            }
+        }
         // A folder of this machine's or an address of its files, outside dev mode as this commit's tree has it
         // (nixos/torq.json, `torq dev enable true`): refused before root fetches it into the store, which everyone
         // reads (the audit of 2026-12-18, L4). A tree that cannot be read is not dev mode. The releases as git at an
@@ -2397,16 +2408,6 @@ impl Broker {
             }
             if let Some(why) = inputs::refused(locked, dev, &|p| fs::canonicalize(p).ok()) {
                 bail!("refused: {name}: flake.lock names {why}");
-            }
-        }
-        // The releases in a form not bound to a commit the key signed (a tarball): refused before anything is
-        // fetched; the releases as git: checked below, at their address now.
-        let mut signed = vec![];
-        for (name, locked) in &changes {
-            match releases.verdict(locked) {
-                torq_wire::releases::Verdict::Other => {}
-                torq_wire::releases::Verdict::Release(rev) => signed.push((name.clone(), rev)),
-                torq_wire::releases::Verdict::Refused(why) => bail!("refused: {name}: {why}"),
             }
         }
         let fetch = inputs::to_fetch(&changes);
