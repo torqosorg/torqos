@@ -2573,6 +2573,15 @@ Its §5 lists claims without a test.
    machine from the first release that carries `torq.binaryCache.enable`; a 0.5.0 machine trusts it only after it
    updates to that release (compiling once more on the way). Not yet seen on a machine: that a commit then downloads
    instead of compiling is expected, not observed.
+   **The double evaluation, 2026-12-19 (ADR-069, built; unreleased):**
+   torqcli evaluates nothing for a plain `commit`. It asks the password first; the broker then evaluates the change
+   once, as root under its lock, sends torqcli what it found (SSH before and after, warnings, a failure), torqcli
+   shows it and asks "Commit?" (within 2 minutes; no answer is a no), and on a yes the broker builds the very
+   derivation it evaluated. A no, a failed evaluation or a change made meanwhile leaves a "declined" entry in the
+   ledger. What the person sees changes: a mistake in the configuration is now reported after the password, not
+   before it (`commit check` still finds it without one). Checked: the unit tests (broker `tests/ask.rs`, 12) and
+   six VM tests (agent-check with a commit by an agent's person end to end, trust-loop, socket, commit-at, tree,
+   image) on rogertorq; the full check is next. Not measured on the iMac.
 
 6zzzh. **The v0.5.1 release needed two reruns' worth of help (2026-12-19).** (1) Its tag predates the fix that gives
    `cache.yml` user namespaces, so its `cache` job could not build torqcli (its filter tests run bubblewrap in the

@@ -15,7 +15,8 @@
 # GitHub's main, CI not failed there, the tag not taken, and a stable version newer than the last
 # stable tag. Then it asks you to type the tag: pushing it publishes a public release
 # (.github/workflows/release.yml, ADR-028). --yes skips that question.
-# Run from anywhere in the repository; it changes nothing outside cli/ and broker/.
+# Run from anywhere in the repository; it changes nothing but the Cargo files of cli/, broker/, agent/, wire/
+# and proxy/, and the lock of secrets/.
 set -euo pipefail
 
 usage() {
@@ -48,7 +49,11 @@ tag=v$new$pre
 
 cd "$(git rev-parse --show-toplevel)"
 crates=(cli broker agent wire proxy)
-cargo_files=("${crates[@]/%//Cargo.toml}" "${crates[@]/%//Cargo.lock}")
+# A crate with a version of its own that builds on TorqOS's (torq-secrets): its lock names torq-wire at TorqOS's
+# version. Not settings/: its package pins its dependencies by a hash (cargoHash), which any change to its lock
+# breaks until a build gives the new one, and it builds the same with the old versions there.
+users=(secrets)
+cargo_files=("${crates[@]/%//Cargo.toml}" "${crates[@]/%//Cargo.lock}" "${users[@]/%//Cargo.lock}")
 
 # The version in a Cargo.toml's [package] section.
 toml_version() { awk '/^\[/{p = ($0 == "[package]")} p && /^version *=/ {gsub(/[" ]/, "", $0); sub(/^version=/, "", $0); print; exit}' "$1"; }
@@ -91,7 +96,7 @@ if [ "$old" = "$new" ]; then
   echo "TorqOS is already $new."
 else
   [ -z "$commit" ] || git diff --quiet HEAD -- "${cargo_files[@]}" \
-    || die "cli/, broker/, agent/, wire/ or proxy/'s Cargo files have changes not committed: commit or drop them first."
+    || die "The Cargo files of cli/, broker/, agent/, wire/ or proxy/, or the lock of secrets/, have changes not committed: commit or drop them first."
   for c in "${crates[@]}"; do
     name=$(toml_name "$c/Cargo.toml")
     # [package]'s version line only, never a dependency's.
@@ -100,6 +105,10 @@ else
     # The lock's entries for this crate itself and for torq-wire (ADR-044), where it has one: each version
     # line, right after its name.
     awk -v n="$name" -v v="$new" '$0 == "name = \"" n "\"" || $0 == "name = \"torq-wire\"" {print; f = 1; next} f && /^version = / {print "version = \"" v "\""; f = 0; next} {print}' \
+      "$c/Cargo.lock" > "$c/Cargo.lock.new" && mv "$c/Cargo.lock.new" "$c/Cargo.lock"
+  done
+  for c in "${users[@]}"; do
+    awk -v v="$new" '$0 == "name = \"torq\"" || $0 == "name = \"torq-wire\"" {print; f = 1; next} f && /^version = / {print "version = \"" v "\""; f = 0; next} {print}' \
       "$c/Cargo.lock" > "$c/Cargo.lock.new" && mv "$c/Cargo.lock.new" "$c/Cargo.lock"
   done
 fi
@@ -112,6 +121,11 @@ for c in "${crates[@]}"; do
     [ "$got" = "$new" ] || { echo "$c: found $got, not $new" >&2; bad=1; }
   done
 done
+for c in "${users[@]}"; do
+  for got in $(lock_version "$c/Cargo.lock" torq) $(lock_version "$c/Cargo.lock" torq-wire); do
+    [ "$got" = "$new" ] || { echo "$c/Cargo.lock: found $got, not $new" >&2; bad=1; }
+  done
+done
 system=$(nix eval --raw --impure --expr builtins.currentSystem)
 for p in torq torq-broker; do
   got=$(nix eval --raw ".#packages.$system.$p.version" 2>/dev/null || echo "(no evaluation)")
@@ -121,7 +135,7 @@ if [ $bad -ne 0 ]; then
   [ "$old" = "$new" ] || [ -z "$release" ] || git checkout -q -- "${cargo_files[@]}"
   exit 1
 fi
-[ "$old" = "$new" ] || echo "TorqOS is $new (was $old): cli, broker, agent, wire and proxy, their Cargo.toml and Cargo.lock, and their packages."
+[ "$old" = "$new" ] || echo "TorqOS is $new (was $old): cli, broker, agent, wire and proxy, their Cargo.toml and Cargo.lock, and their packages; and the lock of secrets."
 
 bumped=
 if [ -n "$commit" ] && [ "$old" != "$new" ]; then

@@ -358,19 +358,9 @@ fn check_repo(cli: &Cli) -> Result<()> {
     Ok(())
 }
 
-/// SSH as a configuration (`x`, its `config`) has it, in Nix: on, passwords (keys only unless
-/// PasswordAuthentication is true: modules/services.nix), and — when on — what its keys are read
-/// from: the owner (`torq.user`), their home and uid, the key files sshd reads, the keys declared
-/// (`admitted` reads them). The owner is named in Nix, never spliced in from outside.
-const SSH_NIX: &str = "x: let o = x.services.openssh; in { on = o.enable; passwords = o.settings.PasswordAuthentication != false; \
-    admits = if !o.enable then null else let name = x.torq.user; u = x.users.users.${name} or null; \
-    k = if u == null then { keys = []; keyFiles = []; } else u.openssh.authorizedKeys; in \
-    { owner = name; files = o.authorizedKeysFiles; declared = k.keys ++ map builtins.readFile k.keyFiles; exists = u != null; \
-    home = if u == null then null else u.home or null; uid = if u == null then null else u.uid or null; }; }";
-
-/// What the check reads of the changed configuration (`c`), in Nix: its toplevel's drvPath (forced,
-/// so its errors and warnings appear), whether it reads the tree, and SSH (SSH_NIX).
-const EVALUATE_NIX: &str = "{ drv = builtins.unsafeDiscardStringContext c.system.build.toplevel.drvPath; readsTree = (c.torq.packages.configDir or null) != null; ssh = ssh c; }";
+/// SSH as a configuration has it, and what the check reads of the changed one: the same Nix the broker
+/// evaluates a commit with (torq-wire, ADR-069).
+use torq_wire::evaluate::{EVALUATE_NIX, SSH_NIX};
 
 /// A name for what a kept result was read by: a hash of the Nix that read it (and the configuration
 /// it reads), so a torqcli that reads it differently never takes an older one's for its own.
@@ -440,7 +430,7 @@ impl std::error::Error for NotValid {}
 /// and with `live` to the terminal as it comes. `check`: the commit's check — never from Nix's
 /// evaluation cache (a cached result says no warnings again), its error said as a check's.
 fn eval_config(copy: &Path, what: &str, log: &Path, live: bool, check: bool) -> Result<(serde_json::Value, String)> {
-    let apply = format!("cs: if !(cs ? {CONFIG}) then {{ missing = builtins.attrNames cs; }} else let c = cs.{CONFIG}.config; ssh = {SSH_NIX}; in {what}");
+    let apply = torq_wire::evaluate::over_configurations(CONFIG, what);
     let mut cmd = Command::new("nix");
     // As the broker builds it: a flake.lock that does not match flake.nix is an error, not re-locked.
     cmd.args(["eval", "--no-update-lock-file", "--json"]);
@@ -479,7 +469,27 @@ fn ssh_facts(v: &serde_json::Value) -> session::SshFacts {
 fn evaluate(copy: &Path, log: &Path, live: bool) -> Result<session::Evaluated> {
     let what = EVALUATE_NIX;
     let (v, stderr) = eval_config(copy, what, log, live, true)?;
-    Ok(session::Evaluated { warnings: nixerr::warnings(&stderr), ssh: ssh_facts(&v["ssh"]), reads_tree: v["readsTree"] == true })
+    Ok(session::Evaluated { warnings: nixerr::warnings(&stderr), ssh: ssh_facts(&v["ssh"]), reads_tree: v["readsTree"] == true, ssh_before: None })
+}
+
+/// What the broker's one evaluation found (`apply --ask`, ADR-069), read as torqcli's own is: None, nothing was evaluated
+/// (the change builds nothing); an error where the broker refused it, or the configuration does not evaluate (said as a
+/// check's failure is).
+pub(crate) fn findings(v: &serde_json::Value) -> Result<Option<session::Evaluated>> {
+    if let Some(why) = v["refused"].as_str() {
+        bail!("not committed: {}", history::one_line(why, 300));
+    }
+    if v["evaluated"] != true {
+        return Ok(None);
+    }
+    let stderr = v["stderr"].as_str().unwrap_or_default();
+    if v["ok"] != true {
+        let code = v["code"].as_i64().and_then(|c| i32::try_from(c).ok());
+        let why = history::one_line(&last_error(stderr.as_bytes()), 300);
+        return Err(NotValid { why, outside: nixerr::outside(code, stderr) }.into());
+    }
+    let ssh_before = v.get("sshBefore").filter(|b| !b.is_null()).map(ssh_facts);
+    Ok(Some(session::Evaluated { warnings: nixerr::warnings(stderr), ssh: ssh_facts(&v["ssh"]), reads_tree: v["readsTree"] == true, ssh_before }))
 }
 
 /// SSH as the configuration in `copy` has it (the state before a change), evaluated.
@@ -538,4 +548,28 @@ fn status_report(cli: &Cli, fit: Option<usize>, log: PathBuf) -> Result<(serde_j
     let sshd = std::fs::read_to_string("/etc/ssh/sshd_config").ok();
     report.text.push_str(&status::notes(sshd.as_deref(), &ui));
     Ok((v, report))
+}
+
+#[cfg(test)]
+mod findings_tests {
+    use serde_json::json;
+
+    /// What the broker's one evaluation found (ADR-069), read as torqcli's own: its warnings, SSH and whether it reads
+    /// the tree; nothing evaluated; a configuration that does not evaluate, said as a check's failure; a refusal.
+    #[test]
+    fn the_brokers_findings_are_read_as_an_evaluation() {
+        let ok = json!({ "evaluated": true, "ok": true, "readsTree": true, "ssh": { "on": true, "passwords": false, "admits": ["dev"] },
+            "stderr": "warning: Git tree '/x' is dirty\nevaluation warning: torq: a group\n  nothing declares\n" });
+        let found = super::findings(&ok).unwrap().unwrap();
+        assert_eq!(found.warnings, vec!["torq: a group nothing declares".to_string()]);
+        assert!(found.reads_tree && found.ssh.state.on && !found.ssh.state.passwords);
+        assert_eq!(found.ssh.admits, json!(["dev"]));
+        assert!(super::findings(&json!({ "evaluated": false })).unwrap().is_none());
+        let failed = json!({ "evaluated": true, "ok": false, "code": 1, "stderr": "error: undefined variable 'x'\n       at /c/flake.nix:3:5\n" });
+        let e = super::findings(&failed).unwrap_err();
+        assert!(e.downcast_ref::<super::NotValid>().is_some_and(|n| n.why.contains("undefined variable 'x'") && n.outside.is_none()), "{e:#}");
+        let refused = json!({ "evaluated": false, "refused": "refused: flake.lock names \u{1b}[31m elsewhere" });
+        let e = format!("{:#}", super::findings(&refused).unwrap_err());
+        assert!(e.starts_with("not committed: refused: flake.lock names") && !e.contains('\u{1b}'), "{e}");
+    }
 }

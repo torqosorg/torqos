@@ -26,6 +26,11 @@ pub trait Machine {
     /// Propose `diff` against `base` and apply it (with `confirm` minutes: commit confirmed). The
     /// broker's tier must be `tier`. Returns the applied ledger entry's number.
     fn commit(&self, diff: &str, base: &str, tier: &str, reason: &str, confirm: Option<u32>) -> Result<u64>;
+    /// `commit` evaluated once, by the broker, after the password (ADR-069): `review` is shown what that evaluation
+    /// found (None: the change builds nothing, so nothing was evaluated) and says whether it lands; its error is the
+    /// commit's, and nothing lands. None: it said no, and the proposal is declined. `files` are the change's files as
+    /// the diff makes them: the broker reads the diff; a stand-in for it may read these.
+    fn commit_asking(&self, diff: &str, base: &str, tier: &str, reason: &str, confirm: Option<u32>, files: &[(String, Option<String>)], review: &mut dyn FnMut(Option<&Evaluated>) -> Result<bool>) -> Result<Option<u64>>;
     /// What the running system needs before it is all in use (ADR-049), as a sentence; None: nothing, or not
     /// a machine that can say.
     fn needs(&self) -> Option<String> {
@@ -267,6 +272,10 @@ pub struct Evaluated {
     pub ssh: SshFacts,
     /// Whether the configuration reads the tree's files (`configDir`).
     pub reads_tree: bool,
+    /// SSH as the configuration before the change has it, where the broker read it with the change's evaluation
+    /// (ADR-069: SSH on after it). None: not read there (torqcli's own check reads it itself, as ever).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_before: Option<SshFacts>,
 }
 
 /// `commit check`'s result, kept with the candidate it checked: a `commit` of exactly those changes
@@ -1925,10 +1934,7 @@ impl<'a> Session<'a> {
         // A tree file the configuration does not read would commit and change nothing: a flake.nix
         // that does not pass `configDir` to torq.lib.mkSystem (as `torq pkg` checked).
         if files.iter().any(|(p, _)| p != "flake.lock") && !result.reads_tree {
-            bail!(
-                "this machine's config does not read its settings files yet: its flake.nix must call \
-                 torq.lib.mkSystem with `configDir = ./.;` (a system change, made as Nix)"
-            );
+            bail!("{NOT_READ}");
         }
         let before = if ssh_relevant && result.ssh.state.on { Some(ssh_before(m, &self.cache, base)?) } else { None };
         Ok((Checked { key, result, before }, false))
@@ -2063,9 +2069,19 @@ impl<'a> Session<'a> {
             let said = format!("proposed as #{seq}: a person applies it (request system apply {seq}).{checked}");
             return Ok(warned + &self.said(&said) + &kept);
         }
-        let (checked, reused) = self.checked(&base, &files, ssh_relevant)?;
-        let reused_note = if reused { self.said("The candidate is as `commit check` checked it: that check's result is used, not evaluated again.") } else { String::new() };
-        let warned = reused_note + &self.warned(&checked.result.warnings);
+        // `commit at` lands later, by its schedule: evaluated here, as the person, before it is approved. Any other
+        // commit is evaluated once, by the broker, after the password (ADR-069), and what that finds is read then.
+        let early = match at {
+            Some(_) => Some(self.checked(&base, &files, ssh_relevant)?),
+            None => None,
+        };
+        let warned = match &early {
+            Some((checked, reused)) => {
+                let note = if *reused { self.said("The candidate is as `commit check` checked it: that check's result is used, not evaluated again.") } else { String::new() };
+                note + &self.warned(&checked.result.warnings)
+            }
+            None => String::new(),
+        };
         let compare = a.compare(&self.whole())?;
         let mut shown: String = compare.lines().map(|l| format!("{}\n", crate::history::clean(l))).collect();
         // What there is to read beyond the comparison starts here.
@@ -2076,7 +2092,7 @@ impl<'a> Session<'a> {
         // on): keys only and none, nobody could log in; with some, approving it approves exactly those
         // (as the changed configuration has them). Whether this turns SSH on is read from the
         // evaluated configurations, before (kept by commit, or evaluated) and after: every way counts.
-        if ssh_relevant {
+        if let (true, Some((checked, _))) = (ssh_relevant, &early) {
             let (m, cache) = (self.machine, self.cache.clone());
             let before = checked.before.clone();
             let before = || match before {
@@ -2099,14 +2115,14 @@ impl<'a> Session<'a> {
         }
         // What the configuration warns of (NixOS's `warnings`), with what is approved.
         shown.push_str(&warned);
-        let why = match (tier, others.is_empty()) {
+        let asks = match (tier, others.is_empty()) {
             ("system", _) => Some("This changes the system (all users).".to_string()),
             (_, false) => Some(format!("This changes the settings of: {}.", others.join(", "))),
             _ => None,
         };
         // Already approved (the install question): asked again only with what it did not show.
         let more = shown[compared..].to_string();
-        let why = why.filter(|_| !asked || !more.trim().is_empty());
+        let why = asks.clone().filter(|_| !asked || !more.trim().is_empty());
         let shown = if asked { more } else { shown };
         // Asked: the warnings were shown with the question; not asked, they come with the outcome.
         let warned = if why.is_some() { String::new() } else { warned };
@@ -2130,10 +2146,52 @@ impl<'a> Session<'a> {
             self.discard()?;
             return Ok(warned + &self.said(&format!("commit at {local} scheduled (#{seq}): it lands then unless the configuration changes first; `clear system commit` cancels it")));
         }
-        let seq = self.machine.commit(&diff, &base, tier, &reason, confirm)?;
-        self.keep_after(&base, &files, &checked.result.ssh);
+        // What the broker's one evaluation found (ADR-069): refused as before where nobody could log in over SSH, or
+        // the configuration does not read the tree; SSH's keys and the warnings shown, and asked about again only
+        // where there was a question and there is something to read; otherwise said with the outcome.
+        let (m, cache) = (self.machine, self.cache.clone());
+        let reads_files = files.iter().any(|(p, _)| p != "flake.lock");
+        let (mut after, mut said, mut declined) = (None, String::new(), None);
+        let mut review = |found: Option<&Evaluated>| -> Result<bool> {
+            let Some(found) = found else { return Ok(true) };
+            if reads_files && !found.reads_tree {
+                bail!("{NOT_READ}");
+            }
+            let mut read = String::new();
+            if ssh_relevant {
+                // SSH before the change, as the broker read it with the change (ADR-069); a stand-in that did not: read here.
+                let before = || match found.ssh_before.clone() {
+                    Some(b) => Ok(b),
+                    None => ssh_before(m, &cache, &base),
+                };
+                read.push_str(&ssh_review(m, before, &found.ssh, "committed", &ui)?);
+            }
+            read.push_str(&warned_lines(&ui, &found.warnings));
+            after = Some(found.ssh.clone());
+            match &asks {
+                Some(why) if !read.trim().is_empty() => {
+                    // The broker waits this long for the answer, its lock held (ADR-069): said with the question.
+                    let within = torq_wire::socket::ANSWER_SECONDS / 60;
+                    let stop = m.ask(&format!("{read}{} ", ui.line("", &format!("{why} Commit? (answer within {within} minutes)")))).go_on("committed")?;
+                    let yes = stop.is_none();
+                    declined = stop;
+                    Ok(yes)
+                }
+                _ => {
+                    said = read;
+                    Ok(true)
+                }
+            }
+        };
+        let Some(seq) = self.machine.commit_asking(&diff, &base, tier, &reason, confirm, &files, &mut review)? else {
+            // The person said no to what the evaluation found: the broker declined the proposal; the candidate is kept.
+            return Ok(declined.unwrap_or_else(|| "Not committed.\n".to_string()));
+        };
+        if let Some(ssh) = &after {
+            self.keep_after(&base, &files, ssh);
+        }
         let kept = self.discard_committed();
-        Ok(warned + &match confirm {
+        Ok(warned + &said + &match confirm {
             Some(m) => format!(
                 "{}{}",
                 self.said(&format!("commit confirmed will be automatically rolled back in {m} minute{} unless confirmed (change #{seq})", if m == 1 { "" } else { "s" })),
@@ -2154,8 +2212,7 @@ impl<'a> Session<'a> {
 
     /// What the configuration warns of (NixOS's `warnings`, as `check` read them), one `!` line each.
     fn warned(&self, warnings: &[String]) -> String {
-        let ui = self.ui();
-        warnings.iter().map(|w| format!("{}\n", ui.line("! ", &format!("warning: {}", crate::history::clean(w))))).collect()
+        warned_lines(&self.ui(), warnings)
     }
 
     /// `file list|show|edit|delete`: the config repo's own Nix files, the escape hatch for what is
@@ -2735,6 +2792,16 @@ fn settings_changed(compare: &str) -> usize {
 /// - Keys only after it, and none: refused — nobody could log in, and getting back in needs the
 ///   console. Keys only, and newly so (SSH just on, passwords just turned off) or other keys than
 ///   before (a key removed, another owner): the keys, approved as they are.
+/// What the configuration warns of (NixOS's `warnings`), one `!` line each.
+fn warned_lines(ui: &crate::ui::Ui, warnings: &[String]) -> String {
+    warnings.iter().map(|w| format!("{}\n", ui.line("! ", &format!("warning: {}", crate::history::clean(w))))).collect()
+}
+
+/// A tree file the configuration does not read would commit and change nothing: a flake.nix that does not pass
+/// `configDir` to torq.lib.mkSystem (as `torq pkg` checked).
+const NOT_READ: &str = "this machine's config does not read its settings files yet: its flake.nix must call \
+     torq.lib.mkSystem with `configDir = ./.;` (a system change, made as Nix)";
+
 pub fn ssh_review(m: &dyn Machine, before: impl FnOnce() -> Result<SshFacts>, after: &SshFacts, verb: &str, ui: &crate::ui::Ui) -> Result<String> {
     let now = after.state;
     if !now.on {
@@ -2860,7 +2927,7 @@ fn words_in(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::path::Path;
     use std::process::Command;
 
@@ -2948,6 +3015,11 @@ mod tests {
         known_hosts: Vec<String>,
         /// What the broker's check of an agent's proposal found (None: it says nothing of one).
         proposal_check: Option<ProposalCheck>,
+        /// The commits whose review said no after the broker's evaluation (their reasons): declined, nothing landed.
+        declined_asks: RefCell<Vec<String>>,
+        /// Answer no to the question asked after the broker's evaluation (yes, per `answer`, before it).
+        no_after_evaluation: bool,
+        evaluated: Cell<bool>,
     }
     impl Machine for Fake {
         /// One evaluation: the warnings a test gives, and SSH after the change — as the evaluator would:
@@ -2971,7 +3043,7 @@ mod tests {
             let passwords = has("nixos/services.json", &|v| v.pointer("/openssh/settings/PasswordAuthentication") == yes);
             let state = self.ssh_state.map_or(Ssh { on: old || nixos, passwords }, |s| s.1);
             let paths: Vec<&String> = files.iter().map(|(p, _)| p).collect();
-            Ok(Evaluated { warnings: self.warnings.clone(), ssh: SshFacts { state, admits: serde_json::json!({ "when": "after", "files": paths }) }, reads_tree: true })
+            Ok(Evaluated { warnings: self.warnings.clone(), ssh: SshFacts { state, admits: serde_json::json!({ "when": "after", "files": paths }) }, reads_tree: true, ssh_before: None })
         }
         /// SSH before the change: off, unless a test says.
         fn ssh_at(&self, _base: &str) -> Result<SshFacts> {
@@ -2986,6 +3058,22 @@ mod tests {
         }
         fn show(&self, line: &str) {
             self.shown.borrow_mut().push(line.into());
+        }
+        /// As the broker does it (ADR-069): one evaluation, after the password — here the same stand-in as
+        /// `evaluate` (counted with its checks) — what it found to `review`, and the change lands only on its yes.
+        fn commit_asking(&self, diff: &str, base: &str, tier: &str, reason: &str, confirm: Option<u32>, files: &[(String, Option<String>)], review: &mut dyn FnMut(Option<&Evaluated>) -> Result<bool>) -> Result<Option<u64>> {
+            if self.refuse {
+                bail!("commit refused: busy");
+            }
+            let found = self.evaluate(base, files)?;
+            self.evaluated.set(true);
+            let yes = review(Some(&found));
+            self.evaluated.set(false);
+            if !yes? {
+                self.declined_asks.borrow_mut().push(reason.to_string());
+                return Ok(None);
+            }
+            self.commit(diff, base, tier, reason, confirm).map(Some)
         }
         fn commit(&self, diff: &str, base: &str, tier: &str, reason: &str, confirm: Option<u32>) -> Result<u64> {
             if self.refuse {
@@ -3038,6 +3126,9 @@ mod tests {
         fn ask(&self, q: &str) -> Answer {
             self.meanwhile();
             self.asked.borrow_mut().push(q.into());
+            if self.no_after_evaluation && self.evaluated.get() {
+                return Answer::No;
+            }
             match (self.answer, self.no) {
                 (true, _) => Answer::Yes,
                 (false, true) => Answer::No,
@@ -3196,6 +3287,10 @@ mod tests {
         }
     }
     impl Fake {
+        /// The last question asked: after a commit, the one about what the broker's evaluation found, if it asked one.
+        fn last_asked(&self) -> String {
+            self.asked.borrow().last().cloned().unwrap_or_default()
+        }
         fn meanwhile(&self) {
             match self.meanwhile.borrow_mut().take() {
                 Some(Meanwhile::Take(p)) => self.taken.borrow_mut().push(crate::exclusive::take(&crate::exclusive::path_for(&p), &crate::exclusive::Holder::me(), &crate::history::Clock::system()).unwrap().0),
@@ -4125,7 +4220,9 @@ mod tests {
         run(&mut s, &["configure", "set services openssh enable true"]);
         let e = format!("{:#}", s.exec("commit").unwrap_err());
         assert!(e.contains("lets in dev's keys only, and they have none") && e.contains("PasswordAuthentication true"), "{e}");
-        assert!(m.commits.borrow().is_empty() && m.asked.borrow().is_empty(), "nothing asked, nothing committed");
+        // Asked about the change first (ADR-069: the broker evaluates it after the password); refused once that found
+        // nobody could log in: nothing committed, nothing more asked.
+        assert!(m.commits.borrow().is_empty() && m.asked.borrow().len() == 1 && !m.last_asked().contains("Keys"), "asked once, nothing committed");
         assert_eq!(m.ssh_asked.borrow()[0]["files"][0], "nixos/services.json", "as the change will have it");
         // The old list is never added to: it says what to set instead.
         let e = format!("{:#}", s.exec("set torq services enabled ssh").unwrap_err());
@@ -4135,7 +4232,8 @@ mod tests {
         let mut s = session(d.path(), None, &m);
         run(&mut s, &["configure", "set services openssh enable true"]);
         assert_eq!(s.exec("commit").unwrap(), "commit complete (change #42)\n");
-        let q = m.asked.borrow()[0].clone();
+        assert_eq!(m.asked.borrow().len(), 2, "the change, then the keys the evaluation found");
+        let q = m.last_asked();
         assert!(q.contains("Keys that will be able to log in as dev:\n    256 SHA256:abc dev@mac (ED25519)  (from /home/dev/.ssh/authorized_keys)\n"), "{q}");
     }
 
@@ -4164,18 +4262,19 @@ mod tests {
         // Passwords turned off, with a key: the keys are approved as they are.
         let m = Fake { answer: true, ssh_state: Some((with_passwords, keys_only)), keys: vec![key.clone()], ..Default::default() };
         commit(&m).unwrap();
-        assert!(m.asked.borrow()[0].contains("Keys that will be able to log in as dev:"), "{}", m.asked.borrow()[0]);
+        assert!(m.last_asked().contains("Keys that will be able to log in as dev:"), "{}", m.last_asked());
         // Other keys than before: shown.
         let m = Fake { answer: true, ssh_state: Some((keys_only, keys_only)), keys: vec![key.clone()], keys_before: Some(vec![]), ..Default::default() };
         commit(&m).unwrap();
-        assert!(m.asked.borrow()[0].contains("Keys that will be able to log in as dev:"));
+        assert!(m.last_asked().contains("Keys that will be able to log in as dev:"));
         // The same keys: nothing to say. Passwords newly allowed: said.
         let m = Fake { answer: true, ssh_state: Some((keys_only, keys_only)), keys: vec![key.clone()], ..Default::default() };
         commit(&m).unwrap();
-        assert!(!m.asked.borrow()[0].contains("Keys that"), "{}", m.asked.borrow()[0]);
+        assert!(!m.last_asked().contains("Keys that"), "{}", m.last_asked());
+        assert_eq!(m.asked.borrow().len(), 1, "nothing more to read: not asked again");
         let m = Fake { answer: true, ssh_state: Some((keys_only, with_passwords)), keys: vec![key], ..Default::default() };
         commit(&m).unwrap();
-        assert!(m.asked.borrow()[0].contains("! SSH will accept passwords"), "{}", m.asked.borrow()[0]);
+        assert!(m.last_asked().contains("! SSH will accept passwords"), "{}", m.last_asked());
     }
 
     #[test]
@@ -4738,7 +4837,7 @@ mod tests {
             let mut s = session(d.path(), None, &m);
             run(&mut s, &["configure", line, "set services openssh settings PasswordAuthentication true"]);
             s.exec("commit").unwrap_or_else(|e| panic!("{line}: {e:#}"));
-            let q = m.asked.borrow()[0].clone();
+            let q = m.last_asked();
             assert!(q.contains("! SSH will accept passwords as well as keys") && q.contains("repeated wrong guesses are blocked"), "{line}: {q}");
         }
         // What the evaluation says counts, not what the files look like: already on, nothing to say.
@@ -4746,7 +4845,7 @@ mod tests {
         let (d, m) = (repo(), Fake { answer: true, ssh_state: Some((on, on)), ..Default::default() });
         let mut s = session(d.path(), None, &m);
         run(&mut s, &["configure", "set services openssh ports [ 2222 ]", "commit"]);
-        assert!(!m.asked.borrow()[0].contains("SSH will accept"), "{}", m.asked.borrow()[0]);
+        assert!(!m.last_asked().contains("SSH will accept"), "{}", m.last_asked());
         // Any system-tier change is evaluated (a software update too: audit of 2026-10-31); only a
         // person's own data files, which cannot touch SSH, are not.
         let (d, m) = (repo_with_software(), Fake { answer: true, ssh_state: Some((Ssh::default(), on)), ..Default::default() });
@@ -4760,8 +4859,8 @@ mod tests {
     }
 
     /// What the configuration warns of (NixOS's `warnings`: a group nothing declares, say; KNOWN-GAPS
-    /// 6z) reaches the person: at `commit check`, with the question before a system change, and with
-    /// the outcome of a change nobody is asked about.
+    /// 6z) reaches the person: at `commit check`, with the question after the broker's evaluation of a system
+    /// change (ADR-069), and with the outcome of a change nobody is asked about.
     #[test]
     fn the_configurations_warnings_are_shown() {
         let warn = "torq: viper's group docker does not exist";
@@ -4771,7 +4870,15 @@ mod tests {
         run(&mut s, &["configure", "set time timeZone UTC"]);
         assert_eq!(s.exec("commit check").unwrap(), format!("! warning: {warn}\nconfiguration check succeeds\n"));
         assert_eq!(s.exec("commit").unwrap(), "commit complete (change #42)\n", "shown with the question, not again");
-        assert!(m.asked.borrow()[0].contains(&format!("! warning: {warn}\n")), "{}", m.asked.borrow()[0]);
+        let asked = m.asked.borrow().clone();
+        assert!(asked.len() == 2 && !asked[0].contains("warning") && asked[1].contains(&format!("! warning: {warn}\n")), "{asked:?}");
+        // No to what it found: nothing lands, the candidate is kept, and it is said as a no is.
+        let (d, m) = (repo(), Fake { answer: true, no_after_evaluation: true, warnings: vec![warn.into()], ..Default::default() });
+        let mut s = session(d.path(), None, &m);
+        run(&mut s, &["configure", "set time timeZone UTC"]);
+        assert_eq!(s.exec("commit").unwrap(), "Not committed.\n");
+        assert!(m.commits.borrow().is_empty() && m.declined_asks.borrow().len() == 1);
+        assert!(s.exec("show | compare").unwrap().contains("timeZone"), "the candidate is kept");
         // A person's own settings: no question, so with the outcome.
         let (d, m) = (repo(), fake());
         let mut s = session(d.path(), None, &m);
@@ -5587,8 +5694,9 @@ mod tests {
         assert_eq!(*m.ssh_calls.borrow(), 2);
     }
 
-    /// `commit check` then `commit`: the check is not done twice — unless the candidate changed, or
-    /// its base moved. Said plainly when it is used.
+    /// `commit check` then `commit`: the broker evaluates the commit itself, once, after the password (ADR-069), so the
+    /// check's result is not what is approved, and not said to be. `commit at`, which lands later, uses it — unless the
+    /// candidate changed, or its base moved; said plainly when it is used.
     #[test]
     fn commit_after_commit_check_uses_its_result() {
         let (d, m) = (repo(), Fake { answer: true, warnings: vec!["w1".into()], ..Default::default() });
@@ -5597,24 +5705,32 @@ mod tests {
         run(&mut s, &["configure", "set system host-name three"]);
         assert!(s.exec("commit check").unwrap().ends_with("configuration check succeeds\n"));
         assert_eq!(m.checks.borrow().len(), 1);
-        // Another session, the same shared candidate: its commit uses the check.
+        // Another session, the same shared candidate: its commit is the broker's to evaluate, once.
         let mut s2 = session(d.path(), Some(saved.clone()), &m);
         s2.exec("configure").unwrap();
         assert_eq!(s2.exec("commit").unwrap(), "commit complete (change #42)\n");
+        assert_eq!(m.checks.borrow().len(), 2, "the broker's evaluation, after the password");
+        let asked = m.asked.borrow().clone();
+        assert!(!asked[0].contains("not evaluated again") && asked[1].contains("! warning: w1"), "{asked:?}");
+        // `commit at`: the check is used, and said so.
+        let (d, m) = (repo(), Fake { answer: true, warnings: vec!["w1".into()], ..Default::default() });
+        let mut s = session(d.path(), None, &m);
+        run(&mut s, &["configure", "set system host-name three", "commit check"]);
+        s.exec("commit at \"2026-11-08 10:00\"").unwrap();
         assert_eq!(m.checks.borrow().len(), 1, "not evaluated again");
         let q = m.asked.borrow()[0].clone();
         assert!(q.contains("that check's result is used, not evaluated again") && q.contains("! warning: w1"), "said, with the check's warnings: {q}");
         // Changed after the check: evaluated again.
         let (d, m) = (repo(), Fake { answer: true, ..Default::default() });
         let mut s = session(d.path(), None, &m);
-        run(&mut s, &["configure", "set system host-name three", "commit check", "set system host-name four", "commit"]);
+        run(&mut s, &["configure", "set system host-name three", "commit check", "set system host-name four", "commit at 10:00"]);
         assert_eq!(m.checks.borrow().len(), 2);
         assert_eq!(m.checks.borrow()[1][0].1.as_deref().map(|c| c.contains("four")), Some(true), "the candidate as it is");
         assert!(!m.asked.borrow()[0].contains("not evaluated again"));
         // Changed and changed back: the same changes, the same check.
         let (d, m) = (repo(), Fake { answer: true, ..Default::default() });
         let mut s = session(d.path(), None, &m);
-        run(&mut s, &["configure", "set system host-name three", "commit check", "set system host-name four", "set system host-name three", "commit"]);
+        run(&mut s, &["configure", "set system host-name three", "commit check", "set system host-name four", "set system host-name three", "commit at 10:00"]);
         assert_eq!(m.checks.borrow().len(), 1);
         // The base moved: the kept check is of another configuration (and the commit is refused).
         let (d, m) = (repo(), Fake { answer: true, ..Default::default() });
@@ -5628,13 +5744,13 @@ mod tests {
         sh(d.path(), "printf x > other && git add -A && git commit -qm moved");
         assert!(format!("{:#}", s.exec("commit").unwrap_err()).contains("has changed since your candidate was started"));
         assert_eq!(m.checks.borrow().len(), 1);
-        // A check that failed is no result: the commit evaluates (and fails) again.
+        // A check that failed is no result: the commit is evaluated (and fails) again — by the broker, after the question.
         let (d, m) = (repo(), Fake { answer: true, broken: Some("error: undefined variable 'x'".into()), ..Default::default() });
         let mut s = session(d.path(), None, &m);
         run(&mut s, &["configure", "set system host-name three"]);
         assert!(s.exec("commit check").is_err() && s.exec("commit").is_err());
         assert_eq!(m.checks.borrow().len(), 2);
-        assert!(m.asked.borrow().is_empty() && m.commits.borrow().is_empty(), "an error is said before anything is asked");
+        assert!(m.asked.borrow().len() == 1 && m.commits.borrow().is_empty(), "asked about the change; its evaluation failed; nothing committed");
     }
 
     /// In operational mode, the software an update loads is offered for install at once — when it is
@@ -5693,7 +5809,7 @@ mod tests {
         s.asks = true;
         assert_eq!(s.exec("request system software rollback 1").unwrap(), "commit complete (change #42)\n");
         assert!(m.asked.borrow()[0].ends_with("Install it now? "));
-        // An error is said before any password: the check fails, nothing is committed.
+        // An error is said, and nothing committed: the broker's evaluation fails, after the install question (ADR-069).
         let (d, m) = (repo_with_software(), Fake { answer: true, broken: Some("error: attribute 'x' missing".into()), ..Default::default() });
         let mut s = session(d.path(), None, &m);
         s.asks = true;
@@ -5712,14 +5828,14 @@ mod tests {
         run(&mut s, &["set system host-name four", "commit | display detail"]);
         let shown = m.shown.borrow().clone();
         let at = |l: &str| shown.iter().position(|x| x.starts_with(l)).unwrap_or_else(|| panic!("{l}: {shown:?}"));
-        assert!(at("Evaluating the configuration, as the broker will build it…") < at("  (nix eval's own output)"));
-        assert!(at("  (nix eval's own output)") < at("Evaluating the configuration, as the broker will build it: done ("));
-        assert!(at("Evaluating the configuration, as the broker will build it: done (") < at("  (the broker's build output)"));
+        // The broker evaluates it (ADR-069), then builds it: its output, in that order.
+        assert!(at("  (nix eval's own output)") < at("  (the broker's build output)"));
+        assert!(!shown.iter().any(|l| l.starts_with("Evaluating the configuration, as the broker will build it")), "not evaluated here: {shown:?}");
         assert!(!m.detail.get(), "for that command alone");
-        // A check then: said that it is not evaluated again; the update's steps too.
+        // A check then: its own steps; the update's steps too.
         m.shown.borrow_mut().clear();
-        run(&mut s, &["set system host-name five", "commit check", "commit confirmed 5 | display detail"]);
-        assert!(m.shown.borrow().iter().any(|l| l.contains("not again — `commit check` evaluated these same changes")), "{:?}", m.shown.borrow());
+        run(&mut s, &["set system host-name five", "commit check | display detail", "commit confirmed 5"]);
+        assert!(m.shown.borrow().iter().any(|l| l.starts_with("Evaluating the configuration, as the broker will build it: done (")), "{:?}", m.shown.borrow());
         let (d, m) = (repo_with_software(), Fake { answer: true, ..Default::default() });
         let mut s = session(d.path(), None, &m);
         s.exec("request system update | display detail").unwrap();

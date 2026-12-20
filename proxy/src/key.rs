@@ -181,7 +181,8 @@ async fn from_broker(agent: &str, provider: Provider) -> Result<ModelKey, String
             match serde_json::from_slice::<Frame>(l) {
                 Ok(Frame::Out(t)) => out.push_str(&t),
                 Ok(Frame::Exit(c)) => code = Some(c),
-                Ok(Frame::Err(_)) | Err(_) => {}
+                // Nothing it sends asks a question (`apply --ask` is torqcli's alone).
+                Ok(Frame::Err(_) | Frame::Ask(_)) | Err(_) => {}
             }
         }
         let got = match code {

@@ -47,6 +47,19 @@ pub enum Frame {
     Out(String),
     Err(String),
     Exit(i32),
+    /// `apply --ask` (ADR-069): what the one evaluation found, as JSON text. The caller sends one `Answer` line back,
+    /// within `ANSWER_SECONDS`; anything else, or nothing, is a no.
+    Ask(String),
+}
+
+/// How long a caller has to answer an `Ask`: the broker holds its lock meanwhile, and nothing else changes the machine.
+pub const ANSWER_SECONDS: u64 = 120;
+
+/// The caller's answer to an `Ask` frame: one JSON line. `true` lands the change.
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    pub answer: bool,
 }
 
 #[cfg(test)]
@@ -61,6 +74,9 @@ mod tests {
         assert_eq!(serde_json::to_string(&Frame::Out("x\n".into())).unwrap(), r#"{"out":"x\n"}"#);
         assert_eq!(serde_json::to_string(&Frame::Err("e".into())).unwrap(), r#"{"err":"e"}"#);
         assert_eq!(serde_json::to_string(&Frame::Exit(NEED_PASSWORD)).unwrap(), r#"{"exit":77}"#);
+        assert_eq!(serde_json::to_string(&Frame::Ask(r#"{"evaluated":false}"#.into())).unwrap(), r#"{"ask":"{\"evaluated\":false}"}"#);
+        assert_eq!(serde_json::to_string(&Answer { answer: true }).unwrap(), r#"{"answer":true}"#);
+        assert!(serde_json::from_str::<Answer>(r#"{"answer":"yes"}"#).is_err());
         let back: Request = serde_json::from_str(r#"{"args":["apply","3"],"diff":"d"}"#).unwrap();
         assert_eq!((back.args, back.diff), (vec!["apply".to_string(), "3".to_string()], Some("d".to_string())));
     }

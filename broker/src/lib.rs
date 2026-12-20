@@ -54,6 +54,13 @@ pub struct Broker {
     system_profile: PathBuf,
     /// The `commit confirmed` commands (see config.rs for each).
     build_cmd: String,
+    /// What evaluates a commit before it lands (`apply --ask`, ADR-069): `{flake}`, `{apply}`. Empty: this broker
+    /// evaluates nothing itself, and `--ask` is refused.
+    evaluate_cmd: String,
+    /// The configuration a commit builds: `nixosConfigurations.<config_name>` (torq.broker.configName).
+    config_name: String,
+    /// The Nix store, where a derivation root evaluated must still be before it is built (ADR-069).
+    store_dir: PathBuf,
     activate_cmd: String,
     snapshot_cmd: String,
     snapshot_dir: PathBuf,
@@ -260,6 +267,10 @@ fn fill(template: &str, vars: &[(&str, &str)]) -> String {
 
 /// How much of one line of a build's stderr is looked at: Nix's SQLite error, with its file's path, is far shorter.
 const LINE_LOOKED_AT: usize = 4096;
+/// How much of a command's standard error the broker keeps to read (`watched`): an evaluation's warnings.
+const KEPT_STDERR: usize = 64 << 10;
+/// Where the broker keeps SSH as the last commit `apply --ask` landed has it (ADR-069): that commit's id and SSH_NIX's answer.
+const SSH_KEPT: &str = "ssh-head.json";
 /// How long a build's stderr is still passed on after the build has ended: anything it left running may hold the
 /// pipe open for good, and the broker must not wait on that with its lock held.
 const STDERR_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
@@ -301,7 +312,8 @@ fn may_run_again(before: &(Option<PathBuf>, Option<PathBuf>), after: &(Option<Pa
 }
 
 /// Run `c`, its stderr passed on to the broker's own as it comes (bytes, so a progress line drawn with \r shows), and
-/// whether Nix said there that one of its caches under `cache` is damaged.
+/// whether Nix said there that one of its caches under `cache` is damaged. The output's `stderr` is the first
+/// `KEPT_STDERR` bytes of it, and the last as many (an evaluation's warnings, and the error that stopped it: ADR-069).
 fn watched(c: &mut Command, cache: Option<&Path>) -> std::io::Result<(std::process::Output, bool)> {
     use std::io::Read as _;
     let mut child = c.stderr(Stdio::piped()).spawn()?;
@@ -311,7 +323,7 @@ fn watched(c: &mut Command, cache: Option<&Path>) -> std::io::Result<(std::proce
     let (seen, (ended, end)) = (damaged.clone(), std::sync::mpsc::channel());
     std::thread::spawn(move || {
         let mut to = std::io::stderr();
-        let (mut line, mut chunk) = (Vec::new(), [0u8; 8192]);
+        let (mut line, mut chunk, mut kept, mut tail) = (Vec::new(), [0u8; 8192], Vec::new(), std::collections::VecDeque::<u8>::new());
         let look = |line: &[u8]| {
             if within.as_deref().is_some_and(|w| cache_damage_ended_it(line, w)) {
                 seen.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -327,6 +339,11 @@ fn watched(c: &mut Command, cache: Option<&Path>) -> std::io::Result<(std::proce
                 };
                 // The broker's own stderr: if it is gone, there is nowhere left to say so.
                 let _ = to.write_all(&chunk[..n]);
+                let head = n.min(KEPT_STDERR.saturating_sub(kept.len()));
+                kept.extend_from_slice(&chunk[..head]);
+                tail.extend(&chunk[head..n]);
+                let over = tail.len().saturating_sub(KEPT_STDERR);
+                tail.drain(..over);
                 for &b in &chunk[..n] {
                     if b == b'\n' || b == b'\r' {
                         look(&line);
@@ -338,12 +355,18 @@ fn watched(c: &mut Command, cache: Option<&Path>) -> std::io::Result<(std::proce
             }
             look(&line);
         }
+        if !tail.is_empty() {
+            kept.extend_from_slice(b"\n[...]\n");
+            kept.extend(tail);
+        }
         // The broker may have stopped waiting already (STDERR_AFTER): then nobody is told, and nobody needs to be.
-        let _ = ended.send(());
+        let _ = ended.send(kept);
     });
-    let out = child.wait_with_output()?;
+    let mut out = child.wait_with_output()?;
     // Ended, or still held open by something the command left behind: either way the broker goes on.
-    let _ = end.recv_timeout(STDERR_AFTER);
+    if let Ok(kept) = end.recv_timeout(STDERR_AFTER) {
+        out.stderr = kept;
+    }
     Ok((out, damaged.load(std::sync::atomic::Ordering::Relaxed)))
 }
 
@@ -633,6 +656,37 @@ fn holders(path: &Path) -> Vec<String> {
     found
 }
 
+/// What `apply` checked of a proposal, and what it will commit (`vet_apply`, `land`).
+struct ApplyVetted {
+    p: Entry,
+    files: Vec<String>,
+    tier: Tier,
+    rechecked_on: Option<String>,
+    anchor_system: Option<String>,
+    /// The commit's message.
+    msg: String,
+    /// HEAD when it was checked: the commit's parent.
+    before: String,
+    next_seq: u64,
+    /// The proposal's diff, in the broker's state folder while it is applied.
+    diff_file: DropFile,
+}
+
+/// A commit made and evaluated before it lands (`apply --ask`, ADR-069): the git object, off the branch, and the
+/// derivation root evaluated from it (None: nothing needed evaluating, `builds_nothing`).
+struct Prepared {
+    commit: String,
+    drv: Option<String>,
+}
+
+/// The answer to `apply --ask`'s question: land it (with the derivation evaluated and SSH as it has it, if anything was
+/// evaluated); the person said no; or it could not be applied (refused, or it does not evaluate), and why.
+enum Asked {
+    Yes(Option<String>, Option<serde_json::Value>),
+    No,
+    Refused(String),
+}
+
 /// An apply or revert in flight, written to `state/pending.json` before its commit and removed
 /// once its outcome is in the ledger. The commit happens before the (minutes-long) rebuild and the
 /// ledger entry after it, so a broker that dies in between leaves a commit nobody ledgered; the
@@ -742,6 +796,9 @@ impl Broker {
             current_system: PathBuf::from("/run/current-system"),
             system_profile: PathBuf::from("/nix/var/nix/profiles/system"),
             build_cmd: config::BUILD.into(),
+            evaluate_cmd: String::new(),
+            config_name: "torq".into(),
+            store_dir: PathBuf::from("/nix/store"),
             activate_cmd: config::ACTIVATE.into(),
             snapshot_cmd: String::new(),
             snapshot_dir: "/.snapshots".into(),
@@ -1364,6 +1421,17 @@ impl Broker {
     /// Where Nix keeps its own caches for the broker's builds (`<HOME>/.cache/nix`; the broker clears XDG_*).
     pub fn with_nix_cache(mut self, path: impl Into<PathBuf>) -> Self {
         self.nix_cache = Some(path.into());
+        self
+    }
+
+    /// What evaluates a commit before it lands (ADR-069), of configuration `name` (refused: not a plain name), and
+    /// the store its derivations are in.
+    pub fn with_evaluate(mut self, cmd: impl Into<String>, name: &str, store: impl Into<PathBuf>) -> Self {
+        if torq_wire::evaluate::config_name_ok(name) {
+            self.evaluate_cmd = cmd.into();
+            self.config_name = name.into();
+        }
+        self.store_dir = store.into();
         self
     }
 
@@ -2936,7 +3004,39 @@ impl Broker {
     /// Rebuild and switch to `rev`: the commit the caller made or restored, given rather than read
     /// again from HEAD, so not even an outside commit in between could be built in its place.
     fn rebuild(&self, lock: &Lock, rev: &str) -> Result<()> {
-        let mut cmd = self.rebuild_cmd.replace("{repo}", &self.repo.root().to_string_lossy());
+        self.rebuild_as(lock, rev, None)
+    }
+
+    /// The system of the commit as a command builds it: `{flake}#nixosConfigurations.<name>.config.system.build.toplevel`.
+    fn installable(&self) -> String {
+        format!("{{flake}}#nixosConfigurations.{}.config.system.build.toplevel", self.config_name)
+    }
+
+    /// `template` with the commit's system replaced by the derivation `drv` (ADR-069: root evaluated it from that
+    /// commit), its path's shape checked first; as it is when `drv` is None or the command builds the system otherwise
+    /// (then it is evaluated again, as before).
+    fn with_derivation(&self, template: &str, drv: Option<&str>) -> Result<String> {
+        let Some(drv) = drv else { return Ok(template.to_string()) };
+        if !self.is_derivation(drv) {
+            bail!("not a derivation's path in the store: {drv:?}");
+        }
+        Ok(template.replace(&self.installable(), &shell_quote(&format!("{drv}^out"))))
+    }
+
+    /// A derivation's path in this store: `<store>/<32 of nix's base-32>-<name>.drv`, nothing a shell reads.
+    fn is_derivation(&self, path: &str) -> bool {
+        let Some(rest) = path.strip_prefix(&format!("{}/", self.store_dir.display())) else { return false };
+        let (hash, name) = rest.split_at(rest.len().min(32));
+        hash.len() == 32
+            && hash.bytes().all(|b| b.is_ascii_digit() || (b.is_ascii_lowercase() && !b"eotu".contains(&b)))
+            && name.strip_prefix('-').and_then(|n| n.strip_suffix(".drv")).is_some_and(|n| {
+                !n.is_empty() && n.len() <= 200 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-._?=".contains(&b))
+            })
+    }
+
+    /// `rebuild`, or with `drv` (ADR-069) that derivation built where the command builds the commit's system.
+    fn rebuild_as(&self, lock: &Lock, rev: &str, drv: Option<&str>) -> Result<()> {
+        let mut cmd = self.with_derivation(&self.rebuild_cmd, drv)?.replace("{repo}", &self.repo.root().to_string_lossy());
         if cmd.contains("{flake}") {
             cmd = cmd.replace("{flake}", &shell_quote(&self.flake_at(rev)?));
         }
@@ -3074,6 +3174,175 @@ impl Broker {
         self.apply_inner(proposal_seq, approved_by, confirm_tainted, Some(minutes))
     }
 
+    /// `apply --ask` (ADR-069): apply proposal `proposal_seq` as `apply` does (with `confirm`: as a commit confirmed),
+    /// but evaluate it once, as root, before it lands, and land it only if `ask`, shown what was found, says yes.
+    /// Under the lock throughout: every check `apply` makes; the commit made as a git object off the branch
+    /// (`refs/torq/prepared`); the new lock's inputs checked; one evaluation of that commit (`evaluate_cmd`), with
+    /// the build's own URL; then the question. Yes: that commit lands and the derivation evaluated from it is what
+    /// is built. No, no answer, or a configuration that does not evaluate: nothing lands, and the proposal is
+    /// declined on the record, so no change is left waiting. What it ledgered: the change applied, or declined by
+    /// the person's no; Err for anything else (refused, does not evaluate, no answer), declined all the same.
+    pub fn apply_ask(&self, proposal_seq: u64, approved_by: &str, confirm_tainted: bool, confirm: Option<u32>, ask: &mut dyn FnMut(&serde_json::Value) -> Result<bool>) -> Result<Entry> {
+        if !policy::user_name_ok(approved_by) {
+            bail!("{approved_by:?} is not a person's name");
+        }
+        if let Some(minutes) = confirm.filter(|m| !(1..=MAX_CONFIRM_MINUTES).contains(m)) {
+            bail!("commit confirmed takes 1 to {MAX_CONFIRM_MINUTES} minutes, not {minutes}");
+        }
+        if self.evaluate_cmd.is_empty() {
+            bail!("this broker evaluates no change itself (its settings name no `evaluate`, or a configuration name it cannot use): apply it without --ask");
+        }
+        let lock = Lock::acquire(&self.state_dir)?;
+        let v = self.vet_apply(&lock, proposal_seq, approved_by, confirm_tainted, confirm)?;
+        // A no here declines the proposal; one a schedule is to apply is the schedule's (`commit at`), not asked.
+        if at::pending(&self.ledger.read_all()?).iter().any(|s| s.proposal == proposal_seq) {
+            bail!("refused: proposal #{proposal_seq} is scheduled to be applied: cancel that first, or apply it without --ask");
+        }
+        // One prepared commit for the machine: one a broker that died left is dropped first. Anything that fails from
+        // here on declines the proposal, so that none is left waiting that nobody will be asked about again.
+        let prepared = self.repo.drop_prepared().and_then(|()| self.repo.proposal_tree(&v.diff_file.0)).and_then(|tree| self.repo.prepare_commit(&tree, &v.before, &v.msg));
+        let asked = prepared.and_then(|commit| Ok((self.evaluate_and_ask(&lock, &v, &commit, ask)?, commit)));
+        let result = match asked {
+            Ok((Asked::Yes(drv, ssh), commit)) => {
+                // Checked again after the wait: a switch started outside the broker meanwhile, or a head moved by
+                // hand, and nothing lands.
+                let moved = if switch_running() {
+                    Some(format!("a system switch ({SWITCH_UNIT}) started outside the broker while you read"))
+                } else {
+                    match self.repo.head() {
+                        Ok(head) if head == v.before => None,
+                        Ok(_) => Some("the configuration changed outside the broker while you read".to_string()),
+                        Err(e) => Some(format!("the configuration could not be read ({e:#})")),
+                    }
+                };
+                match moved {
+                    None => {
+                        let landed = self.land(&lock, v, approved_by, confirm, None, Some(&Prepared { commit: commit.clone(), drv }));
+                        // SSH as that commit has it: the next commit's "before", not evaluated again (a cache: lost, it is).
+                        if let (Ok(_), Some(ssh)) = (&landed, ssh) {
+                            let _ = self.keep_ssh(&commit, &ssh);
+                        }
+                        landed
+                    }
+                    Some(why) => {
+                        self.not_applied(&v.p, approved_by, &format!("not applied: {why}"))?;
+                        Err(anyhow::anyhow!("refused: {why}; nothing was changed"))
+                    }
+                }
+            }
+            // The person's no, or torqcli's refusal of what was found (nobody could log in, say): one answer on the wire.
+            Ok((Asked::No, _)) => self.not_applied(&v.p, approved_by, "not applied: declined once its evaluation was shown"),
+            Ok((Asked::Refused(why), _)) => {
+                self.not_applied(&v.p, approved_by, &format!("not applied: {why}"))?;
+                Err(anyhow::anyhow!("{why}; nothing was changed"))
+            }
+            Err(e) => {
+                let _ = self.not_applied(&v.p, approved_by, &format!("not applied: {e:#}"));
+                Err(e)
+            }
+        };
+        let _ = self.repo.drop_prepared();
+        result
+    }
+
+    /// `apply --ask`'s evaluation of the prepared `commit`, and the question (ADR-069). Err: what kept it from being
+    /// asked at all.
+    fn evaluate_and_ask(&self, lock: &Lock, v: &ApplyVetted, commit: &str, ask: &mut dyn FnMut(&serde_json::Value) -> Result<bool>) -> Result<Asked> {
+        // A change no module reads builds nothing, so nothing is evaluated: still asked, with nothing to show.
+        if self.builds_nothing(&v.files, &v.before, commit) {
+            return Ok(if ask(&json!({ "evaluated": false }))? { Asked::Yes(None, None) } else { Asked::No });
+        }
+        // What the new lock fetches is checked before root evaluates it (the review of ADR-069, 4).
+        if v.files.iter().any(|f| f == "flake.lock") {
+            if let Err(e) = self.check_inputs(&v.before, commit) {
+                let why = format!("{e:#}");
+                ask(&json!({ "evaluated": false, "refused": why }))?;
+                return Ok(Asked::Refused(why));
+            }
+        }
+        let out = self.evaluation(lock, commit, torq_wire::evaluate::EVALUATE_NIX)?;
+        // What Nix said on its way (NixOS's warnings, or why it stopped), as torqcli reads it: the configuration's
+        // own text, so only as much as the broker keeps, and as text.
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        if !out.status.success() {
+            ask(&json!({ "evaluated": true, "ok": false, "code": out.status.code(), "stderr": said }))?;
+            return Ok(Asked::Refused("the configuration does not evaluate".into()));
+        }
+        let found: serde_json::Value = serde_json::from_slice(&out.stdout).context("reading the evaluation's answer")?;
+        if found.get("missing").is_some() {
+            let why = format!("the config repo has no configuration named `{}`", self.config_name);
+            ask(&json!({ "evaluated": true, "ok": false, "refused": why }))?;
+            return Ok(Asked::Refused(why));
+        }
+        let drv = found["drv"].as_str().filter(|d| self.is_derivation(d)).context("the evaluation named no derivation")?.to_string();
+        // SSH before the change, where it is on after it: who could log in until now, beside who will (torqcli says
+        // when that changes). Kept from the last commit `apply --ask` landed, or evaluated here, before the question,
+        // so the person's two minutes are theirs to read in.
+        let before = match found["ssh"]["on"] == true {
+            true => match self.ssh_before(lock, &v.before) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    let why = format!("SSH as the configuration has it now could not be read: {e:#}");
+                    ask(&json!({ "evaluated": true, "ok": false, "refused": why }))?;
+                    return Ok(Asked::Refused(why));
+                }
+            },
+            false => None,
+        };
+        let findings = json!({ "evaluated": true, "ok": true, "readsTree": found["readsTree"], "ssh": found["ssh"], "sshBefore": before, "stderr": said });
+        Ok(if ask(&findings)? { Asked::Yes(Some(drv), Some(found["ssh"].clone())) } else { Asked::No })
+    }
+
+    /// One evaluation of the config repo at commit `rev` (`evaluate_cmd`, as the build names that commit): `what` of
+    /// its configuration (torq-wire's `over_configurations`), its JSON on stdout.
+    fn evaluation(&self, lock: &Lock, rev: &str, what: &str) -> Result<std::process::Output> {
+        let flake = self.flake_at(rev)?;
+        let apply = torq_wire::evaluate::over_configurations(&self.config_name, what);
+        let cmd = fill(&self.evaluate_cmd, &[("flake", &flake), ("apply", &apply)]);
+        self.run_again_if_cache_damaged("evaluation", || {
+            let mut c = self.shell(lock, &cmd)?;
+            c.stdout(Stdio::piped());
+            Ok(c)
+        })
+    }
+
+    /// SSH as commit `rev` has it: kept, if `apply --ask` landed that commit (`keep_ssh`), else evaluated.
+    fn ssh_before(&self, lock: &Lock, rev: &str) -> Result<serde_json::Value> {
+        let kept: Option<serde_json::Value> = fs::read(self.state_dir.join(SSH_KEPT)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        if let Some(k) = kept.filter(|k| k["commit"] == rev) {
+            return Ok(k["ssh"].clone());
+        }
+        let out = self.evaluation(lock, rev, "ssh c")?;
+        if !out.status.success() {
+            bail!("{}", String::from_utf8_lossy(&out.stderr).lines().rev().find(|l| l.contains("error")).unwrap_or("it does not evaluate").chars().filter(|c| !c.is_control()).take(300).collect::<String>());
+        }
+        let ssh: serde_json::Value = serde_json::from_slice(&out.stdout).context("reading the evaluation's answer")?;
+        if ssh.get("missing").is_some() {
+            bail!("the config repo has no configuration named `{}`", self.config_name);
+        }
+        let _ = self.keep_ssh(rev, &ssh);
+        Ok(ssh)
+    }
+
+    /// SSH as commit `rev` has it, kept beside the ledger for the next commit's "before" (only HEAD's is ever wanted).
+    fn keep_ssh(&self, rev: &str, ssh: &serde_json::Value) -> Result<()> {
+        remote::write_atomic(&self.state_dir, SSH_KEPT, json!({ "commit": rev, "ssh": ssh }).to_string().as_bytes())
+    }
+
+    /// A proposal `apply --ask` did not land, declined on the record by the broker, with why: no change is left
+    /// waiting that the person did not want (ADR-069).
+    fn not_applied(&self, p: &Entry, by: &str, why: &str) -> Result<Entry> {
+        self.ledger.append(NewEntry {
+            actor: "broker".into(),
+            approved_by: Some(by.into()),
+            kind: "declined".into(),
+            tier: p.body.tier.clone(),
+            tainted: false,
+            reason: why.chars().filter(|c| !c.is_control()).take(300).collect(),
+            data: json!({ "proposal": p.body.seq, "files": p.body.data["files"], "asked": true }),
+        })
+    }
+
     /// While a `commit confirmed` waits, nothing else may change the machine: the rollback goes
     /// back to the configuration before it, and would silently take later changes with it.
     fn refuse_if_confirm_pending(&self) -> Result<()> {
@@ -3098,7 +3367,16 @@ impl Broker {
     /// Apply under a lock already held; `scheduled`: what applies it with no person there — the `commit
     /// at` schedule this is the run of (at.rs).
     fn apply_locked(&self, lock: &Lock, proposal_seq: u64, approved_by: &str, confirm_tainted: bool, confirm: Option<u32>, scheduled: Option<u64>) -> Result<Entry> {
+        let v = self.vet_apply(lock, proposal_seq, approved_by, confirm_tainted, confirm)?;
+        self.land(lock, v, approved_by, confirm, scheduled, None)
+    }
+
+    /// Everything `apply` checks before it changes anything: none of it evaluates the configuration. What
+    /// it found is what `land` commits; `apply --ask` (ADR-069) evaluates in between.
+    fn vet_apply(&self, lock: &Lock, proposal_seq: u64, approved_by: &str, confirm_tainted: bool, confirm: Option<u32>) -> Result<ApplyVetted> {
         self.reconcile_locked(lock, approved_by)?;
+        // A commit an `apply --ask` prepared and a broker that died left behind: nothing lands from it (ADR-069).
+        self.repo.drop_prepared()?;
         self.refuse_unledgered_head()?;
         // An outside `nixos-rebuild` switching now would interleave with this one, and the system
         // recorded after it might be that one's (as repair and reconcile check; audit of 2026-10-31).
@@ -3155,8 +3433,8 @@ impl Broker {
 
         // Re-validate against the current repo state (it may have changed since proposing).
         // Gone however this ends (the review of 0.2.1, L1).
-        let tmp = DropFile(self.state_dir.join(format!("proposal-{proposal_seq}.diff")));
-        let tmp = &tmp.0;
+        let diff_file = DropFile(self.state_dir.join(format!("proposal-{proposal_seq}.diff")));
+        let tmp = &diff_file.0;
         fs::write(tmp, &diff)?;
         // Moved on from its base (a desktop saved meanwhile, say): applied only if it does exactly what
         // was shown (ADR-053); then its files, tier and the agent's list are judged again below, as always.
@@ -3217,6 +3495,16 @@ impl Broker {
         );
         let before = self.repo.head()?;
         self.repo.ensure_clean()?; // before recording anything: a failed commit is undone by a reset
+        Ok(ApplyVetted { p, files, tier, rechecked_on, anchor_system, msg, before, next_seq, diff_file })
+    }
+
+    /// Commit what `vet_apply` found, build it and switch to it, and ledger it. `prepared` (`apply --ask`,
+    /// ADR-069): the commit was made already, as a git object off the branch, and root evaluated it; the
+    /// branch moves to it and its derivation is built, so it is not evaluated again.
+    fn land(&self, lock: &Lock, v: ApplyVetted, approved_by: &str, confirm: Option<u32>, scheduled: Option<u64>, prepared: Option<&Prepared>) -> Result<Entry> {
+        let ApplyVetted { p, files, tier, rechecked_on, anchor_system, msg, before, next_seq, diff_file } = v;
+        let proposal_seq = p.body.seq;
+        let tmp = &diff_file.0;
         let mut pending = Pending {
             version: PENDING_VERSION,
             op: "apply".into(),
@@ -3231,8 +3519,24 @@ impl Broker {
             attempts: 0,
         };
         self.write_pending(&pending)?;
-        let commit = self.undo_failed_commit(&pending, self.repo.apply_and_commit(&tmp, &msg))?;
-        let _ = fs::remove_file(&tmp);
+        let landed = match prepared {
+            None => self.repo.apply_and_commit(tmp, &msg),
+            // The commit root evaluated, and nothing else: the branch moves to it.
+            Some(pr) => self.repo.fast_forward(&pr.commit).and_then(|head| {
+                if head != pr.commit {
+                    bail!("the branch is at {head}, not at the prepared commit {}", pr.commit);
+                }
+                Ok(head)
+            }),
+        };
+        let commit = self.undo_failed_commit(&pending, landed)?;
+        let _ = fs::remove_file(tmp);
+        // The system to build: the derivation root evaluated from exactly this commit, while it is still in the
+        // store; else the commit's flake, as `apply` builds it.
+        // The derivation evaluated from this very commit, still in the store, where the command builds the commit's
+        // system by its installable (a command of its own, a test's, builds what it builds: then nothing is said of one).
+        let builds = if confirm.is_some() { &self.build_cmd } else { &self.rebuild_cmd };
+        let drv = prepared.filter(|pr| pr.commit == commit).and_then(|pr| pr.drv.as_deref()).filter(|d| Path::new(d).exists() && builds.contains(&self.installable()));
         pending.commit = Some(commit.clone());
         let snapshot = self.take_snapshot(&lock, &tier.to_string());
         self.write_pending(&pending)?;
@@ -3250,7 +3554,7 @@ impl Broker {
         let activated = match (confirm, &anchor_system) {
             _ if checked.is_err() => Err((checked.unwrap_err(), None)),
             (Some(minutes), Some(anchor)) => self
-                .build_system(&lock, &commit)
+                .build_system_as(&lock, &commit, drv)
                 .and_then(|system| {
                     let deadline = self.schedule_rollback(&lock, timer, minutes)?;
                     self.run_command(&lock, "activation", &self.activate_cmd, &[("system", &system)])?;
@@ -3270,7 +3574,7 @@ impl Broker {
                 .map_err(|e| (e, Some(anchor))),
             // Nothing to build: the system running is the one this commit describes (its other files unchanged).
             (None, _) if self.builds_nothing(&files, &before, &commit) => Ok(None),
-            _ => self.rebuild(&lock, &commit).map(|()| None).map_err(|e| (e, None)),
+            _ => self.rebuild_as(&lock, &commit, drv).map(|()| None).map_err(|e| (e, None)),
         };
         let confirm_record = match activated {
             Ok(c) => c,
@@ -3296,6 +3600,10 @@ impl Broker {
         };
 
         let mut data = at::note(with_snapshot(json!({ "proposal": proposal_seq, "commit": commit, "files": files }), &snapshot), scheduled);
+        // What was built, where `apply --ask` evaluated it (ADR-069): the derivation, not the flake evaluated again.
+        if let Some(d) = drv {
+            data["derivation"] = d.into();
+        }
         if let Some(c) = confirm_record {
             data["confirm"] = c;
         }
@@ -3320,10 +3628,16 @@ impl Broker {
     /// line the build command prints). It stays a GC root (`state/confirm-system`) until the change
     /// settles: a garbage collection between build and activation must not delete it.
     fn build_system(&self, lock: &Lock, rev: &str) -> Result<String> {
+        self.build_system_as(lock, rev, None)
+    }
+
+    /// `build_system`, or with `drv` (ADR-069) that derivation built where the command builds the commit's system.
+    fn build_system_as(&self, lock: &Lock, rev: &str, drv: Option<&str>) -> Result<String> {
         let link = self.build_link();
-        let flake = if self.build_cmd.contains("{flake}") { self.flake_at(rev)? } else { String::new() };
+        let template = self.with_derivation(&self.build_cmd, drv)?;
+        let flake = if template.contains("{flake}") { self.flake_at(rev)? } else { String::new() };
         let vars = [("repo", &*self.repo.root().to_string_lossy()), ("flake", flake.as_str()), ("link", &*link.to_string_lossy())];
-        let out = self.run_command_output(lock, "build", &self.build_cmd, &vars)?;
+        let out = self.run_command_output(lock, "build", &template, &vars)?;
         let system = out.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_string();
         if !system.starts_with('/') {
             bail!("the build printed no system path (got {:?})", out.trim());

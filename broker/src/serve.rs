@@ -9,6 +9,7 @@
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -19,7 +20,7 @@ use torq_broker::config::{self, Settings};
 use torq_broker::ledger::Ledger;
 use torq_broker::policy::Tier;
 use torq_broker::socket::{self, Caller, Change, Frame, Gate, Request};
-use torq_wire::socket::{REFUSED, USAGE};
+use torq_wire::socket::{Answer, ANSWER_SECONDS, REFUSED, USAGE};
 
 /// How many frames may wait for the caller. Past that, lines are left out — counted, and said —
 /// rather than the broker's output ever waiting on the caller (the reviews of ADR-040).
@@ -250,7 +251,9 @@ fn answer(reply: &Reply) -> std::result::Result<i32, Refusal> {
         },
     }
     drop(req);
-    Ok(run(reply, &who, &args))
+    // `apply --ask`: the broker asks its question on this connection, and reads the answer from it (ADR-069).
+    let asks = name == "apply" && sub.try_get_one::<bool>("ask").ok().flatten().copied().unwrap_or(false);
+    Ok(run(reply, &who, &args, asks))
 }
 
 /// How long a person has to answer the dialog.
@@ -417,8 +420,40 @@ fn read_request() -> Result<Request> {
     serde_json::from_slice(&line).context("the request is not one the broker reads")
 }
 
+/// Whether the caller has sent anything since its request, or closed its side, before the broker's question went out:
+/// an answer given without reading the question (ADR-069). Looked at, not read.
+fn answered_early(conn: BorrowedFd<'_>) -> bool {
+    use rustix::net::{recv, RecvFlags};
+    let mut b = [0u8; 1];
+    !matches!(recv(conn, &mut b, RecvFlags::DONTWAIT | RecvFlags::PEEK), Err(rustix::io::Errno::AGAIN))
+}
+
+/// The caller's answer to the broker's question (`apply --ask`, ADR-069): one `Answer` line within `within`, of no more
+/// than a few hundred bytes. Anything else — nothing, too late, too long, not an answer, a caller that has gone — is no.
+fn read_answer(conn: BorrowedFd<'_>, within: Duration) -> bool {
+    use rustix::net::sockopt::{set_socket_timeout, Timeout};
+    let deadline = Instant::now() + within;
+    let (mut line, mut buf) = (Vec::new(), [0u8; 256]);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || line.len() >= buf.len() || set_socket_timeout(conn, Timeout::Recv, Some(left.max(Duration::from_millis(1)))).is_err() {
+            return false;
+        }
+        let n = match rustix::io::read(conn, &mut buf[..256 - line.len()]) {
+            Ok(0) | Err(_) => return false,
+            Ok(n) => n,
+        };
+        if let Some(end) = buf[..n].iter().position(|&b| b == b'\n') {
+            line.extend_from_slice(&buf[..end]);
+            break;
+        }
+        line.extend_from_slice(&buf[..n]);
+    }
+    serde_json::from_slice::<Answer>(&line).is_ok_and(|a| a.answer)
+}
+
 /// The broker itself, as root, with `args`: its output to the caller as it comes, its exit code.
-fn run(reply: &Reply, who: &Caller, args: &[String]) -> i32 {
+fn run(reply: &Reply, who: &Caller, args: &[String], asks: bool) -> i32 {
     let child = Command::new("/proc/self/exe")
         .args(args)
         // Nothing of serve's environment: the broker reads its settings from broker.json.
@@ -428,7 +463,7 @@ fn run(reply: &Reply, who: &Caller, args: &[String]) -> i32 {
         .env("TORQ_CALLER", &who.name)
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .current_dir("/")
-        .stdin(Stdio::null())
+        .stdin(if asks { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn();
@@ -441,8 +476,9 @@ fn run(reply: &Reply, who: &Caller, args: &[String]) -> i32 {
     };
     // Standard error (the build's progress) may be left out when the caller falls behind; standard
     // output — the broker's answer, its JSON — never is: what does not fit waits, up to a limit, and
-    // goes once the broker is done.
-    let forward = |from: Option<Box<dyn Read + Send>>, frame: fn(String) -> Frame, keep: bool| {
+    // goes once the broker is done. With `asks`, the first line of standard output that is the broker's
+    // question goes to the caller as an `Ask`, and the caller's answer back to the broker (ADR-069).
+    let forward = |from: Option<Box<dyn Read + Send>>, frame: fn(String) -> Frame, keep: bool, mut asks: Option<std::process::ChildStdin>| {
         let reply = reply.clone();
         std::thread::spawn(move || {
             let mut held: Vec<Frame> = Vec::new();
@@ -451,6 +487,20 @@ fn run(reply: &Reply, who: &Caller, args: &[String]) -> i32 {
             let mut r = BufReader::new(from);
             let mut line = Vec::new();
             while r.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                if let Some(mut to) = asks.take_if(|_| line.starts_with(b"{\"ask\":")) {
+                    let findings = serde_json::from_slice::<serde_json::Value>(&line).ok().and_then(|v| v.get("ask").map(|f| f.to_string()));
+                    // An answer already waiting, given before the question could be read (or a caller that has closed its
+                    // side): a no, and nothing is asked.
+                    let conn = std::io::stdin();
+                    let yes = !answered_early(conn.as_fd()) && findings.is_some_and(|f| {
+                        reply.send_last(Frame::Ask(f), Instant::now() + Duration::from_secs(socket::TIMEOUT_SECONDS));
+                        read_answer(conn.as_fd(), Duration::from_secs(ANSWER_SECONDS))
+                    });
+                    // One line, which the broker reads; written to a broker that has gone, it fails, and nothing waits on it.
+                    let _ = writeln!(to, "{}", if yes { "yes" } else { "no" });
+                    line.clear();
+                    continue;
+                }
                 let f = frame(String::from_utf8_lossy(&line).into_owned());
                 if keep && (!held.is_empty() || !reply.offer(&f)) {
                     if held_bytes < KEEP_BYTES {
@@ -467,8 +517,9 @@ fn run(reply: &Reply, who: &Caller, args: &[String]) -> i32 {
             held
         })
     };
-    let out = forward(child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>), Frame::Out, true);
-    let err = forward(child.stderr.take().map(|e| Box::new(e) as Box<dyn Read + Send>), Frame::Err, false);
+    let answer_to = child.stdin.take();
+    let out = forward(child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>), Frame::Out, true, answer_to);
+    let err = forward(child.stderr.take().map(|e| Box::new(e) as Box<dyn Read + Send>), Frame::Err, false, None);
     let code = match child.wait() {
         Ok(s) => s.code().unwrap_or(REFUSED),
         Err(_) => 1,
@@ -520,6 +571,41 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `apply --ask`'s answer (ADR-069): one `Answer` line, after the question; anything else is no.
+    #[test]
+    fn an_answer_is_one_line_after_the_question() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        let within = Duration::from_millis(300);
+        let answered = |bytes: &[u8]| {
+            let (mut caller, conn) = UnixStream::pair().unwrap();
+            caller.write_all(bytes).unwrap();
+            read_answer(conn.as_fd(), within)
+        };
+        assert!(answered(b"{\"answer\":true}\n"));
+        assert!(!answered(b"{\"answer\":false}\n"));
+        assert!(!answered(b"{\"answer\":\"yes\"}\n"), "not an answer");
+        assert!(!answered(b"yes\n"), "not an answer");
+        assert!(!answered(b"{\"answer\":true}"), "no line: it ends only when the time does");
+        assert!(!answered(&[b' '; 300]), "too long");
+        // Nothing within the time; the caller gone.
+        let (_caller, conn) = UnixStream::pair().unwrap();
+        let started = Instant::now();
+        assert!(!read_answer(conn.as_fd(), within) && started.elapsed() >= within);
+        let (caller, conn) = UnixStream::pair().unwrap();
+        drop(caller);
+        assert!(!read_answer(conn.as_fd(), within));
+        // Before the question: anything already sent, or a caller that has closed its side, is an answer not given to it.
+        let (mut caller, conn) = UnixStream::pair().unwrap();
+        assert!(!answered_early(conn.as_fd()));
+        caller.write_all(b"{\"answer\":true}\n").unwrap();
+        assert!(answered_early(conn.as_fd()));
+        assert!(read_answer(conn.as_fd(), within), "looked at, not read");
+        let (caller, conn) = UnixStream::pair().unwrap();
+        caller.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(answered_early(conn.as_fd()));
+    }
 
     /// A change that makes a secret without-asking says so in the dialog, in the broker's words and before
     /// the proposer's own, whatever those are and however long: they are cut, never the broker's.

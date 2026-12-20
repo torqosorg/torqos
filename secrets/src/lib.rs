@@ -202,7 +202,8 @@ fn broker<T: serde::de::DeserializeOwned>(args: Vec<String>) -> Result<std::resu
         match serde_json::from_str::<Frame>(&line.context("reading the broker's answer")?) {
             Ok(Frame::Out(t)) => out.push_str(&t),
             Ok(Frame::Exit(c)) => code = Some(c),
-            Ok(Frame::Err(_)) => {}
+            // Nothing it sends asks a question (`apply --ask` is torqcli's alone).
+            Ok(Frame::Err(_) | Frame::Ask(_)) => {}
             Err(_) => break,
         }
     }

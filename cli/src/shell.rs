@@ -25,6 +25,82 @@ pub(crate) struct Real<'a> {
 }
 
 impl Real<'_> {
+    /// Propose `diff` and apply it (`Machine::commit`); with `review`, as `apply --ask` (ADR-069): the broker evaluates it
+    /// once, after the password, and `review` reads what it found. None: the review said no, and the broker declined it.
+    fn propose_and_apply(&self, diff: &str, base: &str, tier: &str, reason: &str, confirm: Option<u32>, review: Option<&mut dyn FnMut(Option<&Evaluated>) -> Result<bool>>) -> Result<Option<u64>> {
+        let scratch = scratch_dir()?;
+        let file = scratch.path().join("change.diff");
+        fs::write(&file, diff)?;
+        let log = run::start_log()?;
+        let file = file.to_string_lossy();
+        let args = propose_args(&file, base, reason);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let live = self.detail.get();
+        let proposed = crate::session::step(self, "Proposing the change to the broker", || done(run::broker_json_live(broker(self.cli, &args)?, &log, live)?, "commit"))?;
+        let seq = proposed["seq"].as_u64().context("the broker did not say which proposal it made")?;
+        // What was shown (and, for the system, asked) must be what the broker applies.
+        if proposed["tier"].as_str() != Some(tier) {
+            bail!(
+                "not committed: the broker treats this as a {} change, not a {tier} one (recorded as proposal {seq}, not applied)",
+                history::one_line(proposed["tier"].as_str().unwrap_or("?"), 20)
+            );
+        }
+        let (seq_s, minutes) = (seq.to_string(), confirm.map(|m| m.to_string()));
+        let mut args = vec!["apply", &seq_s, "--approved-by"];
+        let who = me()?;
+        args.push(&who);
+        if let Some(m) = &minutes {
+            args.extend(["--confirm", m]);
+        }
+        let asking = review.is_some();
+        // What the review could not accept (or the evaluation's failure), said as the commit's error.
+        let (mut failed, mut said_yes): (Option<anyhow::Error>, bool) = (None, false);
+        let mut reviewed = review.map(|review| {
+            move |v: &serde_json::Value| -> std::result::Result<bool, anyhow::Error> { crate::findings(v).and_then(|found| review(found.as_ref())) }
+        });
+        let mut asker = |v: &serde_json::Value| -> bool {
+            match reviewed.as_mut().map(|r| r(v)) {
+                Some(Ok(yes)) => {
+                    said_yes = yes;
+                    yes
+                }
+                Some(Err(e)) => {
+                    failed = Some(e);
+                    false
+                }
+                None => false,
+            }
+        };
+        if asking {
+            args.push("--ask");
+        }
+        let outcome = {
+            let _p = if crate::asks_for_password(self.cli) || live { None } else { Some(run::Progress::start("Committing")) };
+            let what = if asking { "The broker evaluates it, then builds the system and switches to it" } else { "The broker applies it: it builds the system and switches to it" };
+            crate::session::step(self, what, || run::broker_json_asking(broker(self.cli, &args)?, &log, live, asking.then_some(&mut asker as run::Asker)))
+        };
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        match outcome.and_then(|o| done(o, "commit")) {
+            // Yes, but the broker had stopped waiting (ADR-069: two minutes): it declined it, and says why not.
+            Ok(e) if e["kind"] == "declined" && said_yes => bail!(
+                "not committed: the answer came after the {} minutes the broker waits for it; nothing was changed, and your change is kept (commit again)",
+                torq_wire::socket::ANSWER_SECONDS / 60
+            ),
+            Ok(e) if e["kind"] == "declined" => Ok(None),
+            Ok(applied) => applied["seq"].as_u64().context("the broker did not say which change it applied").map(Some),
+            // The answer was lost, or unclear: the ledger says whether the change was made. (A
+            // refusal is certain, and keeps the candidate.)
+            Err(e) => match crate::read_ledger(self.cli).ok().and_then(|l| {
+                l.iter().find(|x| x.kind == "applied" && x.data["proposal"].as_u64() == Some(seq)).map(|x| x.seq)
+            }) {
+                Some(applied) => Ok(Some(applied)),
+                None => Err(e),
+            },
+        }
+    }
+
     /// The committed configuration at `base`, as the broker will build it (not the repo's working
     /// copy), with `files` changed (None: deleted), in a scratch folder (kept while the first is).
     fn changed_copy(&self, base: &str, files: &[(String, Option<String>)]) -> Result<(tempfile::TempDir, PathBuf)> {
@@ -676,45 +752,11 @@ impl Machine for Real<'_> {
     }
 
     fn commit(&self, diff: &str, base: &str, tier: &str, reason: &str, confirm: Option<u32>) -> Result<u64> {
-        let scratch = scratch_dir()?;
-        let file = scratch.path().join("change.diff");
-        fs::write(&file, diff)?;
-        let log = run::start_log()?;
-        let file = file.to_string_lossy();
-        let args = propose_args(&file, base, reason);
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let live = self.detail.get();
-        let proposed = crate::session::step(self, "Proposing the change to the broker", || done(run::broker_json_live(broker(self.cli, &args)?, &log, live)?, "commit"))?;
-        let seq = proposed["seq"].as_u64().context("the broker did not say which proposal it made")?;
-        // What was shown (and, for the system, asked) must be what the broker applies.
-        if proposed["tier"].as_str() != Some(tier) {
-            bail!(
-                "not committed: the broker treats this as a {} change, not a {tier} one (recorded as proposal {seq}, not applied)",
-                history::one_line(proposed["tier"].as_str().unwrap_or("?"), 20)
-            );
-        }
-        let (seq_s, minutes) = (seq.to_string(), confirm.map(|m| m.to_string()));
-        let mut args = vec!["apply", &seq_s, "--approved-by"];
-        let who = me()?;
-        args.push(&who);
-        if let Some(m) = &minutes {
-            args.extend(["--confirm", m]);
-        }
-        let outcome = {
-            let _p = if crate::asks_for_password(self.cli) || live { None } else { Some(run::Progress::start("Committing")) };
-            crate::session::step(self, "The broker applies it: it builds the system and switches to it", || run::broker_json_live(broker(self.cli, &args)?, &log, live))
-        };
-        match outcome.and_then(|o| done(o, "commit")) {
-            Ok(applied) => applied["seq"].as_u64().context("the broker did not say which change it applied"),
-            // The answer was lost, or unclear: the ledger says whether the change was made. (A
-            // refusal is certain, and keeps the candidate.)
-            Err(e) => match crate::read_ledger(self.cli).ok().and_then(|l| {
-                l.iter().find(|x| x.kind == "applied" && x.data["proposal"].as_u64() == Some(seq)).map(|x| x.seq)
-            }) {
-                Some(applied) => Ok(applied),
-                None => Err(e),
-            },
-        }
+        self.propose_and_apply(diff, base, tier, reason, confirm, None)?.context("the broker did not apply the change")
+    }
+
+    fn commit_asking(&self, diff: &str, base: &str, tier: &str, reason: &str, confirm: Option<u32>, _files: &[(String, Option<String>)], review: &mut dyn FnMut(Option<&Evaluated>) -> Result<bool>) -> Result<Option<u64>> {
+        self.propose_and_apply(diff, base, tier, reason, confirm, Some(review))
     }
 
     fn commit_time(&self, text: &str) -> Result<(String, String)> {

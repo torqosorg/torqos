@@ -374,27 +374,38 @@ per place (one name, the first form, still reads as a list of one).
 - **`commit`** sends the change from your base to your candidate as one proposal and applies it.
   If someone committed in between, the broker refuses (it checks the base): `rollback 0` and redo.
   Afterwards the candidate is gone.
-- **`commit check`** evaluates the candidate as the broker will build it, without switching. Its
-  result is kept with the candidate, keyed by a hash of the base and the exact changes (each file's
-  path and content): a `commit` of exactly those changes uses it — saying so, `that check's result
-  is used, not evaluated again` — instead of evaluating again. Any change to the candidate (one
-  changed and changed back is the same), or a base that moved, is another key.
-- **One evaluation per commit.** The check is one `nix eval` of the changed configuration's
-  `config`: the toplevel's drvPath (so its errors and warnings appear, before anything is asked, a
-  password typed or a change ledgered), SSH after the change (on, passwords, and what its keys are
-  read from: the owner, their home and uid, the key files sshd reads, the keys declared), and
-  whether it reads the tree (`configDir`). SSH *before* the change is needed only when SSH is on
-  after it; it is a committed configuration with its lock, so it is kept by commit id in the
-  person's own cache folder (`$XDG_CACHE_HOME/torq`, else `~/.cache/torq`: made 0700, and used
-  only while it is theirs with no group or other bits at all; each entry read and written through
-  the folder held open, never through a link; an entry that cannot be read is evaluated again).
-  Entries, and a check's result in the candidate, are named by a hash of the Nix that read them
-  (and the configuration name), so another torqcli's are never taken for this one's.
-  After a commit the broker lands, its SSH is kept under the new HEAD (when HEAD is that commit: its parent the base,
-  its files the change's), so the next commit evaluates once. A commit therefore evaluates once;
-  twice when SSH is on after it and the commit it is based on was never evaluated here; not at all
-  after a `commit check` of the same changes. The broker's own build of the ledgered commit is
-  separate, and stays.
+- **`commit check`** evaluates the candidate as the broker will build it, as you, without switching:
+  asked for, it finds a typo before any password. Its result is kept with the candidate, keyed by a
+  hash of the base and the exact changes (each file's path and content): a `commit at` of exactly
+  those changes uses it — saying so, `that check's result is used, not evaluated again`. Any change
+  to the candidate (one changed and changed back is the same), or a base that moved, is another key.
+  A plain `commit` does not use it: the broker evaluates the commit itself (below).
+- **One evaluation per commit (ADR-069).** `commit` shows the change (`show | compare`) and the
+  notices that need no evaluation (a change to how the machine starts, TorqOS from a `path:`
+  folder), asks as before, proposes it, and asks the broker to `apply` it with `--ask`: after the
+  password (or the desktop's dialog), the broker makes the commit off the branch and evaluates it
+  once, as root, as it will build it — the toplevel's drvPath (so its errors and NixOS's warnings
+  appear), SSH after the change (on, passwords, and what its keys are read from: the owner, their
+  home and uid, the key files sshd reads, the keys declared), and whether it reads the tree
+  (`configDir`). What it found comes back on the same connection: torqcli refuses what it refused
+  before (nobody could log in over SSH; a configuration that does not read the tree), shows the keys
+  SSH will admit and the warnings, and asks `Commit?` again only when there was a question and there
+  is something new to read; the broker waits two minutes at most for the answer. Yes: that very
+  commit lands and the derivation evaluated from it is built — not evaluated again. No, no answer,
+  or a configuration that does not evaluate: nothing lands, and the proposal is declined on the
+  record (`not applied: …`); the candidate is kept. A typo the evaluation finds therefore costs the
+  password and a declined proposal; `commit check` first finds it before either.
+  SSH *before* the change is needed only when SSH is on after it; it is a committed configuration
+  with its lock, so it is kept by commit id in the person's own cache folder (`$XDG_CACHE_HOME/torq`,
+  else `~/.cache/torq`: made 0700, and used only while it is theirs with no group or other bits at
+  all; each entry read and written through the folder held open, never through a link; an entry
+  that cannot be read is evaluated again); for a `commit`, the broker reads it with the change instead (kept from the
+  last commit it landed, or evaluated at HEAD, before the question). Entries, and a
+  check's result in the candidate, are named by a hash of the Nix that read them (and the
+  configuration name), so another torqcli's are never taken for this one's. After a commit the
+  broker lands, its SSH is kept under the new HEAD (when HEAD is that commit: its parent the base,
+  its files the change's). `commit at` (built later, by its schedule) is still evaluated here, as
+  the person, before it is approved; so is nothing of an agent's (ADR-056).
 - **`| display detail`** after `commit` (and `commit check`, `commit confirmed <n>`, `commit at`,
   …) and after `request system update [all]` / `request system software rollback <n>`: each step
   named as it starts and how long it took (evaluating, SSH before it — or "from the cache" —
