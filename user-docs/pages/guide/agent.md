@@ -193,7 +193,7 @@ What a project is:
   proxy, which puts your API key (a TorqOS secret the VM never sees) in its place; every request and every site
   the project reaches is written down, each line named with the project it came from (the raw record,
   `show system agent activity`; the Agent Activity page shows the sites and questions). An administrator can close
-  the web to projects (`set torq agent projects web false`), leaving only the sites the agents may reach.
+  the web to projects (`set torq agent projects web false`), leaving only the sites the agents may reach (and, for Claude Code, the one site it signs in at).
 - **Its fence**: what your own programs run from the folder — git's hooks and config, `.envrc`, VS Code's and
   JetBrains' settings, Claude Code's settings there — is read-only inside the VM, so nothing the harness writes
   there runs as you at your next `git commit`. A project whose one of those is a link is refused, and says why.

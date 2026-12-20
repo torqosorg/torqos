@@ -5,6 +5,8 @@
 #![forbid(unsafe_code)]
 #![forbid(dead_code)]
 
+mod common;
+
 use torq_broker::{ledger::{Ledger, NewEntry}, policy::Actor, repo::Repo, Broker};
 use std::fs;
 use std::path::Path;
@@ -1513,13 +1515,9 @@ impl Confirmable {
     }
     /// The commands with CUR, PROFILE, LOG, SYS2 filled in: rebuild, build, activate, boot, schedule.
     fn commands(dir: &Path, build: &str, activate: &str, schedule: &str) -> [String; 5] {
-        let fill = |s: &str| {
-            s.replace("CUR", &dir.join("current-system").display().to_string())
-                .replace("PROFILE", &dir.join("profile").display().to_string())
-                .replace("LOG", &dir.join("log").display().to_string())
-                .replace("SYS2", SYS2)
-                .replace("DIR", &dir.display().to_string())
-        };
+        let (cur, profile, log) = (dir.join("current-system"), dir.join("profile"), dir.join("log"));
+        let (cur, profile, log, d) = (cur.to_str().unwrap(), profile.to_str().unwrap(), log.to_str().unwrap(), dir.to_str().unwrap());
+        let fill = |s: &str| common::fill_once(s, &[("CUR", cur), ("PROFILE", profile), ("LOG", log), ("SYS2", SYS2), ("DIR", d)]);
         [
             fill("echo rebuild >> LOG"),
             fill(build),
@@ -4244,4 +4242,12 @@ fn a_rebuild_that_already_switched_is_not_run_again_on_a_damaged_cache() {
         assert_eq!(b.apply(p.body.seq, "casey", false).is_ok(), runs_again, "switches: {switches}");
         assert!(!cache.exists(), "the damaged cache is removed either way (switches: {switches})");
     }
+}
+
+/// The fixtures' words are filled once (KNOWN-GAPS 6zzzh): the temporary folder `/build/.tmp2DIRYn` stays as it is,
+/// where filling one word after another made its log `/build/.tmp2/build/.tmp2DIRYnYn/log` once on GitHub.
+#[test]
+fn a_fixtures_word_in_a_folders_name_is_kept() {
+    let vars = [("LOG", "/build/.tmp2DIRYn/log"), ("DIR", "/build/.tmp2DIRYn")];
+    assert_eq!(common::fill_once("echo build >> LOG; ls DIR", &vars), "echo build >> /build/.tmp2DIRYn/log; ls /build/.tmp2DIRYn");
 }

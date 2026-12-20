@@ -27,13 +27,24 @@
 { lib }:
 
 rec {
-  # NixOS's aliases of a place the rules name: set at the real name, as torqcli does.
-  aliases = [
-    [ "users" "extraUsers" ]
-    [ "users" "extraGroups" ]
+  # NixOS's aliases of a place the rules name: set at the real name, as torqcli does. Every rename in the
+  # nixpkgs this flake takes whose new name is a place the rules name (mkRenamedOptionModule and
+  # mkAliasOptionModule in nixos/modules; the systemd ones, the audit of 2026-12-18, L5).
+  renamed = [
+    { from = [ "users" "extraUsers" ]; to = "users.users"; }
+    { from = [ "users" "extraGroups" ]; to = "users.groups"; }
+    { from = [ "jobs" ]; to = "systemd.services"; }
+    { from = [ "boot" "systemd" "services" ]; to = "systemd.services"; }
+    { from = [ "boot" "systemd" "sockets" ]; to = "systemd.sockets"; }
+    { from = [ "boot" "systemd" "targets" ]; to = "systemd.targets"; }
   ];
+  aliases = map (a: a.from) renamed;
 
-  patterns = aliases ++ [
+  # A drop-in for every unit of a type (`service.d`, `socket.d`, …): systemd applies it to TorqOS's units too,
+  # whatever their names. `systemd.units.service` with `overrideStrategy = "asDropin"` is written as one.
+  unitTypes = [ "service" "socket" "slice" "timer" "path" "mount" "automount" "swap" "target" "scope" "device" ];
+
+  patterns = aliases ++ map (t: [ "systemd" "units" t ]) unitTypes ++ map (t: [ "systemd" "user" "units" t ]) unitTypes ++ [
     [ "torq" "broker" ]
     [ "torq" "packages" ]
     [ "torq" "cli" "package" ]
@@ -59,9 +70,14 @@ rec {
     [ "systemd" "services" "torq-*" ]
     [ "systemd" "timers" "torq-*" ]
     [ "systemd" "units" "torq-*" ]
+    # The agents' slice (modules/model-proxy.nix), and `torq.slice`, the parent systemd gives it by its name.
+    [ "systemd" "slices" "torq-*" ]
+    [ "systemd" "slices" "torq" ]
+    [ "systemd" "units" "torq.*" ]
     # What runs as a person when they log in (ADR-065): TorqOS's own, never the tree's.
     [ "systemd" "user" "services" "torq-*" ]
     [ "systemd" "user" "sockets" "torq-*" ]
+    [ "systemd" "user" "units" "torq-*" ]
     # The broker's door and its password gate (ADR-040): its socket, and the PAM stack that checks the
     # password (the audit of M3, L3).
     [ "systemd" "sockets" "torq-*" ]
@@ -110,6 +126,22 @@ rec {
   # Whether `path` is, or is below, a fenced setting.
   fenced = matchesAny patterns;
 
+  # NixOS's modular services (`system.services.<name>`, nixos/modules/system/service/systemd/system.nix) name
+  # the units they make by joining with `-` the names they are nested under: the service's own unit is its name
+  # (`systemd.service` is `systemd.services.""`), a unit `u` of it is `<name>-u`, a service `s` inside it
+  # `<name>-s`, and a name "" adds nothing. So `system.services.torq.services.broker`, or `torq` with a unit
+  # `broker`, is `torq-broker.service`. Every name such a tree's data gives a unit, the first that is one of
+  # TorqOS's (`torq-…`), or null (the audit of 2026-12-18, L5).
+  modularUnitNames = prefix: s:
+    let
+      dash = a: b: if b == "" then a else if a == "" then b else "${a}-${b}";
+      attrs = x: if builtins.isAttrs x then x else { };
+      units = lib.concatMap (t: map (dash prefix) (builtins.attrNames (attrs (attrs (attrs s).systemd or { }).${t} or { }))) [ "services" "sockets" ];
+      inner = lib.concatLists (lib.mapAttrsToList (n: sub: modularUnitNames (dash prefix n) sub) (attrs ((attrs s).services or { })));
+    in [ prefix ] ++ units ++ inner;
+  modularTorqUnit = v: lib.findFirst (n: lib.hasPrefix "torq-" n) null
+    (lib.concatLists (lib.mapAttrsToList modularUnitNames (if builtins.isAttrs v then v else { })));
+
   # Where an /etc entry lands: its `target`, else its name, as path segments — empty and `.`
   # segments dropped (`/torq`, `./torq`, `torq//x`). A `..` is kept, and refused (`problem`): where
   # `x/../torq/broker.json` lands is /etc/torq/broker.json (audit of 2026-11-03).
@@ -133,7 +165,8 @@ rec {
         else [ ];
     in
     if underscore != null then "${here}.${underscore}: a key starting with _ is a NixOS module directive (mkForce, mkMerge, …), not a setting: the tree holds data only"
-    else if matchesAny aliases path then "${here}: NixOS's old name for ${if lib.elemAt path 1 == "extraUsers" then "users.users" else "users.groups"}: set it there (one place, every rule)"
+    else if matchesAny aliases path then "${here}: NixOS's old name for ${(lib.findFirst (a: matchesAny [ a.from ] path) null renamed).to}: set it there (one place, every rule)"
+    else if path == [ "system" "services" ] && modularTorqUnit v != null then "system.services: makes the unit ${modularTorqUnit v}, which is TorqOS's own: not settable in the configuration tree"
     else if keptElsewhere path then "${here}: kept in its own file by TorqOS (as torqcli writes it), not in nixos/"
     else if matchesAny backupKeys path then "${here}: a backup's key is never in the configuration, nor pointed at from it: it is kept root's alone, outside it (`request system backup key <name>` gives it)"
     else if matchesAny backupSecrets path then "${here}: a repository's credentials are never in the configuration (everyone can read it): put them in a file of root's and point rcloneConfigFile or environmentFile at it"

@@ -111,6 +111,15 @@ let
     # A file named as a module directive, NixOS's old name for users.users (audit of 2026-11-01).
     nixos-fence-underscore-file = c: c.torq.broker.rebuildCommand;
     nixos-fence-alias-users = c: c.users.users.dev.hashedPassword;
+    # NixOS's old names for systemd's places, and the ways to TorqOS's units by another name (the audit of
+    # 2026-12-18, L5): `jobs`, `boot.systemd.*`, a drop-in for every service, the agents' slice, and a modular
+    # service whose nested names make `torq-broker`.
+    nixos-fence-alias-jobs = c: c.systemd.services.torq-broker-init.enable;
+    nixos-fence-alias-boot = c: c.systemd.sockets.torq-broker.socketConfig.SocketMode;
+    nixos-fence-dropin-all = c: c.systemd.units.service.text;
+    nixos-fence-slice = c: c.systemd.slices.torq-agents.bindsTo;
+    nixos-fence-slice-parent = c: c.systemd.slices.torq.sliceConfig.MemoryMax;
+    nixos-fence-modular = c: c.systemd.services.torq-broker.serviceConfig.Environment;
     # Config files: only .nix files inside the config repo (config-files.json).
     config-bad-dotdot = c: c.networking.hostName;
     config-bad-abs = c: c.networking.hostName;
@@ -135,6 +144,7 @@ let
     lib.optional (nixosGood != nixosExpect) "nixos-good: got ${builtins.toJSON nixosGood}"
     ++ lib.optional ((configOf "host-empty").virtualisation.docker.enable) "host-empty: docker on without a nixos/ file"
     ++ lib.optional (fenceOk != "hi") "nixos-fence-ok: motd-torq/x is not fenced, got ${builtins.toJSON fenceOk}"
+    ++ lib.optional (tryValue (configOf "nixos-modular-ok").systemd.services.torque.serviceConfig.ExecStart == null) "nixos-modular-ok: a modular service named torque (not torq-…) was refused"
     ++ lib.optional (!fenceFixture) "cli/src/nixos-fixture.json: its fence is not modules/settings-fence.nix's"
     ++ lib.optional (tryValue (configOf "config-good").services.httpd.virtualHosts."from-a-file".documentRoot != "/srv/file") "config-good: the attached file did not take effect"
     ++ lib.optional (tryValue (configOf "config-good").networking.domain != "from-the-top") "config-good: the file attached at the top did not take effect"

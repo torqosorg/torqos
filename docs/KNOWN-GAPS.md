@@ -2085,7 +2085,8 @@ Its §5 lists claims without a test.
      conversation; the command shows all of it. Neither has been seen on a real desktop or with the real
      Claude Code's record (only the VM test's stand-in model's, and unit tests' fixtures).
    - **Whether a first sign-in completes inside the fence is not known.** `platform.claude.com`, where the
-     sign-in is exchanged and renewed, is always allowed. Claude Code 2.1.316 also names addresses at
+     sign-in is exchanged and renewed, was always allowed (since 2026-12-20 only to projects' VMs with Claude Code as
+     a harness, or where the owner lists it: audit L2). Claude Code 2.1.316 also names addresses at
      `api.anthropic.com` that it asks after signing in, and a direct connection there is refused. A Claude
      Code already signed in answers with them refused (measured, 2026-11-16); signing in from nothing could
      not be tried without the owner's own account. If it fails, the way through today is to list
@@ -2502,7 +2503,7 @@ Its §5 lists claims without a test.
      call fails or cleans to nothing.
 
 6zzzf. **The audit before 0.4.0 (2026-12-18, `docs/AUDIT-2026-12-18.md`; by reading only, nothing in it was run).**
-   No high finding. All open on the day it was written; M1 and L6 fixed since, on `work/project-account` (below):
+   No high finding. All open on the day it was written; M1 and L6 fixed since, on `work/project-account`, and L5 on `work/fence-aliases` (below):
    - **M1, medium, fixed 2026-12-18 on `work/project-account` (ADR-062, amended): the person's agent and their
      projects' VMs were one account** (`torq-agent-<person>`), and the agent's unit may write the whole of that
      account's home, where the VMs kept their disks, their hypervisor's sockets and (in the session folder) each
@@ -2526,7 +2527,11 @@ Its §5 lists claims without a test.
      the agent's home, and one account serves all of a person's projects (6zzzd).
    - **L1, low, open:** the projects' fence on the way back covers what was in the folder when the VM started; a
      `.git`, `.envrc`, `.mcp.json` or `.claude/settings.json` that did not exist can be made by the VM.
-   - **L2, low, open:** the tunnel to `platform.claude.com` is open to every agent and not recorded, and since
+   - **L2, low, fixed 2026-12-20 on `work/sign-in` (ADR-057, amended):** `platform.claude.com` is allowed unlisted only
+     to the projects' VMs where Claude Code is a harness, no longer to every agent; an agent reaches it where the
+     owner lists it. A Claude Code run with `torq agent run` that renews its sign-in there now needs the host listed.
+     Tested in the proxy's unit and socket tests, not in a VM. Before:
+     the tunnel to `platform.claude.com` is open to every agent and not recorded, and since
      ADR-064 TorqOS's own agent signs in nowhere. Looked at with M1's fix and left: it is not only the internal
      agent's. Claude Code signs in inside a project's VM (`torq.agent.projects.harness.claude-code`), which with
      `torq agent projects web false` has no other way to that host, and a Claude Code run with `torq agent run`
@@ -2550,8 +2555,21 @@ Its §5 lists claims without a test.
      running machine's own setting names (`/etc/torq/releases.json`, `url` or `former`, fenced from the tree) pass
      this check and are checked against the release key as before; on a machine those are HTTPS only, in
      `tests/release-path.nix` folders, which the first version refused.
-   - **L5, low, open:** NixOS's old names for units (`jobs`, `boot.systemd.services`, `boot.systemd.sockets`) go
-     round the units' fence (an administrator's approval is needed).
+   - **L5, low, fixed 2026-12-20 on `work/fence-aliases`:** NixOS's old names for units went round the units' fence
+     (an administrator's approval was needed). The fence (`modules/settings-fence.nix`) now refuses every rename in
+     this nixpkgs whose new name is a place it fences: `jobs`, `boot.systemd.services`, `boot.systemd.sockets` and
+     `boot.systemd.targets` (the last not in the audit), beside `users.extraUsers` and `users.extraGroups`; a unit
+     named for a whole type (`systemd.units.service`, `socket`, … and the same under `systemd.user.units`: written
+     as a drop-in, `service.d`, it applies to every unit of the type); the agents' slice (`systemd.slices.torq-*`)
+     and its parent by name (`systemd.slices.torq`, `systemd.units.torq.*`); `systemd.user.units.torq-*`. Found on the
+     way and not in the audit: NixOS's modular services (`system.services.<name>`) name the units they make by
+     joining their nested names with `-`, so `system.services.torq` with a service `broker` inside it added to
+     `torq-broker.service`; the tree's `system.services` is refused when any name it would give a unit starts
+     with `torq-` (said when the system is evaluated, not early by torqcli, whose fence is the patterns). Tests:
+     `checks.tree`, six cases (`nixos-fence-alias-jobs`, `-alias-boot`, `-dropin-all`, `-slice`, `-slice-parent`,
+     `-modular`) and `nixos-modular-ok` (a modular service named `torque` is not refused); each guard was removed
+     once and its case failed. Not done: the audit's better fix, every TorqOS unit checked as built the way the
+     agent's are (`modules/agent-units-check.nix`); a unit file a package brings is still out of the fence's sight.
    - **L6, low, fixed 2026-12-18 on `work/project-account`:** each agent's account (`modules/agent.nix`), the
      projects' accounts (`modules/agent-guest.nix`) and `torq-secrets` (`modules/secrets.nix`) are asserted, as
      `torq-check`, the proxy and `torq-llm` are: a system account in no group but its own (an agent's in the
@@ -2600,11 +2618,19 @@ Its §5 lists claims without a test.
    `cache.yml` user namespaces, so its `cache` job could not build torqcli (its filter tests run bubblewrap in the
    sandbox, which Ubuntu's AppArmor refuses); the cache was filled for v0.5.1 by the fixed workflow, checked out at
    the tag, and the release's own `cache` job then downloaded what it would have built. (2) In the release's test
-   run, the broker's unit test `only_its_author_confirms_a_commit_confirmed` (`broker/tests/trust_loop.rs:1936`)
+   run, the broker's unit test `only_its_author_confirms_a_commit_confirmed` (`broker/tests/trust_loop.rs`)
    failed once inside the `local-model` job ("build command failed (exit status: 1)" from its stand-in build
-   command), and passed in the other 44 jobs and on the rerun: a flake, not explained. Open. Earlier on GitHub the
-   broker's tests also once hit Nix's "malformed database schema" SQLite error (2026-12-18): possibly the same
-   cause, shared state between tests run in parallel.
+   command), and passed in the other 44 jobs and on the rerun. **Explained and fixed 2026-12-20 (`work/fill-once`):**
+   the test's own fault, not the broker's. Its log says `sh: /build/.tmp2/build/.tmp2DIRYnYn/log: No such file`: the
+   fixture filled its words (CUR, PROFILE, LOG, SYS2, DIR) one after another, and the temporary folder's random name
+   (`.tmp2DIRYn`) held `DIR`, which the last replacement then rewrote inside the path LOG had already put in. The fixtures of
+   `trust_loop.rs` and `ask.rs` now fill their words in one pass (`broker/tests/common/mod.rs`, test
+   `a_fixtures_word_in_a_folders_name_is_kept`). The broker's own `fill` (the commands' `{system}`, `{seq}`, …; not the rebuild
+   command's `{repo}` and `{flake}`, filled apart) had the same shape; no value it is given can hold a placeholder today, but it now fills in one pass too and a value
+   is never read again (test `a_template_is_filled_once`, which fails against the old code). Earlier on GitHub the
+   broker's tests were said to have hit Nix's "malformed database schema" SQLite error (2026-12-18): a passing run
+   prints exactly that line, from the stand-in for a damaged cache (`trust_loop.rs`, the test of a damaged Nix
+   cache), so that sighting may have been the test's own output; the run it came from was not found again.
 
 6zzzi. **The check host's disk got slower: `installer` no longer passes on rogertorq (2026-12-20).** The installer
    test's step that writes the image to the target disk and reads it back ("TorqOS is on vda.") has a 1200 s
@@ -2614,3 +2640,12 @@ Its §5 lists claims without a test.
    the VM was killed by hand. Other VM tests booted slowly there in the same full check ("Shell did not start in
    time": `agent-home`, `agent-mcp`, `model-key`, `tunnels`) and passed when run again alone. Open: why the disk is slower
    (fill, btrfs, the SSD itself), and whether the step's timeout should allow for a slow disk.
+   **Measured 2026-12-20: not the disk, nor torq's code; the cost of running a VM inside this VM.** On rogertorq itself
+   `zstd -dc` of the test's image (7.1 GB) piped to `sha256sum` takes 27 s, and the root SSD writes at 221 MB/s and
+   reads at 1.6 GB/s (`dd`, 1 GiB, direct I/O; btrfs 47% full, 118 GiB unallocated, healthy). In the failed run
+   (`/data/checks/2026-12-19-one-evaluation-33685a8-rerun`) the installer's `torq install` had used 26 min 51 s of
+   CPU inside the test's VM for the same work (the check of its own copy, the write, the read back): the time goes
+   in the guest, a KVM VM nested in ESXi, not in the host's disk. (`/data`, the 700 GB disk, writes at 32 MB/s, but
+   the builds do not run there.) What made it slower than on 2026-12-18 is not known; the ESXi host's own load is
+   not visible from here. Left open: raising that step's 1200 s, which would only make this host's check pass
+   and tests nothing more; GitHub passes it.

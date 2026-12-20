@@ -1,0 +1,1 @@
+{ "services": { "torq": { "process": { "argv": [ "/run/current-system/sw/bin/true" ] }, "services": { "broker": { "process": { "argv": [ "/run/current-system/sw/bin/true" ] }, "systemd": { "service": { "serviceConfig": { "Environment": "X=1" } } } } } } } }

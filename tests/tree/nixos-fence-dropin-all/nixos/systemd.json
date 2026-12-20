@@ -1,0 +1,1 @@
+{ "units": { "service": { "text": "[Service]\nEnvironment=X=1\n", "overrideStrategy": "asDropin" } } }
