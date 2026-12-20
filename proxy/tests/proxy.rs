@@ -664,6 +664,9 @@ async fn a_site_is_refused_or_carried_and_recorded_either_way() {
     assert!(head.starts_with("HTTP/1.1 403 "), "{head}");
     let said = String::from_utf8_lossy(&body);
     assert!(said.contains("other.example") && said.contains("your person's to decide") && !said.contains("set torq"), "{said}");
+    // Claude Code's sign-in host: an agent's no more than any other site unless listed (the audit of 2026-12-18, L2).
+    let (head, _) = ask(p.at, &connect("platform.claude.com:443")).await;
+    assert!(head.starts_with("HTTP/1.1 403 "), "{head}");
     // The model's own service, past the record: refused, and told where the record's way is.
     let (head, body) = ask(p.at, &connect("model.test:443")).await;
     assert!(head.starts_with("HTTP/1.1 403 ") && String::from_utf8_lossy(&body).contains(&format!("http://127.0.0.1:{}", p.at.port())), "{head}{}", String::from_utf8_lossy(&body));
@@ -698,6 +701,7 @@ async fn a_site_is_refused_or_carried_and_recorded_either_way() {
 
     assert_eq!(connects(p.record.path()), [
         ("other.example".to_string(), 443, false, Why::NotListed, None),
+        ("platform.claude.com".to_string(), 443, false, Why::NotListed, None),
         ("model.test".to_string(), 443, false, Why::TheModel, None),
         ("listed.example".to_string(), 22, false, Why::NotHttps, None),
         ("forbidden.example".to_string(), 443, false, Why::Address, None),
@@ -796,7 +800,7 @@ async fn a_caller_that_is_not_an_agent_is_closed_at_once_without_a_word_read() {
 async fn a_caller_turned_away_on_projects_socket_reads_why_though_it_sends_late() {
     let (model, mut got) = model("model.pem", "model.key", vec![]).await;
     let cgroups = tempfile::tempdir().unwrap();
-    let projects = torq_model_proxy::Projects { web: true, cgroups: cgroups.path().into(), accounts: HashMap::new() };
+    let projects = torq_model_proxy::Projects { web: true, sign_in: false, cgroups: cgroups.path().into(), accounts: HashMap::new() };
     // This test's account is alice's agent, and its process is in no project's unit: no project's VM.
     let p = proxy_serving(model, true, closed(), dial_to(None), Limits::default(), None, Some(projects)).await;
     let dir = tempfile::tempdir().unwrap();
@@ -921,13 +925,17 @@ fn a_projects_unit_holding_this_process(person: &str, project: &str) -> tempfile
 /// One CONNECT sent on projects' socket of a proxy serving `projects`, with this test's account as alice's agent
 /// where `an_agent`: the answer's head and body, and the record.
 async fn asked_on_projects_socket(an_agent: bool, projects: torq_model_proxy::Projects) -> (String, String, String) {
+    asked_on_projects_socket_for(an_agent, projects, "example.org:443").await
+}
+
+async fn asked_on_projects_socket_for(an_agent: bool, projects: torq_model_proxy::Projects, site: &str) -> (String, String, String) {
     let (model, _got) = model("model.pem", "model.key", vec![]).await;
     let p = proxy_serving(model, an_agent, closed(), dial_to(None), Limits::default(), None, Some(projects)).await;
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("projects.sock");
     tokio::spawn(p.proxy.clone().serve_projects(tokio::net::UnixListener::bind(&socket).unwrap()));
     let mut c = tokio::net::UnixStream::connect(&socket).await.unwrap();
-    c.write_all(b"CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\nConnection: close\r\n\r\n").await.unwrap();
+    c.write_all(format!("CONNECT {site} HTTP/1.1\r\nHost: {site}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
     let mut back = Vec::new();
     tokio::time::timeout(Duration::from_secs(10), c.read_to_end(&mut back)).await.expect("answered").unwrap();
     let (head, body) = parts(&back);
@@ -941,13 +949,28 @@ async fn asked_on_projects_socket(an_agent: bool, projects: torq_model_proxy::Pr
 async fn the_projects_account_in_a_projects_unit_is_served_as_that_project() {
     let cgroups = a_projects_unit_holding_this_process("alice", "web");
     let alice = Agent { account: "torq-agent-alice".into(), person: "alice".into(), project: None };
-    let projects = torq_model_proxy::Projects { web: true, cgroups: cgroups.path().into(), accounts: [(me(), alice)].into() };
+    let projects = torq_model_proxy::Projects { web: true, sign_in: false, cgroups: cgroups.path().into(), accounts: [(me(), alice)].into() };
     // No agent's account at all is this test's: the projects' account is enough, and is all that counts here.
     let (head, body, record) = asked_on_projects_socket(false, projects).await;
     // Allowed (projects' web is open), and not reached (this test's way out reaches nothing).
     assert!(head.starts_with("HTTP/1.1 502 "), "{head}{body}");
     let line: serde_json::Value = serde_json::from_str(record.lines().next().expect("recorded")).unwrap();
     assert_eq!((line["project"].as_str(), line["person"].as_str(), line["agent"].as_str(), line["host"].as_str(), line["allowed"].as_bool()), (Some("web"), Some("alice"), Some("torq-agent-alice"), Some("example.org"), Some(true)), "{record}");
+}
+
+/// Claude Code's sign-in host, with the projects' web closed: allowed to a project's VM where Claude Code is a harness,
+/// refused where it is not (the audit of 2026-12-18, L2: no longer open to every agent).
+#[tokio::test]
+async fn a_projects_vm_reaches_the_sign_in_only_where_claude_code_is_a_harness() {
+    for (sign_in, want, allowed) in [(true, "HTTP/1.1 502 ", true), (false, "HTTP/1.1 403 ", false)] {
+        let cgroups = a_projects_unit_holding_this_process("alice", "web");
+        let alice = Agent { account: "torq-agent-alice".into(), person: "alice".into(), project: None };
+        let projects = torq_model_proxy::Projects { web: false, sign_in, cgroups: cgroups.path().into(), accounts: [(me(), alice)].into() };
+        let (head, body, record) = asked_on_projects_socket_for(false, projects, "platform.claude.com:443").await;
+        assert!(head.starts_with(want), "sign_in {sign_in}: {head}{body}");
+        let line: serde_json::Value = serde_json::from_str(record.lines().next().expect("recorded")).unwrap();
+        assert_eq!((line["project"].as_str(), line["allowed"].as_bool()), (Some("web"), Some(allowed)), "{record}");
+    }
 }
 
 /// The person's agent's own account is no project's VM, even with its process in a project's unit of that person's:
@@ -959,18 +982,18 @@ async fn an_agents_account_is_no_project_whatever_unit_its_process_is_in() {
     let alice = Agent { account: "torq-agent-alice".into(), person: "alice".into(), project: None };
     // This test's account is alice's agent, and only that; its process is in alice's project's unit.
     let cgroups = a_projects_unit_holding_this_process("alice", "web");
-    let projects = torq_model_proxy::Projects { web: true, cgroups: cgroups.path().into(), accounts: HashMap::new() };
+    let projects = torq_model_proxy::Projects { web: true, sign_in: false, cgroups: cgroups.path().into(), accounts: HashMap::new() };
     let (head, body, record) = asked_on_projects_socket(true, projects).await;
     assert!(head.starts_with("HTTP/1.1 403 ") && body.contains("the caller is none"), "{head}{body}");
     assert_eq!(record, "", "nothing was recorded");
     // The projects' account of alice, in a unit of bob's project: not alice's project, and not bob's account.
     let cgroups = a_projects_unit_holding_this_process("bob", "web");
-    let projects = torq_model_proxy::Projects { web: true, cgroups: cgroups.path().into(), accounts: [(me(), alice.clone())].into() };
+    let projects = torq_model_proxy::Projects { web: true, sign_in: false, cgroups: cgroups.path().into(), accounts: [(me(), alice.clone())].into() };
     let (head, body, _) = asked_on_projects_socket(false, projects).await;
     assert!(head.starts_with("HTTP/1.1 403 ") && body.contains("the caller is none"), "{head}{body}");
     // And in no project's unit at all.
     let cgroups = tempfile::tempdir().unwrap();
-    let projects = torq_model_proxy::Projects { web: true, cgroups: cgroups.path().into(), accounts: [(me(), alice)].into() };
+    let projects = torq_model_proxy::Projects { web: true, sign_in: false, cgroups: cgroups.path().into(), accounts: [(me(), alice)].into() };
     let (head, body, _) = asked_on_projects_socket(false, projects).await;
     assert!(head.starts_with("HTTP/1.1 403 ") && body.contains("the caller is none"), "{head}{body}");
 }

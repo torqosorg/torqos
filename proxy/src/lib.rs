@@ -466,6 +466,8 @@ async fn turn_away_unix(mut stream: tokio::net::UnixStream, status: StatusCode, 
 pub struct Projects {
     /// Whether the web is open to them (`torq agent projects web`, open unless the owner closes it).
     pub web: bool,
+    /// Whether Claude Code is one of their harnesses, so may sign in (`policy::SIGN_IN`) with their web closed.
+    pub sign_in: bool,
     /// Where the cgroup tree is, in which each project's VM's unit is found (`project::CGROUPS`; a test's own).
     pub cgroups: PathBuf,
     /// The accounts the projects' VMs run as, by uid (`projects_by_uid`): each stands for its person's agent in a
@@ -478,6 +480,8 @@ pub struct Projects {
 #[serde(deny_unknown_fields)]
 pub struct ProjectSettings {
     pub web: bool,
+    /// Whether Claude Code is a harness of the projects' VMs (`torq.agent.projects.harness.claude-code`).
+    pub sign_in: bool,
     /// Each account a person's projects' VMs run as (`torq-project-<person>`), and that person.
     pub accounts: BTreeMap<String, String>,
 }
@@ -650,12 +654,13 @@ impl Proxy {
             Some(a) => (a.host().to_string(), a.port_u16().unwrap_or(0)),
             None => (String::new(), 0),
         };
-        // A project's VM: the web as the owner says for projects; any other agent: as for the agents.
-        let web = match (&agent.project, &self.projects) {
-            (Some(_), Some(p)) => p.web,
-            _ => self.policy.web,
+        // A project's VM: the web as the owner says for projects, and Claude Code's sign-in where it is a harness;
+        // any other agent: as for the agents, and no sign-in unless listed (audit L2).
+        let (web, sign_in) = match (&agent.project, &self.projects) {
+            (Some(_), Some(p)) => (p.web, p.sign_in),
+            _ => (self.policy.web, false),
         };
-        let (allowed, why) = self.policy.decide_with(&host, port, web);
+        let (allowed, why) = self.policy.decide_with(&host, port, web, sign_in);
         let shown: String = host.chars().filter(|c| c.is_ascii_graphic()).take(activity::MAX_NAME).collect();
         let mut line = activity::Connect { time: time::rfc3339(time::now()), agent: agent.account.clone(), person: agent.person.clone(), project: agent.project.clone(), host: shown.clone(), port, allowed, why, reached: None };
         if !allowed {
@@ -1287,7 +1292,7 @@ fn start(settings: &Path) -> Result<(), String> {
     }
     let agents = agents_by_uid(&passwd, &settings.agents)?;
     let projects = match &settings.projects {
-        Some(p) => Some(Projects { web: p.web, cgroups: project::CGROUPS.into(), accounts: projects_by_uid(&passwd, &p.accounts, &agents)? }),
+        Some(p) => Some(Projects { web: p.web, sign_in: p.sign_in, cgroups: project::CGROUPS.into(), accounts: projects_by_uid(&passwd, &p.accounts, &agents)? }),
         None => None,
     };
     let proxy = Arc::new(Proxy {

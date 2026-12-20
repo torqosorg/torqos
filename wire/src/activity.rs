@@ -282,7 +282,8 @@ pub struct Connect {
 pub enum Why {
     /// Allowed: on the owner's list (`torq agent network hosts`).
     Listed,
-    /// Allowed: signing in to the engine's service and keeping the sign-in fresh need it.
+    /// Allowed: signing in to Claude Code's service and keeping the sign-in fresh need it (a project's VM where
+    /// Claude Code is a harness; before 2026-12-20, any agent: kept so that old records read).
     SignIn,
     /// Allowed: the owner opened the web to the agents (`torq agent network web`).
     Web,

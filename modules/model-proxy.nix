@@ -7,8 +7,9 @@
 #    proxy passes each request to the model's service as it came and writes a line to that person's record
 #    (/var/lib/torq-model-proxy/<person>/, which the person reads and no agent does). It names the caller from
 #    the kernel's word (its socket diagnostics), never from what the caller says. It is also the agents' way to the
-#    sites they may reach (HTTPS_PROXY): sign-in, the owner's list (`torq.agent.network.hosts`), every site
-#    where the owner opens the web (`torq.agent.network.web`). Each site asked for is recorded, allowed or not.
+#    sites they may reach (HTTPS_PROXY): the owner's list (`torq.agent.network.hosts`), every site
+#    where the owner opens the web (`torq.agent.network.web`); and for projects' VMs with
+#    Claude Code, its sign-in (audit L2). Each site asked for is recorded, allowed or not.
 #
 # 2. The fence around the agents' accounts: a rule of the kernel's own packet filter, by the account a
 #    connection belongs to. An agent's account reaches the proxy (and the secrets daemon, which names its
@@ -50,7 +51,13 @@ let
     # And the account each person's projects' VMs run as (modules/agent-guest.nix): a caller on that socket is a
     # project's VM only as that account, in that person's project's unit; never as the person's agent's.
   } // lib.optionalAttrs projectsServed {
-    projects = { web = config.torq.agent.projects.web; accounts = projectAccounts; };
+    projects = {
+      web = config.torq.agent.projects.web;
+      # Claude Code signs in, and renews its sign-in, at `platform.claude.com`: allowed unlisted to the projects'
+      # VMs where it is a harness, and to no agent (audit L2; proxy/src/policy.rs, `SIGN_IN`).
+      sign_in = config.torq.agent.projects.harness.claude-code.enable;
+      accounts = projectAccounts;
+    };
   }));
   # Each account a person's projects' VMs run as, and that person (modules/agent-guest.nix); none where no harness is enabled.
   projectAccounts = config.torq.agent.projectAccounts;
@@ -157,7 +164,7 @@ in
       default = [ ];
       example = [ "github.com" "*.githubusercontent.com" ];
       description = ''
-        The sites the agents may reach, besides their model and signing in to it. A name (`github.com`), or
+        The sites the agents may reach, besides their model. A name (`github.com`), or
         `*.name` for every site under it. None, by default. An agent's account reaches nothing on the network
         directly; a program run as an agent reaches a site only through TorqOS's model proxy, as HTTPS, and
         only a site listed here. Each site an agent asks for is recorded, allowed or refused (the agent's

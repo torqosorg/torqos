@@ -4049,6 +4049,18 @@ content at the next), and a proposal must be judged on what it does, not on what
   10. **`torq agent run` says when the fence ended it**: the launcher no longer `exec`s systemd-run; it waits
       outside the program's scope, and where the program ended while the fence is down, it says that this is why.
 
+- **Amended 2026-12-20 (the audit of 2026-12-18, L2): the sign-in host is no longer open to every agent.**
+  `platform.claude.com` (`SIGN_IN`, where Claude Code signs in and renews its sign-in) was allowed to every agent
+  and every project before the owner's list and the web switch were looked at. Since ADR-064 TorqOS's own agent asks
+  its model with a key the proxy adds and signs in nowhere, so for the default agent it was a way out with content
+  nobody sees and no purpose. It is now allowed unlisted only to the projects' VMs, and only where Claude Code is one
+  of their harnesses (`torq.agent.projects.harness.claude-code`: the proxy's settings say `sign_in`), so that Claude
+  Code still signs in inside a project whose web is closed. An agent (its service, or a program run with `torq agent
+  run`) reaches it only where the owner lists it (`set torq agent network hosts platform.claude.com`). Chosen over a
+  setting of its own: the list already is that setting, and nothing TorqOS runs as the agent needs the host.
+  `proxy/src/policy.rs` and `proxy/tests/proxy.rs` test both ways; each guard was broken once to see a test fail.
+  The record's word `sign-in` stays, so that old records read.
+
 ## ADR-058 — opencode as the second engine: a pinned baseline build, settings in its environment, its own server fenced, ACP
 - **Status:** built on `work/harness-p4`, 2026-11-17 (the first part of phase 4 of `docs/HARNESS-AS-A-SYSTEM.md`,
   which says what was run); on `main` since its full check passed at 9625ac4, 2026-11-18. Not built here: a local model, a plain `opencode` command. The

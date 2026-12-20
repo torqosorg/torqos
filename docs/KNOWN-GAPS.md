@@ -2085,7 +2085,8 @@ Its §5 lists claims without a test.
      conversation; the command shows all of it. Neither has been seen on a real desktop or with the real
      Claude Code's record (only the VM test's stand-in model's, and unit tests' fixtures).
    - **Whether a first sign-in completes inside the fence is not known.** `platform.claude.com`, where the
-     sign-in is exchanged and renewed, is always allowed. Claude Code 2.1.316 also names addresses at
+     sign-in is exchanged and renewed, was always allowed (since 2026-12-20 only to projects' VMs with Claude Code as
+     a harness, or where the owner lists it: audit L2). Claude Code 2.1.316 also names addresses at
      `api.anthropic.com` that it asks after signing in, and a direct connection there is refused. A Claude
      Code already signed in answers with them refused (measured, 2026-11-16); signing in from nothing could
      not be tried without the owner's own account. If it fails, the way through today is to list
@@ -2526,7 +2527,11 @@ Its §5 lists claims without a test.
      the agent's home, and one account serves all of a person's projects (6zzzd).
    - **L1, low, open:** the projects' fence on the way back covers what was in the folder when the VM started; a
      `.git`, `.envrc`, `.mcp.json` or `.claude/settings.json` that did not exist can be made by the VM.
-   - **L2, low, open:** the tunnel to `platform.claude.com` is open to every agent and not recorded, and since
+   - **L2, low, fixed 2026-12-20 on `work/sign-in` (ADR-057, amended):** `platform.claude.com` is allowed unlisted only
+     to the projects' VMs where Claude Code is a harness, no longer to every agent; an agent reaches it where the
+     owner lists it. A Claude Code run with `torq agent run` that renews its sign-in there now needs the host listed.
+     Tested in the proxy's unit and socket tests, not in a VM. Before:
+     the tunnel to `platform.claude.com` is open to every agent and not recorded, and since
      ADR-064 TorqOS's own agent signs in nowhere. Looked at with M1's fix and left: it is not only the internal
      agent's. Claude Code signs in inside a project's VM (`torq.agent.projects.harness.claude-code`), which with
      `torq agent projects web false` has no other way to that host, and a Claude Code run with `torq agent run`
