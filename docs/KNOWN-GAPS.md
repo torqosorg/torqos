@@ -2538,8 +2538,30 @@ Its §5 lists claims without a test.
      that looks names up). Left open by the fix: with `torq agent journal true` the agent still reads the VM's
      unit's journal, the guest's serial console in it (6zzzd); the VMs' disks have no limit, old state is left in
      the agent's home, and one account serves all of a person's projects (6zzzd).
-   - **L1, low, open:** the projects' fence on the way back covers what was in the folder when the VM started; a
-     `.git`, `.envrc`, `.mcp.json` or `.claude/settings.json` that did not exist can be made by the VM.
+   - **L1, low, fixed 2026-12-20 on `work/fence-missing` (ADR-062, amended):** the projects' fence on the way back
+     covered what was in the folder when the VM started; a `.git`, `.envrc`, `.mcp.json` or `.claude/settings.json`
+     that did not exist could be made by the VM. Found fixing it, and fixed with it: the VM's account may write every
+     folder of the person's in the project (`torq ai`'s ACL), so it could move `.git` or `.claude` away with the
+     read-only entries in it and put its own in their place, or move a folder of the person's into a missing `.git`.
+     `torq-project-prepare` now makes each missing entry, the person's own and saying nothing (a missing `.git` empty
+     and read-only whole), binds the folders they are in over themselves so they cannot be moved, and takes away at the
+     stop what it made and nobody changed. Also found, by the VM test: the folder's bind was a peer of the home's
+     mount (systemd makes / shared), so each read-only bind of the fence was mounted in the person's own folder too
+     while the VM ran (their `.git/config` read-only to them); making the folder's bind private was not enough, as
+     the binds of `.git` and `.claude` in it took the home's propagation from their source again: every bind of the
+     folder's is now private, which the test checks (no peer group, nothing mounted at the person's folder). **Shown** by `checks.agent-projects` (the VM's programs as its stand-in runs
+     them): the made entries refused, `.git` and `.claude` not moved, a `.git` made empty for a folder with none
+     not written, all of it gone after the stop but what the person changed; a repository the VM makes below the
+     top refused by the person's git ("dubious ownership"), its hook not run; and by the unit tests of
+     `torq-project-prepare` (what is made, what is taken away, no link followed). Each guard taken out once: without
+     the folders bound over themselves the VM moved `.git` and `.claude` away, and with the old
+     `torq-project-prepare` the missing entries were not there to fence, and without the last `--make-rprivate` the
+     test failed on the fence's peer group. **Open, found by reading and not
+     tried:** git reads more of `.git` than its settings and hooks: a `commondir` file there names another folder whose
+     `config` and `hooks` git then uses, and `.git/modules/<name>/` holds a submodule's own; both are writable to the
+     VM in a repository it shares. Fencing them by name cannot be done as for the rest (a `commondir` that is there
+     changes what git does), so the fix is a decision: `.git` read-only to the VM, and commits made elsewhere, or a
+     check of `.git` at the stop. A repository below the top that the person made (`sub/.git`) is not fenced either.
    - **L2, low, fixed 2026-12-20 on `work/sign-in` (ADR-057, amended):** `platform.claude.com` is allowed unlisted only
      to the projects' VMs where Claude Code is a harness, no longer to every agent; an agent reaches it where the
      owner lists it. A Claude Code run with `torq agent run` that renews its sign-in there now needs the host listed.

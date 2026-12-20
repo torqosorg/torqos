@@ -196,7 +196,10 @@ What a project is:
   the web to projects (`set torq agent projects web false`), leaving only the sites the agents may reach (and, for Claude Code, the one site it signs in at).
 - **Its fence**: what your own programs run from the folder — git's hooks and config, `.envrc`, VS Code's and
   JetBrains' settings, Claude Code's settings there — is read-only inside the VM, so nothing the harness writes
-  there runs as you at your next `git commit`. A project whose one of those is a link is refused, and says why.
+  there runs as you at your next `git commit`. Where your folder has none of one, TorqOS puts an empty one there
+  while the VM runs (an empty `.git` too, if the folder is no repository: `git init` it first if the harness should
+  commit) and takes it away when the VM stops, unless you changed it; direnv calls that `.envrc` blocked meanwhile.
+  A project whose one of those is a link is refused, and says why.
 - **Nothing else of yours**: your home outside the folder, your keys, other projects and the machine are not in
   the VM. Changes to the machine stay proposals, as everywhere, and wait for you.
 
