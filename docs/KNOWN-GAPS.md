@@ -2590,9 +2590,17 @@ Its §5 lists claims without a test.
    the tag, and the release's own `cache` job then downloaded what it would have built. (2) In the release's test
    run, the broker's unit test `only_its_author_confirms_a_commit_confirmed` (`broker/tests/trust_loop.rs:1936`)
    failed once inside the `local-model` job ("build command failed (exit status: 1)" from its stand-in build
-   command), and passed in the other 44 jobs and on the rerun: a flake, not explained. Open. Earlier on GitHub the
-   broker's tests also once hit Nix's "malformed database schema" SQLite error (2026-12-18): possibly the same
-   cause, shared state between tests run in parallel.
+   command), and passed in the other 44 jobs and on the rerun. **Explained and fixed 2026-12-20 (`work/fill-once`):**
+   the test's own fault, not the broker's. Its log says `sh: /build/.tmp2/build/.tmp2DIRYnYn/log: No such file`: the
+   fixture filled its words (CUR, PROFILE, LOG, SYS2, DIR) one after another, and the temporary folder's random name
+   held `DIR`, which the last replacement then rewrote inside the path LOG had already put in. The fixtures of
+   `trust_loop.rs` and `ask.rs` now fill their words in one pass (`broker/tests/common/mod.rs`, test
+   `a_fixtures_word_in_a_folders_name_is_kept`). The broker's own `fill` (its commands' `{system}`, `{seq}`, …) had
+   the same shape; no value it is given can hold a placeholder today, but it now fills in one pass too and a value
+   is never read again (test `a_template_is_filled_once`, which fails against the old code). Earlier on GitHub the
+   broker's tests were said to have hit Nix's "malformed database schema" SQLite error (2026-12-18): a passing run
+   prints exactly that line, from the stand-in for a damaged cache (`trust_loop.rs`, the test of a damaged Nix
+   cache), so that sighting may have been the test's own output; the run it came from was not found again.
 
 6zzzi. **The check host's disk got slower: `installer` no longer passes on rogertorq (2026-12-20).** The installer
    test's step that writes the image to the target disk and reads it back ("TorqOS is on vda.") has a 1200 s
