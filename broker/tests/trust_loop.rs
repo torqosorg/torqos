@@ -4200,10 +4200,10 @@ fn a_rebuild_that_already_switched_is_not_run_again_on_a_damaged_cache() {
     }
 }
 
-/// The fixtures' words are filled once (KNOWN-GAPS 6zzzh): a temporary folder that the random name made
-/// `/build/.tmp2DIRYnYn` stays as it is, where filling one word after another broke it once on GitHub.
+/// The fixtures' words are filled once (KNOWN-GAPS 6zzzh): the temporary folder `/build/.tmp2DIRYn` stays as it is,
+/// where filling one word after another made its log `/build/.tmp2/build/.tmp2DIRYnYn/log` once on GitHub.
 #[test]
 fn a_fixtures_word_in_a_folders_name_is_kept() {
-    let vars = [("LOG", "/build/.tmp2DIRYnYn/log"), ("DIR", "/build/.tmp2")];
-    assert_eq!(common::fill_once("echo build >> LOG; ls DIR", &vars), "echo build >> /build/.tmp2DIRYnYn/log; ls /build/.tmp2");
+    let vars = [("LOG", "/build/.tmp2DIRYn/log"), ("DIR", "/build/.tmp2DIRYn")];
+    assert_eq!(common::fill_once("echo build >> LOG; ls DIR", &vars), "echo build >> /build/.tmp2DIRYn/log; ls /build/.tmp2DIRYn");
 }
