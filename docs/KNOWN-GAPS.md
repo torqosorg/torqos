@@ -2573,15 +2573,16 @@ Its §5 lists claims without a test.
    machine from the first release that carries `torq.binaryCache.enable`; a 0.5.0 machine trusts it only after it
    updates to that release (compiling once more on the way). Not yet seen on a machine: that a commit then downloads
    instead of compiling is expected, not observed.
-   **The double evaluation, 2026-12-19 (ADR-069, built; unreleased):**
+   **The double evaluation, fixed in v0.5.2 (2026-12-20; ADR-069, PR #13):**
    torqcli evaluates nothing for a plain `commit`. It asks the password first; the broker then evaluates the change
    once, as root under its lock, sends torqcli what it found (SSH before and after, warnings, a failure), torqcli
    shows it and asks "Commit?" (within 2 minutes; no answer is a no), and on a yes the broker builds the very
    derivation it evaluated. A no, a failed evaluation or a change made meanwhile leaves a "declined" entry in the
    ledger. What the person sees changes: a mistake in the configuration is now reported after the password, not
    before it (`commit check` still finds it without one). Checked: the unit tests (broker `tests/ask.rs`, 12) and
-   six VM tests (agent-check with a commit by an agent's person end to end, trust-loop, socket, commit-at, tree,
-   image) on rogertorq; the full check is next. Not measured on the iMac.
+   the full check on rogertorq (every check passed there at 33685a8, alone or in the run, but `installer`, see
+   6zzzi, and `local-model`, which that CPU cannot build), 46 of 46 on GitHub at 33685a8, and the release run of
+   v0.5.2 (45 tests and the images). Not measured on the iMac: how long a commit takes there now is open.
 
 6zzzh. **The v0.5.1 release needed two reruns' worth of help (2026-12-19).** (1) Its tag predates the fix that gives
    `cache.yml` user namespaces, so its `cache` job could not build torqcli (its filter tests run bubblewrap in the
@@ -2592,3 +2593,12 @@ Its §5 lists claims without a test.
    command), and passed in the other 44 jobs and on the rerun: a flake, not explained. Open. Earlier on GitHub the
    broker's tests also once hit Nix's "malformed database schema" SQLite error (2026-12-18): possibly the same
    cause, shared state between tests run in parallel.
+
+6zzzi. **The check host's disk got slower: `installer` no longer passes on rogertorq (2026-12-20).** The installer
+   test's step that writes the image to the target disk and reads it back ("TorqOS is on vda.") has a 1200 s
+   timeout. On rogertorq it took 943 s and 1002 s on 2026-12-18 and more than 1200 s twice on 2026-12-19/20 (the
+   second alone on a quiet host; the image the same 7.1 GB), with the root SSD at 45–50% against 22–39% before.
+   The same check passes on GitHub (36 min). After the failure its VM did not shut down, and the check hung until
+   the VM was killed by hand. Other VM tests booted slowly there in the same full check ("Shell did not start in
+   time": `agent-home`, `agent-mcp`, `model-key`, `tunnels`) and passed when run again alone. Open: why the disk is slower
+   (fill, btrfs, the SSD itself), and whether the step's timeout should allow for a slow disk.
