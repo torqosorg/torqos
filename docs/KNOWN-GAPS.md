@@ -2502,7 +2502,7 @@ Its §5 lists claims without a test.
      call fails or cleans to nothing.
 
 6zzzf. **The audit before 0.4.0 (2026-12-18, `docs/AUDIT-2026-12-18.md`; by reading only, nothing in it was run).**
-   No high finding. All open on the day it was written; M1 and L6 fixed since, on `work/project-account` (below):
+   No high finding. All open on the day it was written; M1 and L6 fixed since, on `work/project-account`, and L5 on `work/fence-aliases` (below):
    - **M1, medium, fixed 2026-12-18 on `work/project-account` (ADR-062, amended): the person's agent and their
      projects' VMs were one account** (`torq-agent-<person>`), and the agent's unit may write the whole of that
      account's home, where the VMs kept their disks, their hypervisor's sockets and (in the session folder) each
@@ -2538,8 +2538,21 @@ Its §5 lists claims without a test.
      read and linted, and is first run by the next release.
    - **L4, low, open:** the broker fetches a changed lock's inputs again as root, whatever their kind (an
      administrator's approved change is needed first).
-   - **L5, low, open:** NixOS's old names for units (`jobs`, `boot.systemd.services`, `boot.systemd.sockets`) go
-     round the units' fence (an administrator's approval is needed).
+   - **L5, low, fixed 2026-12-20 on `work/fence-aliases`:** NixOS's old names for units went round the units' fence
+     (an administrator's approval was needed). The fence (`modules/settings-fence.nix`) now refuses every rename in
+     this nixpkgs whose new name is a place it fences: `jobs`, `boot.systemd.services`, `boot.systemd.sockets` and
+     `boot.systemd.targets` (the last not in the audit), beside `users.extraUsers` and `users.extraGroups`; a unit
+     named for a whole type (`systemd.units.service`, `socket`, … and the same under `systemd.user.units`: written
+     as a drop-in, `service.d`, it applies to every unit of the type); the agents' slice (`systemd.slices.torq-*`)
+     and its parent by name (`systemd.slices.torq`, `systemd.units.torq.*`); `systemd.user.units.torq-*`. Found on the
+     way and not in the audit: NixOS's modular services (`system.services.<name>`) name the units they make by
+     joining their nested names with `-`, so `system.services.torq` with a service `broker` inside it added to
+     `torq-broker.service`; the tree's `system.services` is refused when any name it would give a unit starts
+     with `torq-` (said when the system is evaluated, not early by torqcli, whose fence is the patterns). Tests:
+     `checks.tree`, six cases (`nixos-fence-alias-jobs`, `-alias-boot`, `-dropin-all`, `-slice`, `-slice-parent`,
+     `-modular`) and `nixos-modular-ok` (a modular service named `torque` is not refused); each guard was removed
+     once and its case failed. Not done: the audit's better fix, every TorqOS unit checked as built the way the
+     agent's are (`modules/agent-units-check.nix`); a unit file a package brings is still out of the fence's sight.
    - **L6, low, fixed 2026-12-18 on `work/project-account`:** each agent's account (`modules/agent.nix`), the
      projects' accounts (`modules/agent-guest.nix`) and `torq-secrets` (`modules/secrets.nix`) are asserted, as
      `torq-check`, the proxy and `torq-llm` are: a system account in no group but its own (an agent's in the
