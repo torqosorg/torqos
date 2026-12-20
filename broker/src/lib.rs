@@ -2368,6 +2368,19 @@ impl Broker {
         }
         // The inputs whose `locked` changed: what is fetched again, and checked against the release key.
         let changes = inputs::changed(&old, &new)?;
+        // A folder of this machine's or an address of its files, outside dev mode as this commit's tree has it
+        // (nixos/torq.json, `torq dev enable true`): refused before root fetches it into the store, which everyone
+        // reads (the audit of 2026-12-18, L4). A tree that cannot be read is not dev mode.
+        let dev = self
+            .repo
+            .text_at_most(commit, "nixos/torq.json", 1 << 20)
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .is_some_and(|t| t["dev"]["enable"] == serde_json::json!(true));
+        for (name, locked) in &changes {
+            if let Some(why) = inputs::refused(locked, dev, &|p| fs::canonicalize(p).ok()) {
+                bail!("refused: {name}: flake.lock names {why}");
+            }
+        }
         // The releases in a form not bound to a commit the key signed (a tarball): refused before anything is
         // fetched; the releases as git: checked below, at their address now.
         let mut signed = vec![];

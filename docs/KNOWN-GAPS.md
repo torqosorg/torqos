@@ -2536,8 +2536,17 @@ Its §5 lists claims without a test.
      could not be fetched. It now stops the release when the releases repository cannot be asked, when `stable` is
      there and cannot be fetched, or when its version cannot be read. Nothing tests the workflow: the change is
      read and linted, and is first run by the next release.
-   - **L4, low, open:** the broker fetches a changed lock's inputs again as root, whatever their kind (an
-     administrator's approved change is needed first).
+   - **L4, low, fixed 2026-12-20 on `work/local-inputs`:** the broker fetched a changed lock's inputs again as root,
+     whatever their kind (an administrator's approved change was needed first), so a lock naming `path:/root/…` or a
+     `file:` address had root copy what it can read into the store, which everyone reads, before the hash was found
+     not to match. Outside dev mode (`dev.enable` in the commit's own `nixos/torq.json`) a changed input that is a
+     folder outside the Nix store (every link followed), an address of this machine's files (`file:`, `git+file:`, no
+     scheme) or a kind Nix does not lock is now refused before anything is fetched (`broker/src/inputs.rs`,
+     `refused`); in dev mode, where a `path:` source is the point, only the kind is checked. Tests: the unit test
+     `a_folder_or_file_of_this_machines_is_refused_outside_dev_mode` and `trust_loop`'s
+     `a_folder_or_file_of_this_machines_in_a_lock_is_refused_outside_dev_mode` (a real commit, both ways); the guard
+     was turned off once and the second failed. Dev mode set some other way than `torq dev enable true` (an attached
+     `.nix` file) is not seen, so such a machine is refused too: the safe side.
    - **L5, low, open:** NixOS's old names for units (`jobs`, `boot.systemd.services`, `boot.systemd.sockets`) go
      round the units' fence (an administrator's approval is needed).
    - **L6, low, fixed 2026-12-18 on `work/project-account`:** each agent's account (`modules/agent.nix`), the
