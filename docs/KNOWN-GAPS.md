@@ -2546,7 +2546,10 @@ Its §5 lists claims without a test.
      `a_folder_or_file_of_this_machines_is_refused_outside_dev_mode` and `trust_loop`'s
      `a_folder_or_file_of_this_machines_in_a_lock_is_refused_outside_dev_mode` (a real commit, both ways); the guard
      was turned off once and the second failed. Dev mode set some other way than `torq dev enable true` (an attached
-     `.nix` file) is not seen, so such a machine is refused too: the safe side.
+     `.nix` file) is not seen, so such a machine is refused too: the safe side. The releases as git at an address the
+     running machine's own setting names (`/etc/torq/releases.json`, `url` or `former`, fenced from the tree) pass
+     this check and are checked against the release key as before; on a machine those are HTTPS only, in
+     `tests/release-path.nix` folders, which the first version refused.
    - **L5, low, open:** NixOS's old names for units (`jobs`, `boot.systemd.services`, `boot.systemd.sockets`) go
      round the units' fence (an administrator's approval is needed).
    - **L6, low, fixed 2026-12-18 on `work/project-account`:** each agent's account (`modules/agent.nix`), the

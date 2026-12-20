@@ -2370,13 +2370,18 @@ impl Broker {
         let changes = inputs::changed(&old, &new)?;
         // A folder of this machine's or an address of its files, outside dev mode as this commit's tree has it
         // (nixos/torq.json, `torq dev enable true`): refused before root fetches it into the store, which everyone
-        // reads (the audit of 2026-12-18, L4). A tree that cannot be read is not dev mode.
+        // reads (the audit of 2026-12-18, L4). A tree that cannot be read is not dev mode. The releases as git at an
+        // address the machine's own setting names (/etc/torq/releases.json, `url` or `former`, which no tree writes;
+        // a test's is a folder) are not refused here: they are checked against the release key below.
         let dev = self
             .repo
             .text_at_most(commit, "nixos/torq.json", 1 << 20)
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .is_some_and(|t| t["dev"]["enable"] == serde_json::json!(true));
         for (name, locked) in &changes {
+            if matches!(releases.verdict(locked), torq_wire::releases::Verdict::Release(_)) {
+                continue;
+            }
             if let Some(why) = inputs::refused(locked, dev, &|p| fs::canonicalize(p).ok()) {
                 bail!("refused: {name}: flake.lock names {why}");
             }

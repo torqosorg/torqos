@@ -3671,7 +3671,7 @@ fn a_folder_or_file_of_this_machines_in_a_lock_is_refused_outside_dev_mode() {
             fs::write(repo.join("nixos/torq.json"), "{\"dev\": {\"enable\": true}}\n").unwrap();
         }
         let file = dir.path().join("releases.json");
-        fs::write(&file, r#"{"url": "git+https://github.com/torqosorg/torqos-releases?ref=stable"}"#).unwrap();
+        fs::write(&file, r#"{"url": "git+file:///nonexistent-torq-test/releases-now?ref=stable", "former": ["file:///nonexistent-torq-test/releases"]}"#).unwrap();
         let b = Broker::new(&repo, dir.path().join("state"), "true").with_releases_file(&file);
         b.init().unwrap();
         let lock = format!(r#"{{"nodes": {{"root": {{"inputs": {{"x": "x"}}}}, "x": {{"locked": {locked}}}}}, "root": "root", "version": 7}}"#);
@@ -3691,6 +3691,14 @@ fn a_folder_or_file_of_this_machines_in_a_lock_is_refused_outside_dev_mode() {
         assert!(e.contains(why) && e.contains("torq dev enable true"), "{locked}: {e}");
         let e = try_lock(locked, true);
         assert!(!e.contains("refused: x: flake.lock names"), "dev mode: {locked}: {e}");
+    }
+    // The releases as git at an address the machine's own setting names (now or former), here folders as in
+    // tests/release-path.nix: not refused by this check (they go on to be fetched and checked against the release
+    // key, which fails here, with no releases there).
+    for url in ["file:///nonexistent-torq-test/releases", "git+file:///nonexistent-torq-test/releases-now"] {
+        let locked = format!(r#"{{"type": "git", "url": "{url}", "rev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "narHash": "sha256-x"}}"#);
+        let e = try_lock(&locked, false);
+        assert!(!e.contains("refused: x: flake.lock names"), "{locked}: {e}");
     }
 }
 
