@@ -2610,3 +2610,12 @@ Its §5 lists claims without a test.
    the VM was killed by hand. Other VM tests booted slowly there in the same full check ("Shell did not start in
    time": `agent-home`, `agent-mcp`, `model-key`, `tunnels`) and passed when run again alone. Open: why the disk is slower
    (fill, btrfs, the SSD itself), and whether the step's timeout should allow for a slow disk.
+   **Measured 2026-12-20: not the disk, nor torq's code; the cost of running a VM inside this VM.** On rogertorq itself
+   `zstd -dc` of the test's image (7.1 GB) piped to `sha256sum` takes 27 s, and the root SSD writes at 221 MB/s and
+   reads at 1.6 GB/s (`dd`, 1 GiB, direct I/O; btrfs 47% full, 118 GiB unallocated, healthy). In the failed run
+   (`/data/checks/2026-12-19-one-evaluation-33685a8-rerun`) the installer's `torq install` had used 26 min 51 s of
+   CPU inside the test's VM for the same work (the check of its own copy, the write, the read back): the time goes
+   in the guest, a KVM VM nested in ESXi, not in the host's disk. (`/data`, the 700 GB disk, writes at 32 MB/s, but
+   the builds do not run there.) What made it slower than on 2026-12-18 is not known; the ESXi host's own load is
+   not visible from here. Left open: raising that step's 1200 s, which would only make this host's check pass
+   and tests nothing more; GitHub passes it.
