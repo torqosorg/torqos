@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "torq-broker"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "torq-wire"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "rustix",
  "serde",
