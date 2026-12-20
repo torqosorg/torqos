@@ -355,7 +355,7 @@ the acceptance tests, each a VM test.
 - [x] **A binary cache for TorqOS's own packages** (ADR-068, built 2026-12-19: `torqos.cachix.org`, pushed by the release), so a machine downloads torqcli, the broker, TorqOS Settings and
       the rest, signed, instead of compiling them on every update (KNOWN-GAPS 6zzzg; amends ADR-039, which
       deferred it). A machine trusts it from the first release that carries it.
-- [x] **A commit evaluates the configuration once** (ADR-069, built 2026-12-19, unreleased), not in torqcli and again in the broker: the password first,
+- [x] **A commit evaluates the configuration once** (ADR-069, released in v0.5.2, 2026-12-20), not in torqcli and again in the broker: the password first,
       then the broker's one evaluation, what it found, and "Commit?" (KNOWN-GAPS 6zzzg).
 
 ## After 0.3.0: in the next cycle
