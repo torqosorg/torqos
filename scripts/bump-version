@@ -16,7 +16,7 @@
 # stable tag. Then it asks you to type the tag: pushing it publishes a public release
 # (.github/workflows/release.yml, ADR-028). --yes skips that question.
 # Run from anywhere in the repository; it changes nothing but the Cargo files of cli/, broker/, agent/, wire/
-# and proxy/, and the locks of secrets/ and settings/.
+# and proxy/, and the lock of secrets/.
 set -euo pipefail
 
 usage() {
@@ -49,9 +49,10 @@ tag=v$new$pre
 
 cd "$(git rev-parse --show-toplevel)"
 crates=(cli broker agent wire proxy)
-# Crates with versions of their own that build on TorqOS's (torq-secrets, TorqOS Settings): their locks name
-# torq-wire, and Settings' torq too, at TorqOS's version.
-users=(secrets settings)
+# A crate with a version of its own that builds on TorqOS's (torq-secrets): its lock names torq-wire at TorqOS's
+# version. Not settings/: its package pins its dependencies by a hash (cargoHash), which any change to its lock
+# breaks until a build gives the new one, and it builds the same with the old versions there.
+users=(secrets)
 cargo_files=("${crates[@]/%//Cargo.toml}" "${crates[@]/%//Cargo.lock}" "${users[@]/%//Cargo.lock}")
 
 # The version in a Cargo.toml's [package] section.
@@ -95,7 +96,7 @@ if [ "$old" = "$new" ]; then
   echo "TorqOS is already $new."
 else
   [ -z "$commit" ] || git diff --quiet HEAD -- "${cargo_files[@]}" \
-    || die "The Cargo files of cli/, broker/, agent/, wire/ or proxy/, or the locks of secrets/ or settings/, have changes not committed: commit or drop them first."
+    || die "The Cargo files of cli/, broker/, agent/, wire/ or proxy/, or the lock of secrets/, have changes not committed: commit or drop them first."
   for c in "${crates[@]}"; do
     name=$(toml_name "$c/Cargo.toml")
     # [package]'s version line only, never a dependency's.
@@ -134,7 +135,7 @@ if [ $bad -ne 0 ]; then
   [ "$old" = "$new" ] || [ -z "$release" ] || git checkout -q -- "${cargo_files[@]}"
   exit 1
 fi
-[ "$old" = "$new" ] || echo "TorqOS is $new (was $old): cli, broker, agent, wire and proxy, their Cargo.toml and Cargo.lock, and their packages; and the locks of secrets and settings."
+[ "$old" = "$new" ] || echo "TorqOS is $new (was $old): cli, broker, agent, wire and proxy, their Cargo.toml and Cargo.lock, and their packages; and the lock of secrets."
 
 bumped=
 if [ -n "$commit" ] && [ "$old" != "$new" ]; then
