@@ -2588,11 +2588,19 @@ Its §5 lists claims without a test.
    `cache.yml` user namespaces, so its `cache` job could not build torqcli (its filter tests run bubblewrap in the
    sandbox, which Ubuntu's AppArmor refuses); the cache was filled for v0.5.1 by the fixed workflow, checked out at
    the tag, and the release's own `cache` job then downloaded what it would have built. (2) In the release's test
-   run, the broker's unit test `only_its_author_confirms_a_commit_confirmed` (`broker/tests/trust_loop.rs:1936`)
+   run, the broker's unit test `only_its_author_confirms_a_commit_confirmed` (`broker/tests/trust_loop.rs`)
    failed once inside the `local-model` job ("build command failed (exit status: 1)" from its stand-in build
-   command), and passed in the other 44 jobs and on the rerun: a flake, not explained. Open. Earlier on GitHub the
-   broker's tests also once hit Nix's "malformed database schema" SQLite error (2026-12-18): possibly the same
-   cause, shared state between tests run in parallel.
+   command), and passed in the other 44 jobs and on the rerun. **Explained and fixed 2026-12-20 (`work/fill-once`):**
+   the test's own fault, not the broker's. Its log says `sh: /build/.tmp2/build/.tmp2DIRYnYn/log: No such file`: the
+   fixture filled its words (CUR, PROFILE, LOG, SYS2, DIR) one after another, and the temporary folder's random name
+   (`.tmp2DIRYn`) held `DIR`, which the last replacement then rewrote inside the path LOG had already put in. The fixtures of
+   `trust_loop.rs` and `ask.rs` now fill their words in one pass (`broker/tests/common/mod.rs`, test
+   `a_fixtures_word_in_a_folders_name_is_kept`). The broker's own `fill` (the commands' `{system}`, `{seq}`, …; not the rebuild
+   command's `{repo}` and `{flake}`, filled apart) had the same shape; no value it is given can hold a placeholder today, but it now fills in one pass too and a value
+   is never read again (test `a_template_is_filled_once`, which fails against the old code). Earlier on GitHub the
+   broker's tests were said to have hit Nix's "malformed database schema" SQLite error (2026-12-18): a passing run
+   prints exactly that line, from the stand-in for a damaged cache (`trust_loop.rs`, the test of a damaged Nix
+   cache), so that sighting may have been the test's own output; the run it came from was not found again.
 
 6zzzi. **The check host's disk got slower: `installer` no longer passes on rogertorq (2026-12-20).** The installer
    test's step that writes the image to the target disk and reads it back ("TorqOS is on vda.") has a 1200 s
@@ -2602,3 +2610,12 @@ Its §5 lists claims without a test.
    the VM was killed by hand. Other VM tests booted slowly there in the same full check ("Shell did not start in
    time": `agent-home`, `agent-mcp`, `model-key`, `tunnels`) and passed when run again alone. Open: why the disk is slower
    (fill, btrfs, the SSD itself), and whether the step's timeout should allow for a slow disk.
+   **Measured 2026-12-20: not the disk, nor torq's code; the cost of running a VM inside this VM.** On rogertorq itself
+   `zstd -dc` of the test's image (7.1 GB) piped to `sha256sum` takes 27 s, and the root SSD writes at 221 MB/s and
+   reads at 1.6 GB/s (`dd`, 1 GiB, direct I/O; btrfs 47% full, 118 GiB unallocated, healthy). In the failed run
+   (`/data/checks/2026-12-19-one-evaluation-33685a8-rerun`) the installer's `torq install` had used 26 min 51 s of
+   CPU inside the test's VM for the same work (the check of its own copy, the write, the read back): the time goes
+   in the guest, a KVM VM nested in ESXi, not in the host's disk. (`/data`, the 700 GB disk, writes at 32 MB/s, but
+   the builds do not run there.) What made it slower than on 2026-12-18 is not known; the ESXi host's own load is
+   not visible from here. Left open: raising that step's 1200 s, which would only make this host's check pass
+   and tests nothing more; GitHub passes it.

@@ -5,6 +5,8 @@
 #![forbid(unsafe_code)]
 #![forbid(dead_code)]
 
+mod common;
+
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
@@ -44,13 +46,9 @@ impl Machine {
         // 32 characters of Nix's base 32 (no e, o, t or u).
         let drv = store.join("0123456789abcdfghijklmnpqrsvwxyz-nixos-system-torq.drv");
         fs::write(&drv, "").unwrap();
-        let fill = |s: &str| {
-            s.replace("CUR", &cur.display().to_string())
-                .replace("PROFILE", &profile.display().to_string())
-                .replace("LOG", &dir.path().join("log").display().to_string())
-                .replace("DRV", &drv.display().to_string())
-                .replace("SYS2", SYS2)
-        };
+        let log = dir.path().join("log");
+        let vars = [("CUR", cur.to_str().unwrap()), ("PROFILE", profile.to_str().unwrap()), ("LOG", log.to_str().unwrap()), ("DRV", drv.to_str().unwrap()), ("SYS2", SYS2)];
+        let fill = |s: &str| common::fill_once(s, &vars);
         let b = Broker::new(&repo, dir.path().join("state"), fill(&format!("echo rebuild {TOPLEVEL} >> LOG")))
             .with_current_system(&cur)
             .with_system_profile(&profile)

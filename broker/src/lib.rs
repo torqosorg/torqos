@@ -256,12 +256,25 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// A command template with each `{name}` replaced by its shell-quoted value.
+/// A command template with each `{name}` replaced by its shell-quoted value, in one pass over the template: what a
+/// value put in is never read again for a placeholder (a value holding `{seq}` stays as it is). Any other `{` is kept.
 fn fill(template: &str, vars: &[(&str, &str)]) -> String {
-    let mut cmd = template.to_string();
-    for (k, v) in vars {
-        cmd = cmd.replace(&format!("{{{k}}}"), &shell_quote(v));
+    let mut cmd = String::with_capacity(template.len());
+    let mut rest = template;
+    'scan: while let Some(open) = rest.find('{') {
+        cmd.push_str(&rest[..open]);
+        rest = &rest[open..];
+        for (k, v) in vars {
+            if let Some(after) = rest[1..].strip_prefix(k).and_then(|r| r.strip_prefix('}')) {
+                cmd.push_str(&shell_quote(v));
+                rest = after;
+                continue 'scan;
+            }
+        }
+        cmd.push('{');
+        rest = &rest[1..];
     }
+    cmd.push_str(rest);
     cmd
 }
 
@@ -3995,6 +4008,17 @@ impl Broker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A template is filled in one pass: a value is quoted and never read again for a placeholder, whatever it holds;
+    /// each placeholder is filled wherever it is, and a brace that is no placeholder (the shell's `${…}`) is kept.
+    #[test]
+    fn a_template_is_filled_once() {
+        let vars = [("system", "/nix/store/x-{seq}"), ("seq", "7"), ("deadline", "it's {system}")];
+        assert_eq!(
+            fill("{system} {seq}{seq} ${HOME} {deadline} {nope} {", &vars),
+            r"'/nix/store/x-{seq}' '7''7' ${HOME} 'it'\''s {system}' {nope} {"
+        );
+    }
 
     /// Which of Nix's lines say a cache is damaged: SQLite's three messages for a database it cannot read, in a file
     /// under the cache; not other SQLite faults (busy, disk full), not another folder's file, not an ignored fault.
