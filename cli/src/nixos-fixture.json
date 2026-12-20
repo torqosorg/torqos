@@ -10,16 +10,147 @@
       "extraGroups"
     ],
     [
+      "jobs"
+    ],
+    [
+      "boot",
+      "systemd",
+      "services"
+    ],
+    [
+      "boot",
+      "systemd",
+      "sockets"
+    ],
+    [
+      "boot",
+      "systemd",
+      "targets"
+    ],
+    [
+      "systemd",
+      "units",
+      "service"
+    ],
+    [
+      "systemd",
+      "units",
+      "socket"
+    ],
+    [
+      "systemd",
+      "units",
+      "slice"
+    ],
+    [
+      "systemd",
+      "units",
+      "timer"
+    ],
+    [
+      "systemd",
+      "units",
+      "path"
+    ],
+    [
+      "systemd",
+      "units",
+      "mount"
+    ],
+    [
+      "systemd",
+      "units",
+      "automount"
+    ],
+    [
+      "systemd",
+      "units",
+      "swap"
+    ],
+    [
+      "systemd",
+      "units",
+      "target"
+    ],
+    [
+      "systemd",
+      "units",
+      "scope"
+    ],
+    [
+      "systemd",
+      "units",
+      "device"
+    ],
+    [
+      "systemd",
+      "user",
+      "units",
+      "service"
+    ],
+    [
+      "systemd",
+      "user",
+      "units",
+      "socket"
+    ],
+    [
+      "systemd",
+      "user",
+      "units",
+      "slice"
+    ],
+    [
+      "systemd",
+      "user",
+      "units",
+      "timer"
+    ],
+    [
+      "systemd",
+      "user",
+      "units",
+      "path"
+    ],
+    [
+      "systemd",
+      "user",
+      "units",
+      "mount"
+    ],
+    [
+      "systemd",
+      "user",
+      "units",
+      "automount"
+    ],
+    [
+      "systemd",
+      "user",
+      "units",
+      "swap"
+    ],
+    [
+      "systemd",
+      "user",
+      "units",
+      "target"
+    ],
+    [
+      "systemd",
+      "user",
+      "units",
+      "scope"
+    ],
+    [
+      "systemd",
+      "user",
+      "units",
+      "device"
+    ],
+    [
       "torq",
       "broker"
-    ],
-    [
-      "torq",
-      "modelProxy"
-    ],
-    [
-      "torq",
-      "localModel"
     ],
     [
       "torq",
@@ -34,6 +165,14 @@
       "torq",
       "agent",
       "package"
+    ],
+    [
+      "torq",
+      "modelProxy"
+    ],
+    [
+      "torq",
+      "localModel"
     ],
     [
       "torq",
@@ -97,6 +236,21 @@
     ],
     [
       "systemd",
+      "slices",
+      "torq-*"
+    ],
+    [
+      "systemd",
+      "slices",
+      "torq"
+    ],
+    [
+      "systemd",
+      "units",
+      "torq.*"
+    ],
+    [
+      "systemd",
       "user",
       "services",
       "torq-*"
@@ -105,6 +259,12 @@
       "systemd",
       "user",
       "sockets",
+      "torq-*"
+    ],
+    [
+      "systemd",
+      "user",
+      "units",
       "torq-*"
     ],
     [
