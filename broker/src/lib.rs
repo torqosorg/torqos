@@ -1338,17 +1338,37 @@ impl Broker {
         })
     }
 
-    /// The snapshot of change `seq` gone, for the room or for what is in it. On the record first, as a
-    /// password is: this is the one thing here that removes a way back, and that is never silent.
-    pub fn delete_snapshot(&self, seq: u64, approved_by: &str) -> Result<Entry> {
+    /// The snapshots of these changes gone, for the room or for what is in it. Each on the record first, as a
+    /// password is: this is the one thing here that removes a way back, and that is never silent. All are
+    /// checked before any goes (each change has a snapshot still here, none named twice), so a typo deletes
+    /// nothing; one that then fails to go stops the rest, recorded.
+    pub fn delete_snapshots(&self, changes: &[u64], approved_by: &str) -> Result<Vec<Entry>> {
         let lock = Lock::acquire(&self.state_dir)?;
         if self.snapshot_cmd.is_empty() {
             bail!("this machine does not take snapshots: nothing to delete");
         }
-        let label = self.ledger.get(seq)?.body.data["snapshot"]["label"].as_str().filter(|l| snapshot::label_ok(l)).map(String::from).with_context(|| format!("change #{seq} has no snapshot"))?;
-        if !self.snapshot_dir.join(&label).is_dir() {
-            bail!("the snapshot of #{seq} has already gone");
+        if changes.is_empty() {
+            bail!("no change named: which snapshots?");
         }
+        let mut labels = Vec::with_capacity(changes.len());
+        for (i, &seq) in changes.iter().enumerate() {
+            if changes[..i].contains(&seq) {
+                bail!("#{seq} is named twice");
+            }
+            let label = self.ledger.get(seq)?.body.data["snapshot"]["label"].as_str().filter(|l| snapshot::label_ok(l)).map(String::from).with_context(|| format!("change #{seq} has no snapshot"))?;
+            if !self.snapshot_dir.join(&label).is_dir() {
+                bail!("the snapshot of #{seq} has already gone");
+            }
+            labels.push((seq, label));
+        }
+        let mut entries = Vec::with_capacity(labels.len());
+        for (seq, label) in labels {
+            entries.push(self.delete_one_snapshot(&lock, seq, &label, approved_by)?);
+        }
+        Ok(entries)
+    }
+
+    fn delete_one_snapshot(&self, lock: &Lock, seq: u64, label: &str, approved_by: &str) -> Result<Entry> {
         let entry = self.ledger.append(NewEntry {
             actor: "user".into(),
             approved_by: Some(approved_by.into()),
@@ -1358,7 +1378,7 @@ impl Broker {
             reason: format!("The snapshot from before #{seq} deleted"),
             data: json!({ "change": seq, "label": label }),
         })?;
-        if let Err(e) = self.run_command(&lock, "snapshot", &self.snapshot_cmd, &[("action", "delete"), ("label", &label)]) {
+        if let Err(e) = self.run_command(lock, "snapshot", &self.snapshot_cmd, &[("action", "delete"), ("label", label)]) {
             let gone = !self.snapshot_dir.join(&label).exists();
             self.ledger.append(NewEntry {
                 actor: "broker".into(),

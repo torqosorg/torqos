@@ -32,6 +32,8 @@ pub enum Value {
     Count,
     /// A change number (the ledger's).
     Change,
+    /// Change numbers and spans of them: 13, 13,15, 13-22 (`syntax::spans`).
+    Changes,
     /// Minutes to confirm a commit in.
     Minutes,
     /// When a commit is applied (`commit at`): HH:MM, "YYYY-MM-DD HH:MM", RFC 3339.
@@ -69,6 +71,7 @@ impl Value {
             Value::Levels => "<n>",
             Value::Count => "<count>",
             Value::Change => "<change>",
+            Value::Changes => "<changes>",
             Value::Minutes => "<minutes>",
             Value::Time => "<time>",
             Value::User => "<user>",
@@ -102,6 +105,7 @@ impl Value {
             Value::Count => whole(w, "counts", 1, 10_000).map(drop),
             // As the ledger writes it (#85) or not.
             Value::Change => whole(w.strip_prefix('#').unwrap_or(w), "change numbers", 1, u64::MAX).map(drop),
+            Value::Changes => crate::syntax::spans(w).map(drop),
             Value::Minutes => whole(w, "minutes", 1, 1440).map(drop),
             Value::Use => whole(w.strip_prefix('#').unwrap_or(w), "the numbers of uses that wait", 1, u64::MAX).map(drop),
             Value::Time => crate::at::form(w),
@@ -409,7 +413,7 @@ static REQUEST_SYSTEM: &[Node] = &[
     fixed("restore", "Put a path back from a backup, as its owner: what is there now is set aside, not lost (it asks your password)", In::Op).then(&[value(Value::Backup, "The backup's name, from show system backups").then(&[value(Value::Snapshot, "A snapshot's id, from show system backups, or latest — or, for the newest, the path").whole(restore).then(&[value(Value::File, "The path, under /home or /var/lib").whole(restore)])])]),
     fixed("revert", "Undo one change: a new change that reverses it (it asks first, unless it only touches your own settings)", In::Op).then(&[value(Value::Change, "The change's number, from show system ledger").whole(|r| Ok(Op::Request(Request::Revert { change: r.value(Value::Change).map(|c| c.trim_start_matches('#')).unwrap_or_default().parse()? })))]),
     fixed("secret", "A secret: a token or an SSH key, kept encrypted, that the agent may use and never read", In::Op).then(REQUEST_SECRET),
-    fixed("snapshot", "The data as it was before a change", In::Op).then(&[fixed("delete", "Delete one, for the room or for what is in it: on the record first, and there is no undoing it (it asks your password)", In::Op).then(&[value(Value::Change, "The change's number, from show system snapshots").whole(|r| Ok(Op::Request(Request::SnapshotDelete { change: r.value(Value::Change).map(|c| c.trim_start_matches('#')).unwrap_or_default().parse()? })))]), fixed("restore", "Put a path back, as its owner: what is there now is set aside, not lost (it asks your password)", In::Op).then(&[value(Value::Change, "The change's number, from show system snapshots").then(&[value(Value::File, "The path, under /home or /var/lib").whole(|r| Ok(Op::Request(Request::RestoreData { change: r.value(Value::Change).map(|c| c.trim_start_matches('#')).unwrap_or_default().parse()?, path: r.value(Value::File).map(String::from).unwrap_or_default() })))])]), fixed("take", "Take one now, before work you may think better of (it asks your password)", In::Op).whole(|_| Ok(Op::Request(Request::SnapshotTake)))]),
+    fixed("snapshot", "The data as it was before a change", In::Op).then(&[fixed("delete", "Delete some, for the room or for what is in them: each on the record first, and there is no undoing it (one password for them all)", In::Op).then(&[value(Value::Changes, "The changes' numbers, from show system snapshots: 13, 13,15 or 13-22").whole(|r| Ok(Op::Request(Request::SnapshotDelete { changes: crate::syntax::spans(r.value(Value::Changes).unwrap_or_default())? })))]), fixed("restore", "Put a path back, as its owner: what is there now is set aside, not lost (it asks your password)", In::Op).then(&[value(Value::Change, "The change's number, from show system snapshots").then(&[value(Value::File, "The path, under /home or /var/lib").whole(|r| Ok(Op::Request(Request::RestoreData { change: r.value(Value::Change).map(|c| c.trim_start_matches('#')).unwrap_or_default().parse()?, path: r.value(Value::File).map(String::from).unwrap_or_default() })))])]), fixed("take", "Take one now, before work you may think better of (it asks your password)", In::Op).whole(|_| Ok(Op::Request(Request::SnapshotTake)))]),
     fixed("software", "This machine's software", In::Op).then(&[fixed("rollback", "Load an earlier configuration's software into the candidate (a downgrade)", In::Op).then(&[value(Value::Rollback, "0 is the configuration in effect, 1 the one before, …").whole(|r| Ok(Op::Request(Request::SoftwareRollback { n: r.number(Value::Rollback).unwrap_or(0), detail: r.display.is_some() }))).pipes(Pipes::Steps)])]),
     fixed("update", "Load the newest TorqOS into the candidate (nothing changes until you commit it)", In::Op).whole(update).pipes(Pipes::Steps).then(&[fixed("all", "Every input, nixpkgs too", In::Op).whole(update).pipes(Pipes::Steps)]),
 ];

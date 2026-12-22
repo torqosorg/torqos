@@ -385,11 +385,25 @@ impl Machine for Real<'_> {
         Ok(format!("A snapshot of the data, as #{seq}: request system snapshot restore {seq} <path> brings a path back.\n"))
     }
 
-    fn snapshot_delete(&self, change: u64, me: &str) -> Result<String> {
+    fn snapshot_delete(&self, changes: &[u64], me: &str) -> Result<String> {
         let log = run::start_log()?;
-        let seq = change.to_string();
-        let v = done(run::broker_json(broker(self.cli, &["snapshot-delete", &seq, "--approved-by", me])?, &log)?, "request system snapshot delete")?;
-        Ok(format!("The snapshot from before #{change} is deleted (ledger #{}).\n", v["seq"].as_u64().unwrap_or(0)))
+        let mut args = vec!["snapshot-delete".to_string()];
+        args.extend(changes.iter().map(u64::to_string));
+        args.extend(["--approved-by".to_string(), me.to_string()]);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let v = done(run::broker_json(broker(self.cli, &args)?, &log)?, "request system snapshot delete")?;
+        let seqs: Vec<String> = v.as_array().map(Vec::as_slice).unwrap_or_default().iter().map(|e| format!("#{}", e["seq"].as_u64().unwrap_or(0))).collect();
+        let named: Vec<String> = changes.iter().map(|c| format!("#{c}")).collect();
+        Ok(match named.as_slice() {
+            [one] => format!("The snapshot from before {one} is deleted (ledger {}).\n", seqs.join(", ")),
+            _ => format!("The snapshots from before {} are deleted (ledger {}).\n", named.join(", "), seqs.join(", ")),
+        })
+    }
+
+    fn snapshot_changes(&self) -> Result<Vec<u64>> {
+        let log = run::start_log()?;
+        let v = done(run::broker_json(broker(self.cli, &["snapshots"])?, &log)?, "show system snapshots")?;
+        Ok(v.as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(|s| s["change"].as_u64()).collect())
     }
 
     fn snapshots(&self) -> Result<String> {
