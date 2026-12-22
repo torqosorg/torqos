@@ -2672,3 +2672,8 @@ Its §5 lists claims without a test.
    system or the projects' Claude Code, so no check saw it. Now both use nixpkgs' own Claude Code, the pin is gone,
    and the check `claude-code` builds it. Also seen there: the broker's refusal printed the rebuild command, cut
    short, and not the build's own error, and the error is not kept anywhere a person can read it: open.
+
+6zzzl. **Snapshots are deleted one at a time (the owner, 2026-12-22; open).** `request system snapshot delete <n>` takes
+   one change number. Freeing the room several hold (rogertorq, 2026-12-22: five of the day's held 43 GB of deleted
+   coverage files) means one command, and one password, for each; `set torq snapshots keep` only ever drops the
+   oldest. Wanted: several numbers (and a range) in one request, one comparison of what goes and one password.
