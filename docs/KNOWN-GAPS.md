@@ -2655,7 +2655,7 @@ Its §5 lists claims without a test.
    and tests nothing more; GitHub passes it.
 
 6zzzj. **A warning that the machine is not as its ledger says outlived the fix by up to 15 minutes (found on the
-   laptop, 2026-12-21; fixed the same day, `work/status-again`).** `torq-status` (each new shell prints its finding,
+   laptop, 2026-12-21; fixed in v0.5.3, 2026-12-22, PR #25).** `torq-status` (each new shell prints its finding,
    `/run/torq/drift`) runs on a 15-minute timer and during every switch. A commit or repair that puts the machine right
    runs it mid-switch, while the broker holds its lock: the check says "a broker operation is running", compares
    nothing and keeps the earlier finding, so new shells still said "not as its ledger says" until the timer's next run.
