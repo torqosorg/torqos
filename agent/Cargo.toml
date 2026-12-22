@@ -1,6 +1,6 @@
 [package]
 name = "torq-agent"
-version = "0.5.3"
+version = "0.5.4"
 edition = "2021"
 description = "TorqOS agent (unprivileged, run as a person's agent account, torq-agent-<person>): the agent's service, the bridge to the person's engine; and torq-mcp, TorqOS's tools for it: reading the machine, and a change proposed, never applied"
 license = "Apache-2.0"

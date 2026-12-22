@@ -551,7 +551,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "torq"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "anyhow",
  "nix",
@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "torq-wire"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "rustix",
  "serde",
