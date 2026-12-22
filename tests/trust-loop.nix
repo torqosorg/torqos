@@ -399,10 +399,14 @@ pkgs.testers.runNixOSTest {
         # Back on the ledgered system, but checked while an operation holds the broker's lock, as a commit or a
         # repair does while it switches (KNOWN-GAPS 6zzzj): nothing compared, the earlier finding kept, and looked
         # at again once the lock is free, without anyone starting the check.
+        machine.succeed("systemd-run --unit=hold-status-lock flock /var/lib/torq/state/broker.lock "
+                        "/run/current-system/sw/bin/sleep 600")
+        machine.wait_until_succeeds("systemctl is-active hold-status-lock")
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
-        machine.succeed("flock -x /var/lib/torq/state/broker.lock systemctl start torq-status")
+        machine.succeed("systemctl start torq-status")
         machine.succeed("journalctl -b -u torq-status | grep -q 'a broker operation is running'")
         machine.succeed("grep -q 'running system' /run/torq/drift")
+        machine.succeed("systemctl stop hold-status-lock")
         machine.wait_until_succeeds("test ! -e /run/torq/drift", timeout=120)
         out = machine.succeed("bash -ic true 2>&1")
         assert "not as its ledger says" not in out, out
