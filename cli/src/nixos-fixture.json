@@ -168,6 +168,41 @@
     ],
     [
       "torq",
+      "secrets",
+      "package"
+    ],
+    [
+      "torq",
+      "desktop",
+      "settingsPackage"
+    ],
+    [
+      "torq",
+      "agent",
+      "guest"
+    ],
+    [
+      "torq",
+      "agent",
+      "guestModules"
+    ],
+    [
+      "torq",
+      "agent",
+      "microvmModule"
+    ],
+    [
+      "torq",
+      "agent",
+      "nixosSystem"
+    ],
+    [
+      "torq",
+      "agent",
+      "projectPrograms"
+    ],
+    [
+      "torq",
       "modelProxy"
     ],
     [

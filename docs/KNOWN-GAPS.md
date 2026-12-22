@@ -132,10 +132,11 @@ Open issues found while bringing up M1 (2026-10-30). Fix with a failing test fir
    loader's entry: a profile set while the boot-loader install failed counts as restored. The
    activation is not run under `systemd-run` as the broker's plain switch is (`torq-switch`): a change that kills the
    user's session kills the broker mid-switch (recovered by reconcile, but noisy).
-6c. **`request system update` trusts the user's fetch:** `nix flake update` runs as the user, so their
-   environment (proxy, CA, `NIX_CONFIG`) shapes the narHash written to the lock, and root builds
-   that store path without re-fetching. The ledgered rev may then not identify what was built.
-   Fix: the broker re-fetches changed locked inputs as root and compares narHashes.
+6c. **Fixed: `request system update` trusted the user's fetch.** `nix flake update` runs as the user, so their
+   environment (proxy, CA, `NIX_CONFIG`) shapes the narHash written to the lock. The broker, before it builds a
+   commit that changes the lock, fetches each changed input again as root by its rev and compares the hash
+   (`check_inputs`, `broker/src/lib.rs`; `tests/release-path.nix`), so the ledgered rev identifies what was
+   built. (Marked fixed after the audit of 2026-12-18, N3, found this entry still reading as open.)
 
 6d. **Service limits** (ADR-013; services are NixOS's own since ADR-025): the SSH key check and the
    key listing run in the CLI only (at commit and revert); an agent proposing
@@ -2566,7 +2567,22 @@ Its §5 lists claims without a test.
      name, by group, or as `*`). `checks.agent-assertions` has each case (an evaluation, passed 2026-12-18). Not
      done: fencing `users.users.torq-*` or `users.groups.*.members` in the tree (the assertion refuses the result,
      whoever set it), and the warning in `mayPropose.settings`' text about `users`, `nix` and `boot`.
-   - The notes (N1 to N7) are in the audit; N3 says 6c above reads as open and is fixed.
+   - The notes (N1 to N7) are in the audit. Done on `work/fence-internal` (2026-12-20): **N3**, 6c above now says
+     it is fixed. **N6**, the internal settings a tree could still set are fenced (`modules/settings-fence.nix`):
+     `torq.secrets.package`, `torq.desktop.settingsPackage`, and the projects' `torq.agent.guest`, `guestModules`,
+     `microvmModule`, `nixosSystem` and `projectPrograms` (the programs root's `torq-project-prepare` runs). **N7**,
+     the two look-alikes are refused by assertions, whoever wrote them (the tree or an attached .nix file): an
+     /etc entry that polkit would read before `00-torq-agents.rules` (by its name or where it lands, `..` and all,
+     or a folder of its own at `polkit-1` or `polkit-1/rules.d`; `modules/agent.nix`), and a NixOS nftables table
+     named `torq_agents` (by its attribute or its `name`) or `networking.nftables.ruleset`/`extraDeletions` naming
+     it (`modules/model-proxy.nix`). And the fence patterns N7 listed as untested got cases where a case was missing:
+     `torq.cli.package`, `nixpkgs`, `systemd.timers.torq-*`, `security.pam.services.sudo`. Tests: `checks.tree`
+     (eight new cases) and `checks.agent-assertions` (six refusals and two that are not refused). **Not covered:**
+     a package whose `share/polkit-1/rules.d` holds a rules file named to sort first still answers first (polkit
+     reads that folder too, and what a package holds is only known once it is built); `nft` run by some other
+     unit of the administrator's can still change the table (6zzx, the fence check at each agent start sees a
+     table deleted, not one rewritten to keep its lines). N1 is words in the audit; N2 was already handled in
+     `modules/agent-guest.nix` (an assertion); N4, N5 are open as written.
 
 6zzzg. **A machine builds TorqOS's own programs itself, and a commit evaluates twice: both after 0.5.0**
    (the owner, 2026-12-18, after the 0.4.0 ISO on a 2017 iMac 27" with a Fusion Drive: its first commit took 12

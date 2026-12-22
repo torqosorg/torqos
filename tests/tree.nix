@@ -120,6 +120,17 @@ let
     nixos-fence-slice = c: c.systemd.slices.torq-agents.bindsTo;
     nixos-fence-slice-parent = c: c.systemd.slices.torq.sliceConfig.MemoryMax;
     nixos-fence-modular = c: c.systemd.services.torq-broker.serviceConfig.Environment;
+    # TorqOS's internal settings (the audit of 2026-12-18, N6): the programs root runs for a project, the projects'
+    # VMs' system, the secrets daemon and TorqOS Settings as built.
+    nixos-fence-internal-programs = c: c.torq.agent.projectPrograms;
+    nixos-fence-internal-guest = c: c.torq.agent.guest.cmdline;
+    nixos-fence-secrets-package = c: c.torq.secrets.package.outPath;
+    nixos-fence-settings-package = c: c.torq.desktop.settingsPackage.outPath;
+    # Patterns no case named before (the same audit, N7's list).
+    nixos-fence-cli-package = c: c.torq.cli.package.outPath;
+    nixos-fence-nixpkgs = c: c.nixpkgs.config.allowUnfree;
+    nixos-fence-timer = c: c.systemd.timers.torq-status.enable;
+    nixos-fence-pam-sudo = c: c.security.pam.services.sudo.rootOK;
     # Config files: only .nix files inside the config repo (config-files.json).
     config-bad-dotdot = c: c.networking.hostName;
     config-bad-abs = c: c.networking.hostName;
