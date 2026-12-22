@@ -453,6 +453,10 @@ pub struct Status {
     /// The system the ledger says is running: recorded by init and after every rebuild (None if
     /// the last record has none, e.g. written by an older broker).
     pub ledgered_system: Option<String>,
+    /// The running system is not the last ledgered build but one an earlier entry recorded (that entry's number): the
+    /// machine was started from an older boot entry, say. A system the broker built and ran, so not drift: a note,
+    /// not a problem (the owner, 2026-12-21). A changed boot default is drift as ever.
+    pub earlier: Option<u64>,
     /// The last rebuild failed and could not restore the previous system (its ledger entry).
     pub unrestored: Option<String>,
     /// An apply or revert that was interrupted and not yet reconciled.
@@ -559,7 +563,7 @@ impl Status {
             ));
         }
         if let Some(want) = &self.ledgered_system {
-            if self.running_system.as_ref() != Some(want) {
+            if self.running_system.as_ref() != Some(want) && self.earlier.is_none() {
                 p.push(format!(
                     "running system is {}, not the last ledgered build {want}: it was switched outside the \
                      broker (e.g. another configuration built and switched to by hand, or an old boot entry)",
@@ -1732,6 +1736,14 @@ impl Broker {
         // The latest entry that recorded a system (init, or any rebuild). A null there (the link
         // could not be read) means unknown — not "fall back to an older one".
         let last_record = entries.iter().rev().find(|e| e.body.data.get("system").is_some());
+        let ledgered_system = last_record.and_then(|e| e.body.data["system"].as_str().map(String::from));
+        let running_system = self.running_system();
+        // Not the latest, but a system an earlier entry recorded running: the latest such entry.
+        let earlier = running_system
+            .as_deref()
+            .filter(|r| ledgered_system.as_deref().is_some_and(|l| l != *r))
+            .and_then(|r| entries.iter().rev().find(|e| e.body.data["system"].as_str() == Some(r)))
+            .map(|e| e.body.seq);
         let unrestored = last_record
             .filter(|e| e.body.data.get("restored") == Some(&json!(false)))
             .map(|e| format!("#{} {}", e.body.seq, e.body.kind));
@@ -1753,9 +1765,10 @@ impl Broker {
             head: self.repo.head().ok(),
             dirty: self.repo.ensure_clean().is_err() && self.repo.head().is_ok(),
             ledgered_commit: ledgered_commit(&entries),
-            running_system: self.running_system(),
+            running_system,
             next_boot: self.next_boot(),
-            ledgered_system: last_record.and_then(|e| e.body.data["system"].as_str().map(String::from)),
+            ledgered_system,
+            earlier,
             unrestored,
             interrupted,
             busy,
@@ -4102,6 +4115,7 @@ mod tests {
             running_system: Some("/nix/store/new".into()),
             next_boot: Some(next_boot.into()),
             ledgered_system: Some("/nix/store/new".into()),
+            earlier: None,
             unrestored: None,
             interrupted: None,
             busy: None,
@@ -4138,5 +4152,19 @@ mod tests {
         assert!(p.len() == 1 && p[0].contains("next boot"), "{p:?}");
         let p = status(None, false, "/nix/store/old").problems();
         assert!(p.len() == 1 && p[0].contains("next boot"), "{p:?}");
+    }
+
+    /// Started from an older boot entry: running a system an earlier entry recorded is no drift, one none recorded is.
+    #[test]
+    fn an_earlier_ledgered_system_running_is_a_note_not_drift() {
+        let mut s = status(None, false, "/nix/store/new");
+        s.running_system = Some("/nix/store/older".into());
+        let p = s.problems();
+        assert!(p.len() == 1 && p[0].contains("switched outside the broker"), "{p:?}");
+        s.earlier = Some(2);
+        assert!(s.problems().is_empty(), "{:?}", s.problems());
+        // The boot default is still drift.
+        s.next_boot = Some("/nix/store/other".into());
+        assert!(s.problems().iter().any(|p| p.contains("next boot")), "{:?}", s.problems());
     }
 }

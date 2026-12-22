@@ -309,8 +309,15 @@ in
           0)
             rm -f /run/torq/drift
             printf '%s\n' "$out" ;;
-          75)  # an operation is running, nothing compared: keep any earlier finding as it is
-            printf '%s\n' "$out" ;;
+          75)  # an operation is running, nothing compared: keep any earlier finding as it is, and look again
+            # in 30 s, until the operation is done. Without this, a commit or repair that puts the machine right
+            # (each runs this check mid-switch, while it holds the lock) left the earlier finding on every new
+            # shell until the timer's next run, up to 15 min later (KNOWN-GAPS 6zzzj). One look waits at a time:
+            # while it does, a second is not made (the name is taken), and the timer goes once it has fired.
+            printf '%s\n' "$out"
+            ${pkgs.systemd}/bin/systemd-run --quiet --no-block --unit=torq-status-again --on-active=30s \
+              --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no \
+              ${pkgs.systemd}/bin/systemctl start --no-block torq-status.service || true ;;
           *)
             { printf '%s\n' "$out" | grep '^PROBLEM' || printf 'PROBLEM: %s\n' "$out"; } > /run/torq/drift.new
             mv -f /run/torq/drift.new /run/torq/drift  # atomic: a shell never sees half of it

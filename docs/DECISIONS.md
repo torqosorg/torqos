@@ -4787,3 +4787,26 @@ content at the next), and a proposal must be judged on what it does, not on what
   (an answer is one line, after the question), torqcli's (the question after the findings, the findings read as an
   evaluation), and in a VM (`tests/agent-check.nix` (d)): a person's commit through the socket builds the derivation
   the broker evaluated, which is the one the flake at that commit names.
+
+## ADR-070 — Running an earlier ledgered system is supported, said and not drift (amends ADR-012)
+
+**Status:** accepted (the owner, 2026-12-21). **Context:** on the laptop, started from an older boot entry, every new
+shell said "this machine is not as its ledger says", and TorqOS Settings said the configuration differed from the
+ledger, though the system running was one the broker had built, switched to and recorded. The owner: running so is a
+supported way to run TorqOS; "matches config but behind head is ok". Asked whether the newest change should then be
+deleted: no — the ledger is append-only and chained, so an entry cannot be removed without the chain showing it, and
+nothing needs removing.
+
+**Decision.** When the running system is not the last ledgered build but one an earlier entry recorded (every
+system a ledger entry names was running when the broker wrote it), `status` reports no drift; it says which entry's
+system runs (`earlier`, the entry's number), and torqcli says "This machine runs an earlier configuration from its
+history (change #N's), not the latest" with how to go to the latest (restart) or keep this one (`rollback` to it,
+then `commit`: a new entry, the history kept). A system no entry names is drift as before (ADR-012), and so is a
+boot default other than the latest (or a commit confirmed's anchor).
+
+**Consequences.** A root who switches by hand to an earlier ledgered system is no longer reported: every system that
+runs is still one TorqOS built and recorded, which is what ADR-012's check stands for. `repair` has nothing to do in
+that state (restarting is the way back). Tests: the broker's
+`an_earlier_ledgered_system_running_is_a_note_not_drift` (lib and trust_loop), torqcli's
+`an_earlier_configuration_running_is_said_not_alarmed`, and `tests/trust-loop.nix` (the system init recorded run
+again: no drift file, no warning in a shell, torqcli's words; a system nothing recorded still drift).

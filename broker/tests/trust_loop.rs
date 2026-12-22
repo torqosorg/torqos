@@ -4207,3 +4207,31 @@ fn a_fixtures_word_in_a_folders_name_is_kept() {
     let vars = [("LOG", "/build/.tmp2DIRYn/log"), ("DIR", "/build/.tmp2DIRYn")];
     assert_eq!(common::fill_once("echo build >> LOG; ls DIR", &vars), "echo build >> /build/.tmp2DIRYn/log; ls /build/.tmp2DIRYn");
 }
+
+/// Started from an older boot entry (the owner, 2026-12-21): running a system an earlier entry recorded is said, as a
+/// note, and is no drift; one no entry recorded is drift as ever.
+#[test]
+fn an_earlier_ledgered_system_running_is_a_note_not_drift() {
+    let (dir, repo) = config_dir();
+    let link = dir.path().join("current-system");
+    std::os::unix::fs::symlink("/nix/store/aaa-system-1", &link).unwrap();
+    let rebuild = format!("ln -sfn /nix/store/bbb-system-2 {}", link.display());
+    let b = Broker::new(&repo, dir.path().join("state"), rebuild).with_current_system(&link).with_system_profile(dir.path().join("no-profile"));
+    b.init().unwrap();
+    let init_seq = b.ledger.read_all().unwrap().last().unwrap().body.seq;
+    let d = write_diff(dir.path(), "nl.diff", NIGHT_LIGHT);
+    let p = b.propose(&d, "Night light", Actor::User, false).unwrap();
+    let a = b.apply(p.body.seq, "casey", false).unwrap();
+    assert_eq!(a.body.data["system"], "/nix/store/bbb-system-2");
+    assert_eq!(b.status().unwrap().earlier, None, "the latest runs");
+
+    switch_to(&link, "/nix/store/aaa-system-1");
+    let s = b.status().unwrap();
+    assert_eq!(s.earlier, Some(init_seq));
+    assert!(s.problems().is_empty(), "{:?}", s.problems());
+
+    switch_to(&link, "/nix/store/zzz-never-built");
+    let s = b.status().unwrap();
+    assert_eq!(s.earlier, None);
+    assert!(s.problems().iter().any(|p| p.contains("switched outside the broker")), "{:?}", s.problems());
+}
