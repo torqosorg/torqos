@@ -258,7 +258,7 @@ pkgs.testers.runNixOSTest {
         if moved == head:
             # The applet saved before the proposal, so the loop above proposed on that save (on GitHub on
             # 2026-12-22): the configuration is moved here instead, by a change to another file, approved by root.
-            machine.succeed(f"printf '%s\\n' '--- /dev/null' '+++ b/moved.nix' '@@ -0,0 +1 @@' '+{{ }}' > /tmp/moved.diff")
+            machine.succeed("printf '%s\\n' '--- /dev/null' '+++ b/moved.nix' '@@ -0,0 +1 @@' '+{ }' > /tmp/moved.diff")
             machine.succeed(f"torq-broker propose --actor user --base {head} --diff /tmp/moved.diff --reason moved")
             last = json.loads(machine.succeed("torq-broker --json log --brief").splitlines()[-1])
             assert last["kind"] == "proposal", last
