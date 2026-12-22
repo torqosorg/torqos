@@ -52,21 +52,12 @@ in
       # Mac sleeping, UTM pausing, the network restarting during a switch — does not kill the session.
       environment.systemPackages = with pkgs; [ claude-code gh tmux vim ];
 
-      # Claude Code ships a new build most days; nixpkgs lags it by weeks, and the upstream
-      # native installer is useless here (its binary is a plain dynamically-linked ELF — it
-      # needs nixpkgs' autoPatchelfHook to run at all, and the Nix build sets
-      # DISABLE_AUTOUPDATER anyway). So pin the version declaratively by overriding the
-      # release manifest nixpkgs reads. To bump:
-      #   curl -fsSL https://downloads.claude.ai/claude-code-releases/latest
-      #   curl -fsSL https://downloads.claude.ai/claude-code-releases/<ver>/manifest.json \
-      #     -o modules/claude-code-manifest.json
-      nixpkgs.overlays = [
-        (final: prev: {
-          claude-code = prev.claude-code.override {
-            manifest = lib.importJSON ./claude-code-manifest.json;
-          };
-        })
-      ];
+      # Claude Code is nixpkgs' own build, which the weekly nixpkgs bump keeps current. TorqOS pinned a release
+      # manifest of its own until 2026-12-22, when nixpkgs had moved past it (2.1.347 against 2.1.316) and changed
+      # how it unpacks the download (zstd), so the old pin no longer built and no dev-mode machine could update
+      # (KNOWN-GAPS 6zzzk). The upstream native installer stays useless here: its binary is a plain
+      # dynamically-linked ELF that needs nixpkgs' autoPatchelfHook to run at all, and the Nix build sets
+      # DISABLE_AUTOUPDATER anyway. The `claude-code` check builds it as dev mode and the projects install it.
     })
   ];
 }

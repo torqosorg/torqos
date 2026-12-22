@@ -768,10 +768,9 @@ Its §5 lists claims without a test.
 ## Dev mode (`torq.dev.enable`)
 - **Claude Code's own installer and `claude update` do not work on NixOS.** The native binary is
   a plain dynamically-linked ELF (dies with the `stub-ld` error) and the installer edits
-  `~/.bashrc` to put it first on `PATH`, which breaks `claude` in every new terminal. Instead,
-  `modules/dev.nix` pins the version by overriding nixpkgs' release manifest with
-  `modules/claude-code-manifest.json`. To update, fetch a newer manifest (the commands are in
-  `dev.nix`) and ship it through the broker. Running sessions keep their old code until relaunched.
+  `~/.bashrc` to put it first on `PATH`, which breaks `claude` in every new terminal. Dev mode
+  installs nixpkgs' own build instead, kept current by the weekly nixpkgs bump (TorqOS's own pin
+  is gone since 6zzzk). Running sessions keep their old code until relaunched.
 - **A `path:` TorqOS source builds the working tree, not a commit.** `nix` copies the directory
   as it is on disk for a `path:` flake input; it does not read git. So on a dev machine with
   `system software torq source path:/home/viper/torq`, uncommitted edits in the checkout are built
@@ -2483,8 +2482,8 @@ Its §5 lists claims without a test.
      notifications, clipboard, host-to-guest file watcher), custom harness guest modules. A project's session reaching
      the web is recorded per line, but `show system agent activity` groups sites without naming the project (the raw
      record does).
-   - **Claude Code is pinned by `modules/claude-code-manifest.json`** (as dev mode pins it): a new upstream build needs
-     that file refreshed (`modules/dev.nix` says how), or the VM's Claude Code lags it.
+   - **Claude Code is nixpkgs' own build** (as dev mode's, since 6zzzk): a new upstream build reaches the VMs
+     with the weekly nixpkgs bump, not before.
 
 6zzze. **Several conversations (ADR-067): what is open (built 2026-12-12 on `work/agent-sessions`).**
    - **A conversation's id is printed whole** by `show system agent sessions`, not its first eight characters as the
@@ -2664,3 +2663,12 @@ Its §5 lists claims without a test.
    compare (`modules/broker.nix`; `tests/trust-loop.nix` holds the lock while the check runs and waits for the finding
    to go without starting the check again). And the laptop's state itself is supported since ADR-070: started from an
    older boot entry, an earlier ledgered system runs; that is said, not reported as drift.
+
+6zzzk. **A machine in dev mode could not update to any 0.5.x (found on rogertorq, 2026-12-22; the fix is for v0.5.5).**
+   Dev mode pinned Claude Code by a release manifest of TorqOS's own (`modules/claude-code-manifest.json`, 2.1.316,
+   the download a plain binary), and the projects' VMs used the same pin. nixpkgs of 2026-12-16 (in every 0.5.x)
+   unpacks Claude Code's download with zstd and is itself newer (2.1.347), so the pinned build failed ("zstd:
+   unsupported format"), the broker undid the commit, and the machine stayed where it was. Nothing built a dev-mode
+   system or the projects' Claude Code, so no check saw it. Now both use nixpkgs' own Claude Code, the pin is gone,
+   and the check `claude-code` builds it. Also seen there: the broker's refusal printed the rebuild command, cut
+   short, and not the build's own error, and the error is not kept anywhere a person can read it: open.
