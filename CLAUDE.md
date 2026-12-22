@@ -135,7 +135,8 @@ first release after releases were parked (2026-11-12 to 2026-12-18): everything 
 `v0.5.1` (2026-12-19): the binary cache of TorqOS's own programs (ADR-068) and each release file named with its version;
 `v0.5.2` (2026-12-20): one evaluation per commit (ADR-069: the password first, then the broker evaluates once and
 torqcli shows what it found; ROADMAP "After 0.5.0", KNOWN-GAPS 6zzzg); `v0.5.3` (2026-12-22): an earlier ledgered system
-running is said, not drift (ADR-070), and the audit of 2026-12-18's fixes. Nothing is released until its tag's
+running is said, not drift (ADR-070), and the audit of 2026-12-18's fixes; `v0.5.4` (2026-12-22): `torq adminsNeedPassword false`, an
+administrator's change without a password, where the machine says so; asked by default (ADR-071). Nothing is released until its tag's
 workflow has published it.
 
 Released in 0.5.0 (on `main` before it, unreleased until then): the agents work (ADR-051 as amended by ADR-055: one agent account per person,
@@ -216,7 +217,7 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
 
 ## Current status (read this first), 2026-11-14
 
-- **What is released:** `v0.1.0` to `v0.3.2`, `v0.4.0-rc1` as a pre-release (2026-11-11), `v0.5.0` and `v0.5.1` (2026-12-19), `v0.5.2` (2026-12-20), `v0.5.3` (2026-12-22), x86_64
+- **What is released:** `v0.1.0` to `v0.3.2`, `v0.4.0-rc1` as a pre-release (2026-11-11), `v0.5.0` and `v0.5.1` (2026-12-19), `v0.5.2` (2026-12-20), `v0.5.3` and `v0.5.4` (2026-12-22), x86_64
   only (images: qcow2, VMDK; the ISO installer since v0.2.0). No aarch64 downloads exist for 0.3.x,
   and nothing builds or tests aarch64. Releases: see the milestone above.
 - **What `main` holds beyond rc1:** the agents work, secrets steps 4 and 5 and several polish rounds

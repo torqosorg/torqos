@@ -4813,7 +4813,7 @@ again: no drift file, no warning in a shell, torqcli's words; a system nothing r
 
 ## ADR-071 — An administrator's change without a password, where the machine says so (`torq.adminsNeedPassword`)
 
-**Status:** accepted (the owner, 2026-12-22). **Context:** every change to the machine asks the administrator's
+**Status:** accepted (the owner, 2026-12-22); released in v0.5.4, 2026-12-22 (PR #28). **Context:** every change to the machine asks the administrator's
 password (ADR-040), or TorqOS Desktop's dialog. Linux administrators used to root and `sudo` with NOPASSWD find that
 slow; the owner asked for a setting to turn it off, the password staying the default.
 
