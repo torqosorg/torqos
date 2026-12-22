@@ -4061,6 +4061,48 @@ mod tests {
         assert!(!may_run_again(&(None, None), &(p("/x"), None)), "a link made");
     }
 
+    /// A release whose commit carries an OpenPGP signature is fetched and refused for it, before git is asked to
+    /// verify anything: the release key is an SSH key, and only an SSH signature is taken (the audit of 2026-11-04,
+    /// A1; of 2026-12-18, its note 4). The commit is one of a local repository, signed by no one.
+    #[test]
+    fn a_release_signed_with_openpgp_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, state) = (tmp.path().join("releases"), tmp.path().join("state"));
+        fs::create_dir_all(&state).unwrap();
+        let git = |args: &[&str], input: &str| -> String {
+            let mut child = std::process::Command::new("git")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q", src.to_str().unwrap()], "");
+        let at = |args: &[&str], input: &str| git(&[&["-C", src.to_str().unwrap()], args].concat(), input);
+        let tree = at(&["mktree"], "");
+        let commit = |sig: &str| {
+            let text = format!(
+                "tree {tree}\nauthor r <r@r> 0 +0000\ncommitter r <r@r> 0 +0000\ngpgsig -----BEGIN {sig} SIGNATURE-----\n \n AAAA\n -----END {sig} SIGNATURE-----\n\nA release\n"
+            );
+            let rev = at(&["hash-object", "-t", "commit", "-w", "--stdin"], &text);
+            at(&["update-ref", &format!("refs/heads/{}", sig.to_lowercase()), &rev], "");
+            rev
+        };
+        let (pgp, ssh) = (commit("PGP"), commit("SSH"));
+        let b = Broker::new(tmp.path().join("repo"), &state, "true");
+        let err = format!("{:#}", b.release_signed(src.to_str().unwrap(), &pgp).unwrap_err());
+        assert!(err.contains("no SSH signature"), "{err}");
+        // One that looks like an SSH signature is fetched the same way and goes on to git's check, which refuses it.
+        let err = format!("{:#}", b.release_signed(src.to_str().unwrap(), &ssh).unwrap_err());
+        assert!(err.contains("not signed by the TorqOS release key") && !err.contains("no SSH signature"), "{err}");
+    }
+
     fn status(pending: Option<PendingConfirm>, overdue: bool, next_boot: &str) -> Status {
         Status {
             ledger: Ok(3),

@@ -1,0 +1,1 @@
+{ "pam": { "services": { "sudo": { "rootOK": true } } } }

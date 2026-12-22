@@ -131,13 +131,16 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"(su - alice -s /bin/sh -c {shlex.quote(propose('htop'))} > /tmp/propose.out 2>&1 < /dev/null; echo $? > /tmp/propose.code) >/dev/null 2>&1 &")
         # While it evaluates: the unit, as systemd has it, and its process, as the kernel has it.
         machine.wait_until_succeeds("test \"$(systemctl show torq-check.service -p ActiveState --value)\" = active", timeout=120)
-        want = {"User": "torq-check", "PrivateNetwork": "yes", "NoNewPrivileges": "yes", "ProtectHome": "yes", "ProtectSystem": "strict", "PrivateTmp": "yes", "PrivateDevices": "yes", "CapabilityBoundingSet": "", "MemorySwapMax": "0", "TasksMax": "64", "RuntimeMaxUSec": "5min"}
+        want = {"User": "torq-check", "PrivateNetwork": "yes", "NoNewPrivileges": "yes", "ProtectHome": "yes", "ProtectSystem": "strict", "PrivateTmp": "yes", "PrivateDevices": "yes", "CapabilityBoundingSet": "", "MemoryMax": "3221225472", "MemorySwapMax": "0", "TasksMax": "64", "RuntimeMaxUSec": "5min"}
         shown = machine.succeed("systemctl show torq-check.service " + " ".join(f"-p {p}" for p in want))
         got = dict(l.split("=", 1) for l in shown.splitlines())
         assert got == want, got
         pid = machine.succeed("systemctl show torq-check.service -p MainPID --value").strip()
         assert machine.succeed(f"stat -c %U /proc/{pid}").strip() == "torq-check"
         assert "--check-tree" in machine.succeed(f"tr '\\0' ' ' < /proc/{pid}/cmdline")
+        # The daemon fetches nothing for it: no substitution, as the process has it (audit 2026-12-18 N5).
+        env = machine.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ").splitlines()
+        assert "NIX_CONFIG=substitute = false" in env, env
         assert machine.succeed(f"readlink /proc/{pid}/ns/net") != machine.succeed("readlink /proc/1/ns/net"), "it runs in the machine's network"
         links = machine.succeed(f"nsenter -t {pid} -n ip -o link").strip().splitlines()
         assert len(links) == 1 and " lo:" in links[0], links
