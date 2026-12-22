@@ -83,10 +83,18 @@ pub struct Settings {
     /// evaluates, and the build it replaces with the derivation found.
     #[serde(default = "config_name_default")]
     pub config_name: String,
+    /// Whether an administrator types their password for a change to the machine (`torq.adminsNeedPassword`, ADR-071):
+    /// yes unless the machine's configuration says no, as sudo's `wheelNeedsPassword`. An older file: yes.
+    #[serde(default = "yes")]
+    pub admins_need_password: bool,
 }
 
 fn config_name_default() -> String {
     "torq".into()
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn restore_default() -> String {
@@ -201,6 +209,7 @@ impl Settings {
             check: CHECK.into(),
             evaluate: EVALUATE.into(),
             config_name: config_name_default(),
+            admins_need_password: true,
         }
     }
 
@@ -291,6 +300,7 @@ pub fn resolve(root: bool, fixed: Option<Settings>, asked: Requested, defaults: 
             check: asked.check.unwrap_or(defaults.check),
             evaluate: asked.evaluate.unwrap_or(defaults.evaluate),
             config_name: defaults.config_name,
+            admins_need_password: defaults.admins_need_password,
         }),
     }
 }
@@ -398,6 +408,7 @@ mod tests {
             check: CHECK.into(),
             evaluate: EVALUATE.into(),
             config_name: config_name_default(),
+            admins_need_password: true,
         }
     }
     fn defaults() -> Settings {

@@ -4810,3 +4810,27 @@ that state (restarting is the way back). Tests: the broker's
 `an_earlier_ledgered_system_running_is_a_note_not_drift` (lib and trust_loop), torqcli's
 `an_earlier_configuration_running_is_said_not_alarmed`, and `tests/trust-loop.nix` (the system init recorded run
 again: no drift file, no warning in a shell, torqcli's words; a system nothing recorded still drift).
+
+## ADR-071 — An administrator's change without a password, where the machine says so (`torq.adminsNeedPassword`)
+
+**Status:** accepted (the owner, 2026-12-22). **Context:** every change to the machine asks the administrator's
+password (ADR-040), or TorqOS Desktop's dialog. Linux administrators used to root and `sudo` with NOPASSWD find that
+slow; the owner asked for a setting to turn it off, the password staying the default.
+
+**Decision.** `torq.adminsNeedPassword` (default `true`), set in the tree like any `torq` setting (`set torq
+adminsNeedPassword false`): a system change, so turning it off asks the password one last time. It goes into the
+broker's fixed settings (`/etc/torq/broker.json`, `adminsNeedPassword`; a file without it means yes). Off, the broker
+does not ask a password it would ask an administrator for a change to the machine: `apply` (and a commit confirmed,
+or at a time), `revert`, `confirm`, `decline`, `cancel-scheduled`, `repair`, `reconcile` (`socket::without_password`).
+Still asked, off or on: applying **an agent's proposal** (a person reads it and says yes, ADR-051 as amended);
+making a secret `without-asking` and granting one (`secret-grant`); and whatever shows or gives a secret, a key or a
+password (`secret-*`, `backup-key`, `remote-key`, `password`, `restore-data`). Who may do what does not change: a
+person who is no administrator, the agent and services are refused as before. No agent can propose it: `torq.*` is
+never an agent's (modules/agent.nix).
+
+**Consequences.** Off, any program running as an administrator can change the machine through the broker without a
+person's word, as with sudo NOPASSWD; each change is still ledgered and undoable. `show system alarms` notes it
+while it is off. Tests: the broker's `administrators_without_a_password_where_the_machine_says_so` (mutation-checked:
+without the agent exception it fails), torqcli's `a_note_when_administrators_need_no_password`, and
+`tests/socket.nix` (the machine switched to it: the owner applies without a password, someone else is refused, an
+agent's system proposal and a secret still ask, torqcli notes it).

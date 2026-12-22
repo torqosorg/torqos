@@ -547,6 +547,8 @@ fn status_report(cli: &Cli, fit: Option<usize>, log: PathBuf) -> Result<(serde_j
     let mut report = status::render(&v, last.as_deref(), &cli.repo.display().to_string(), &ui);
     let sshd = std::fs::read_to_string("/etc/ssh/sshd_config").ok();
     report.text.push_str(&status::notes(sshd.as_deref(), &ui));
+    let settings = std::fs::read_to_string("/etc/torq/broker.json").ok();
+    report.text.push_str(&status::password_note(settings.as_deref(), &ui));
     Ok((v, report))
 }
 

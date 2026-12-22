@@ -144,10 +144,32 @@ pub fn notes(sshd_config: Option<&str>, ui: &Ui) -> String {
     )
 }
 
+/// What is worth knowing when this machine's administrators change it without a password (ADR-071), from the
+/// broker's settings (`/etc/torq/broker.json`'s `adminsNeedPassword`; none, or not said: they need one).
+pub fn password_note(broker_json: Option<&str>, ui: &Ui) -> String {
+    let off = broker_json.and_then(|t| serde_json::from_str::<Value>(t).ok()).is_some_and(|v| v["adminsNeedPassword"] == false);
+    if !off {
+        return String::new();
+    }
+    format!(
+        "{}\n",
+        ui.dim(&ui.line("    Note: ", "Administrators change this machine without their password (torq adminsNeedPassword false): any program running as one can commit. Each change is still in the history."))
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_note_when_administrators_need_no_password() {
+        assert!(password_note(Some(r#"{"repo":"/r","adminsNeedPassword":false}"#), &Ui::plain()).starts_with("    Note: Administrators change this machine without their password"));
+        assert_eq!(password_note(Some(r#"{"adminsNeedPassword":true}"#), &Ui::plain()), "");
+        assert_eq!(password_note(Some(r#"{"repo":"/r"}"#), &Ui::plain()), "", "an older broker's settings: a password");
+        assert_eq!(password_note(None, &Ui::plain()), "");
+        assert_eq!(password_note(Some("not json"), &Ui::plain()), "");
+    }
 
     #[test]
     fn a_note_when_ssh_takes_passwords() {

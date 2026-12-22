@@ -217,7 +217,10 @@ fn answer(reply: &Reply) -> std::result::Result<i32, Refusal> {
     // A commit confirmed holds everyone else's changes back while it waits: its own case.
     let confirmed = name == "apply" && sub.try_get_one::<u32>("confirm").ok().flatten().is_some();
 
-    let gate = socket::gate(&who, if confirmed { "apply-confirmed" } else { name }, change.as_ref(), user.as_deref());
+    let cmd = if confirmed { "apply-confirmed" } else { name };
+    let gate = socket::gate(&who, cmd, change.as_ref(), user.as_deref());
+    // An administrator's change to the machine without their password, where the configuration says so (ADR-071).
+    let gate = socket::without_password(gate, &who, cmd, change.as_ref(), settings.admins_need_password);
     // A caller that has gone is not one the password path may be reached by: it could be anyone's (the review).
     let desktop = matches!(gate, Gate::Password) && desktop_caller(pid, uid).map_err(&refused)?;
     match gate {
@@ -391,7 +394,13 @@ fn change(state_dir: &Path, seq: u64, kind: &str) -> Option<Change> {
     }
     let tier: Tier = serde_json::from_value(json!(e.body.tier)).ok()?;
     let files = e.body.data["files"].as_array()?.iter().filter_map(|f| f.as_str().map(String::from)).collect();
-    Some(Change { tier, files, standing: kind == "proposal" && e.body.data["standing"].as_array().is_some_and(|s| !s.is_empty()) })
+    let proposal = kind == "proposal";
+    Some(Change {
+        tier,
+        files,
+        standing: proposal && e.body.data["standing"].as_array().is_some_and(|s| !s.is_empty()),
+        agent: proposal && torq_broker::read_first(&e),
+    })
 }
 
 /// One JSON line, no longer than the limit, all of it within the time: each read may wait only
