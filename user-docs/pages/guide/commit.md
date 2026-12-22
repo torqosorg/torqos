@@ -66,6 +66,30 @@ commit at 2026-11-07 22:00:00 scheduled (#57): it lands then unless the configur
   (unless it only changes your own settings).
 - It does not go with `commit confirmed`: nobody would be there to confirm it.
 
+## Without a password
+
+By default every change to the machine asks an administrator's password. An administrator used to
+root and `sudo` without a password can turn that off:
+
+```
+alice@torq# set torq adminsNeedPassword false
+alice@torq# commit comment "no password for administrators"
+```
+
+From then on an administrator's own `commit`, `commit at`, `commit confirmed`, `rollback`,
+`request system repair` and the like go through with only the yes. Every change is still a commit
+in the history and can be undone, and `show system alarms` says the password is off.
+
+What still asks a password, whatever this setting says:
+
+- applying a change an **agent** proposed (an agent cannot approve itself);
+- a change that lets a secret be used without asking;
+- secrets (`secret show`, `secret set`, grants), keys (backups, remote), restoring data, and passwords.
+
+People who are not administrators still cannot change the machine. Turn the password back on with
+`set torq adminsNeedPassword true`. Turning it off means any program running as an administrator
+can change the machine, as with password-less `sudo`.
+
 ## Roll back
 
 **Configuration numbers count backwards**: `0` is the active configuration, `1` the one before it,

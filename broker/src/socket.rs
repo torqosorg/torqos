@@ -65,6 +65,8 @@ pub struct Change {
     /// Whether it newly makes a secret of a person's own `without-asking` (a proposal's `standing`): theirs to
     /// do, with their password.
     pub standing: bool,
+    /// Whether it is an agent's proposal (`read_first`): applied only with its person's password (ADR-071).
+    pub agent: bool,
 }
 
 /// Flags no caller may send: the broker's settings (they are /etc/torq/broker.json's), who is
@@ -231,6 +233,23 @@ pub fn gate(who: &Caller, cmd: &str, change: Option<&Change>, user: Option<&str>
     }
 }
 
+/// What an administrator does to the machine's configuration and its state, which `torq.adminsNeedPassword false`
+/// lets them do without their password (ADR-071), as sudo's `wheelNeedsPassword`. Never what shows or gives a secret,
+/// a key or a password (`secret-*`, `backup-key`, `remote-key`, `password`, `restore-data`), and never an agent's
+/// proposal applied: a person reads it and says yes with their password, whatever this machine's setting says.
+const WITHOUT_PASSWORD: &[&str] = &["apply", "apply-confirmed", "revert", "schedule", "confirm", "decline", "cancel-scheduled", "repair", "reconcile"];
+
+/// `gate`'s answer, where the machine's administrators need no password (`need` false): a password `gate` asks of an
+/// administrator for a change to the machine is not asked. Everything else stays as `gate` said.
+pub fn without_password(g: Gate, who: &Caller, cmd: &str, change: Option<&Change>, need: bool) -> Gate {
+    let agents = change.is_some_and(|c| c.agent && matches!(cmd, "apply" | "apply-confirmed" | "schedule"));
+    let standing = change.is_some_and(|c| c.standing);
+    match g {
+        Gate::Password if !need && who.admin && who.person && who.agent_for.is_none() && WITHOUT_PASSWORD.contains(&cmd) && !agents && !standing => Gate::Open,
+        g => g,
+    }
+}
+
 /// Whether change `c` is wholly within `name`'s own folder of the configuration: theirs to make.
 pub fn theirs(name: &str, c: &Change) -> bool {
     c.tier <= Tier::User && !c.files.is_empty() && c.files.iter().all(|f| own(name, f))
@@ -380,7 +399,7 @@ mod tests {
         caller(uid, PASSWD, GROUP, &agents()).unwrap()
     }
     fn change(tier: Tier, files: &[&str]) -> Change {
-        Change { tier, files: files.iter().map(|f| f.to_string()).collect(), standing: false }
+        Change { tier, files: files.iter().map(|f| f.to_string()).collect(), standing: false, agent: false }
     }
 
     #[test]
@@ -879,5 +898,35 @@ mod tests {
             assert!(matches!(gate(&who(1000), cmd, Some(&c), None), Gate::Refused(_)), "{cmd}: never an administrator's");
             assert!(matches!(gate(&who(991), cmd, Some(&c), None), Gate::Refused(_)), "{cmd}: never the agent's");
         }
+    }
+
+    /// `torq.adminsNeedPassword false` (ADR-071): an administrator's change to the machine is made without their
+    /// password; a secret, a key, a password, a standing rule and an agent's proposal still ask it; no one else gains.
+    #[test]
+    fn administrators_without_a_password_where_the_machine_says_so() {
+        let sys = change(Tier::System, &["nixos/services.json"]);
+        let ask = |who: &Caller, cmd: &str, c: Option<&Change>, need: bool| without_password(gate(who, cmd, c, None), who, cmd, c, need);
+        for cmd in ["apply", "apply-confirmed", "revert", "schedule", "repair", "confirm", "reconcile"] {
+            assert_eq!(ask(&who(1000), cmd, Some(&sys), true), Gate::Password, "{cmd}: the default asks");
+            assert_eq!(ask(&who(1000), cmd, Some(&sys), false), Gate::Open, "{cmd}");
+        }
+        // Not an administrator: refused as ever.
+        assert!(matches!(ask(&who(1001), "apply", Some(&sys), false), Gate::Refused(_)));
+        // An agent: proposes, applies nothing.
+        assert!(matches!(ask(&who(990), "apply", Some(&sys), false), Gate::Refused(_)));
+        // An agent's proposal: its person's password, whatever the setting.
+        let agents = Change { agent: true, ..change(Tier::System, &["nixos/services.json"]) };
+        assert_eq!(ask(&who(1000), "apply", Some(&agents), false), Gate::Password);
+        assert_eq!(ask(&who(1000), "apply-confirmed", Some(&agents), false), Gate::Password);
+        // Undoing it, or declining it, is not applying it.
+        assert_eq!(ask(&who(1000), "revert", Some(&agents), false), Gate::Open);
+        // A secret made without-asking: theirs to say with their password.
+        let standing = Change { standing: true, ..change(Tier::User, &["users/viper/secrets.json"]) };
+        assert_eq!(ask(&who(1000), "apply", Some(&standing), false), Gate::Password);
+        // What shows or gives a secret, a key or a password.
+        for cmd in ["secret-grant", "backup-key", "remote-key", "secret-set", "secret-show", "restore-data", "password"] {
+            assert_eq!(ask(&who(1000), cmd, None, false), gate(&who(1000), cmd, None, None), "{cmd}");
+        }
+        assert_eq!(ask(&who(1000), "password", None, false), Gate::Password);
     }
 }
