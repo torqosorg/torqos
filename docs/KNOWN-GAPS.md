@@ -2637,3 +2637,14 @@ Its §5 lists claims without a test.
    the builds do not run there.) What made it slower than on 2026-12-18 is not known; the ESXi host's own load is
    not visible from here. Left open: raising that step's 1200 s, which would only make this host's check pass
    and tests nothing more; GitHub passes it.
+
+6zzzj. **A warning that the machine is not as its ledger says outlived the fix by up to 15 minutes (found on the
+   laptop, 2026-12-21; fixed the same day, `work/status-again`).** `torq-status` (each new shell prints its finding,
+   `/run/torq/drift`) runs on a 15-minute timer and during every switch. A commit or repair that puts the machine right
+   runs it mid-switch, while the broker holds its lock: the check says "a broker operation is running", compares
+   nothing and keeps the earlier finding, so new shells still said "not as its ledger says" until the timer's next run.
+   Seen on the laptop: started from an older boot entry, a repair (#364) and an update (#366) at 19:12–19:13, and the
+   19:08 finding printed until 19:28. Now a check that finds the broker busy looks again 30 s later, until it can
+   compare (`modules/broker.nix`; `tests/trust-loop.nix` holds the lock while the check runs and waits for the finding
+   to go without starting the check again). And the laptop's state itself is supported since ADR-070: started from an
+   older boot entry, an earlier ledgered system runs; that is said, not reported as drift.

@@ -904,6 +904,7 @@ fn run(mut cli: Cli, via: Option<String>, caller: Option<String>) -> Result<()> 
                         "next_boot": s.next_boot,
                         "ledgered_system": s.ledgered_system,
                         "checked_running_system": s.ledgered_system.is_some(),
+                        "earlier": s.earlier,
                         "dirty": s.dirty,
                         "interrupted": s.interrupted,
                         "unrestored": s.unrestored,
@@ -928,6 +929,12 @@ fn run(mut cli: Cli, via: Option<String>, caller: Option<String>) -> Result<()> 
                 or(&s.running_system, "?"),
                 or(&s.ledgered_system, "not recorded yet: from the next change on")
             );
+            if let Some(n) = s.earlier {
+                println!(
+                    "note            running an earlier ledgered system (#{n}'s), not the latest: started from an older \
+                     boot entry, say"
+                );
+            }
             if let Some(pc) = &s.pending_confirm {
                 println!(
                     "waiting         change #{} (commit confirmed) rolls back at {} unless confirmed; \

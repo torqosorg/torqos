@@ -59,7 +59,9 @@ pub fn render(v: &Value, last: Option<&str>, repo: &str, ui: &Ui) -> Report {
         found.push(("A change failed, and the machine couldn't be put back exactly as it was.".into(), Fix::Repair));
     }
     if let Some(want) = s("ledgered_system") {
-        if s("running_system") != Some(want) {
+        // A system an earlier change recorded (started from an older boot entry, say) is one TorqOS built: said below,
+        // not a finding (the owner, 2026-12-21).
+        if s("running_system") != Some(want) && !v["earlier"].is_u64() {
             found.push(("It is running a system TorqOS didn't build (switched outside TorqOS).".into(), Fix::Repair));
         }
         // During a commit confirmed the boot default is, rightly, still the system it rolls back to (as the
@@ -90,7 +92,13 @@ pub fn render(v: &Value, last: Option<&str>, repo: &str, ui: &Ui) -> Report {
         found.push(("TorqOS found a problem this command can't describe: an administrator can read it with show system remote and show system ledger, or the journal of torq-status.".into(), Fix::Person));
     }
     if found.is_empty() {
-        let text = if v["checked_running_system"] == true {
+        let text = if let Some(n) = v["earlier"].as_u64() {
+            format!(
+                "{}\n{}\n",
+                ui.ok(&format!("This machine runs an earlier configuration from its history (change #{n}'s), not the latest.")),
+                ui.dim(&ui.line("    ", "Restarting starts the latest. To keep this one instead: rollback to it (show system commit lists them), then commit."))
+            )
+        } else if v["checked_running_system"] == true {
             let last = last.map(|l| format!("{}\n", ui.dim(&ui.line("    ", &format!("Last change: {}", one_line(l, usize::MAX)))))).unwrap_or_default();
             format!("{}\n{last}", ui.ok("This machine is exactly as its history says."))
         } else {
@@ -207,6 +215,23 @@ mod tests {
         assert_eq!((r.exit, r.fix), (1, Fix::Repair));
         let expected = "  ⚠ This machine is not as its history says.\n    · It is running a system TorqOS didn't build (switched outside TorqOS).\n    · The next boot would start a system TorqOS didn't build.\n    To return it to its history:  request system repair   (asks first)\n";
         assert_eq!(r.text, expected);
+    }
+
+    /// Started from an older boot entry: a system an earlier change recorded runs. Said, all well, never a repair.
+    #[test]
+    fn an_earlier_configuration_running_is_said_not_alarmed() {
+        let mut v = ok();
+        v["running_system"] = json!("/nix/store/older");
+        v["earlier"] = json!(364);
+        let r = render(&v, Some("Install htop for viper"), "/var/lib/torq/config", &Ui::plain());
+        assert_eq!((r.exit, r.fix), (0, Fix::Nothing));
+        assert!(r.text.contains("earlier configuration from its history (change #364's)") && r.text.contains("Restarting starts the latest"), "{}", r.text);
+        assert!(!r.text.contains("not as its history") && !r.text.contains("repair"), "{}", r.text);
+        // Its boot default changed too is drift as ever.
+        v["next_boot"] = json!("/nix/store/elsewhere");
+        let r = render(&v, None, "/var/lib/torq/config", &Ui::plain());
+        assert_eq!((r.exit, r.fix), (1, Fix::Repair));
+        assert!(r.text.contains("next boot would start") && !r.text.contains("running a system TorqOS didn't build"), "{}", r.text);
     }
 
     /// From the audit of 2026-10-31: during a commit confirmed, the boot default is the system it rolls
