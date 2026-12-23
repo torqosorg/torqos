@@ -286,6 +286,16 @@ pkgs.testers.runNixOSTest {
         machine.fail(f"test -e /.snapshots/{lbl}")
         assert last()["kind"] == "snapshot_deleted", last()
         assert f"#{t['seq']}" not in machine.succeed(as_user("dev", "torqcli show system snapshots"))
+        # Several at once, by a span, with one password (KNOWN-GAPS 6zzzl): each on the record.
+        taken = []
+        for _ in range(2):
+            assert as_person("request system snapshot take") == "done=0"
+            taken.append(last())
+        assert as_person(f"request system snapshot delete {taken[0]['seq']}-{taken[1]['seq']}") == "done=0"
+        for s in taken:
+            machine.fail(f"test -e /.snapshots/{s['data']['snapshot']['label']}")
+        gone = [json.loads(l) for l in machine.succeed("torq-broker log --json --brief").splitlines()][-2:]
+        assert [(g["kind"], g["data"]["change"], g["approved_by"]) for g in gone] == [("snapshot_deleted", s["seq"], "dev") for s in taken], gone
         # Not a person's without the group, nor the agent's, and no one's without a password.
         out = machine.fail(as_user("bob", "torqcli request system snapshot take") + " 2>&1")
         assert "not an administrator" in out, out

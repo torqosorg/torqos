@@ -14,9 +14,9 @@ let
   file = "users/<name>/projects.json";
   harnesses = lib.attrNames (lib.filterAttrs (_: h: h.enable) cfg.projects.harness);
   called = { claude-code = "Claude Code"; opencode = "opencode"; };
-  # Claude Code in the projects' VMs: unfree, so only where `torq unfree` allows it; pinned as dev mode pins it.
+  # Claude Code in the projects' VMs: unfree, so only where `torq unfree` allows it; nixpkgs' own build, as dev mode's.
   claudeAllowed = config.torq.unfree.all || builtins.elem "claude-code" config.torq.unfree.packages;
-  claudeCodePackage = pkgs.claude-code.override { manifest = lib.importJSON ./claude-code-manifest.json; };
+  claudeCodePackage = pkgs.claude-code;
   # opencode in them: upstream's release pinned (../opencode/package.nix says why not nixpkgs'); x86_64 only.
   opencodePackage = pkgs.callPackage ../opencode/package.nix { };
   # What they are told of the model proxy: the address the agents know, which in the guest is its forwarder over

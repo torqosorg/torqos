@@ -67,6 +67,8 @@ let
   secretsPort = 7800; # wire/src/secrets.rs, `PORT`
   nft = lib.getExe pkgs.nftables;
   quoted = names: lib.concatMapStringsSep ", " (n: "\"${n}\"") names;
+  # NixOS's own nftables tables named as the fence's, whatever their family (one name, one table to look for).
+  nftOwnTables = lib.attrNames (lib.filterAttrs (_: t: t.name == "torq_agents") config.networking.nftables.tables);
   # The fence, as the kernel's packet filter takes it. A table of its own, replaced whole in one step (the
   # first two lines make "delete" safe where there is none yet). Only packets that belong to a socket of an
   # agent's account are judged; every other packet leaves the chain untouched (policy accept). An agent's
@@ -210,6 +212,18 @@ in
         # empty everything before it loads its own rules, would empty the fence too.
         assertion = !(config.networking.nftables.enable && config.networking.nftables.flushRuleset);
         message = "networking.nftables.flushRuleset: with it, NixOS's firewall empties every table of the packet filter when it loads, and the fence that closes the agents' accounts' network (table inet torq_agents, ADR-057) with them. Leave it off (NixOS then replaces only its own tables), or take the agents away (`delete torq agent people`).";
+      }
+      {
+        # NixOS's nftables service replaces each table it has, by its name, when it loads: a table of NixOS's named as
+        # the fence's would take its place, and one that kept the lines the fence's check looks for would pass it. Its
+        # own rules and deletions are text, and could delete the fence's table or write another (the audit of
+        # 2026-12-18, N7).
+        assertion = nftOwnTables == [ ]
+          && !(lib.hasInfix "torq_agents" config.networking.nftables.ruleset)
+          && !(lib.hasInfix "torq_agents" config.networking.nftables.extraDeletions);
+        message = "networking.nftables: ${lib.concatStringsSep "; " (map (n: "the table networking.nftables.tables.${n}") nftOwnTables
+          ++ lib.optional (lib.hasInfix "torq_agents" config.networking.nftables.ruleset) "networking.nftables.ruleset"
+          ++ lib.optional (lib.hasInfix "torq_agents" config.networking.nftables.extraDeletions) "networking.nftables.extraDeletions")} names torq_agents, the table of the fence that closes the agents' accounts' network (ADR-057), which TorqOS alone loads (torq-agent-network.service). Give it another name.";
       }
     ];
 

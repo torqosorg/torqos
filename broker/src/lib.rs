@@ -453,6 +453,10 @@ pub struct Status {
     /// The system the ledger says is running: recorded by init and after every rebuild (None if
     /// the last record has none, e.g. written by an older broker).
     pub ledgered_system: Option<String>,
+    /// The running system is not the last ledgered build but one an earlier entry recorded (that entry's number): the
+    /// machine was started from an older boot entry, say. A system the broker built and ran, so not drift: a note,
+    /// not a problem (the owner, 2026-12-21). A changed boot default is drift as ever.
+    pub earlier: Option<u64>,
     /// The last rebuild failed and could not restore the previous system (its ledger entry).
     pub unrestored: Option<String>,
     /// An apply or revert that was interrupted and not yet reconciled.
@@ -559,7 +563,7 @@ impl Status {
             ));
         }
         if let Some(want) = &self.ledgered_system {
-            if self.running_system.as_ref() != Some(want) {
+            if self.running_system.as_ref() != Some(want) && self.earlier.is_none() {
                 p.push(format!(
                     "running system is {}, not the last ledgered build {want}: it was switched outside the \
                      broker (e.g. another configuration built and switched to by hand, or an old boot entry)",
@@ -1334,17 +1338,37 @@ impl Broker {
         })
     }
 
-    /// The snapshot of change `seq` gone, for the room or for what is in it. On the record first, as a
-    /// password is: this is the one thing here that removes a way back, and that is never silent.
-    pub fn delete_snapshot(&self, seq: u64, approved_by: &str) -> Result<Entry> {
+    /// The snapshots of these changes gone, for the room or for what is in it. Each on the record first, as a
+    /// password is: this is the one thing here that removes a way back, and that is never silent. All are
+    /// checked before any goes (each change has a snapshot still here, none named twice), so a typo deletes
+    /// nothing; one that then fails to go stops the rest, recorded.
+    pub fn delete_snapshots(&self, changes: &[u64], approved_by: &str) -> Result<Vec<Entry>> {
         let lock = Lock::acquire(&self.state_dir)?;
         if self.snapshot_cmd.is_empty() {
             bail!("this machine does not take snapshots: nothing to delete");
         }
-        let label = self.ledger.get(seq)?.body.data["snapshot"]["label"].as_str().filter(|l| snapshot::label_ok(l)).map(String::from).with_context(|| format!("change #{seq} has no snapshot"))?;
-        if !self.snapshot_dir.join(&label).is_dir() {
-            bail!("the snapshot of #{seq} has already gone");
+        if changes.is_empty() {
+            bail!("no change named: which snapshots?");
         }
+        let mut labels = Vec::with_capacity(changes.len());
+        for (i, &seq) in changes.iter().enumerate() {
+            if changes[..i].contains(&seq) {
+                bail!("#{seq} is named twice");
+            }
+            let label = self.ledger.get(seq)?.body.data["snapshot"]["label"].as_str().filter(|l| snapshot::label_ok(l)).map(String::from).with_context(|| format!("change #{seq} has no snapshot"))?;
+            if !self.snapshot_dir.join(&label).is_dir() {
+                bail!("the snapshot of #{seq} has already gone");
+            }
+            labels.push((seq, label));
+        }
+        let mut entries = Vec::with_capacity(labels.len());
+        for (seq, label) in labels {
+            entries.push(self.delete_one_snapshot(&lock, seq, &label, approved_by)?);
+        }
+        Ok(entries)
+    }
+
+    fn delete_one_snapshot(&self, lock: &Lock, seq: u64, label: &str, approved_by: &str) -> Result<Entry> {
         let entry = self.ledger.append(NewEntry {
             actor: "user".into(),
             approved_by: Some(approved_by.into()),
@@ -1354,7 +1378,7 @@ impl Broker {
             reason: format!("The snapshot from before #{seq} deleted"),
             data: json!({ "change": seq, "label": label }),
         })?;
-        if let Err(e) = self.run_command(&lock, "snapshot", &self.snapshot_cmd, &[("action", "delete"), ("label", &label)]) {
+        if let Err(e) = self.run_command(lock, "snapshot", &self.snapshot_cmd, &[("action", "delete"), ("label", label)]) {
             let gone = !self.snapshot_dir.join(&label).exists();
             self.ledger.append(NewEntry {
                 actor: "broker".into(),
@@ -1732,6 +1756,14 @@ impl Broker {
         // The latest entry that recorded a system (init, or any rebuild). A null there (the link
         // could not be read) means unknown — not "fall back to an older one".
         let last_record = entries.iter().rev().find(|e| e.body.data.get("system").is_some());
+        let ledgered_system = last_record.and_then(|e| e.body.data["system"].as_str().map(String::from));
+        let running_system = self.running_system();
+        // Not the latest, but a system an earlier entry recorded running: the latest such entry.
+        let earlier = running_system
+            .as_deref()
+            .filter(|r| ledgered_system.as_deref().is_some_and(|l| l != *r))
+            .and_then(|r| entries.iter().rev().find(|e| e.body.data["system"].as_str() == Some(r)))
+            .map(|e| e.body.seq);
         let unrestored = last_record
             .filter(|e| e.body.data.get("restored") == Some(&json!(false)))
             .map(|e| format!("#{} {}", e.body.seq, e.body.kind));
@@ -1753,9 +1785,10 @@ impl Broker {
             head: self.repo.head().ok(),
             dirty: self.repo.ensure_clean().is_err() && self.repo.head().is_ok(),
             ledgered_commit: ledgered_commit(&entries),
-            running_system: self.running_system(),
+            running_system,
             next_boot: self.next_boot(),
-            ledgered_system: last_record.and_then(|e| e.body.data["system"].as_str().map(String::from)),
+            ledgered_system,
+            earlier,
             unrestored,
             interrupted,
             busy,
@@ -4067,6 +4100,48 @@ mod tests {
         assert!(!may_run_again(&(None, None), &(p("/x"), None)), "a link made");
     }
 
+    /// A release whose commit carries an OpenPGP signature is fetched and refused for it, before git is asked to
+    /// verify anything: the release key is an SSH key, and only an SSH signature is taken (the audit of 2026-11-04,
+    /// A1; of 2026-12-18, its note 4). The commit is one of a local repository, signed by no one.
+    #[test]
+    fn a_release_signed_with_openpgp_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, state) = (tmp.path().join("releases"), tmp.path().join("state"));
+        fs::create_dir_all(&state).unwrap();
+        let git = |args: &[&str], input: &str| -> String {
+            let mut child = std::process::Command::new("git")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q", src.to_str().unwrap()], "");
+        let at = |args: &[&str], input: &str| git(&[&["-C", src.to_str().unwrap()], args].concat(), input);
+        let tree = at(&["mktree"], "");
+        let commit = |sig: &str| {
+            let text = format!(
+                "tree {tree}\nauthor r <r@r> 0 +0000\ncommitter r <r@r> 0 +0000\ngpgsig -----BEGIN {sig} SIGNATURE-----\n \n AAAA\n -----END {sig} SIGNATURE-----\n\nA release\n"
+            );
+            let rev = at(&["hash-object", "-t", "commit", "-w", "--stdin"], &text);
+            at(&["update-ref", &format!("refs/heads/{}", sig.to_lowercase()), &rev], "");
+            rev
+        };
+        let (pgp, ssh) = (commit("PGP"), commit("SSH"));
+        let b = Broker::new(tmp.path().join("repo"), &state, "true");
+        let err = format!("{:#}", b.release_signed(src.to_str().unwrap(), &pgp).unwrap_err());
+        assert!(err.contains("no SSH signature"), "{err}");
+        // One that looks like an SSH signature is fetched the same way and goes on to git's check, which refuses it.
+        let err = format!("{:#}", b.release_signed(src.to_str().unwrap(), &ssh).unwrap_err());
+        assert!(err.contains("not signed by the TorqOS release key") && !err.contains("no SSH signature"), "{err}");
+    }
+
     fn status(pending: Option<PendingConfirm>, overdue: bool, next_boot: &str) -> Status {
         Status {
             ledger: Ok(3),
@@ -4079,6 +4154,7 @@ mod tests {
             running_system: Some("/nix/store/new".into()),
             next_boot: Some(next_boot.into()),
             ledgered_system: Some("/nix/store/new".into()),
+            earlier: None,
             unrestored: None,
             interrupted: None,
             busy: None,
@@ -4115,5 +4191,19 @@ mod tests {
         assert!(p.len() == 1 && p[0].contains("next boot"), "{p:?}");
         let p = status(None, false, "/nix/store/old").problems();
         assert!(p.len() == 1 && p[0].contains("next boot"), "{p:?}");
+    }
+
+    /// Started from an older boot entry: running a system an earlier entry recorded is no drift, one none recorded is.
+    #[test]
+    fn an_earlier_ledgered_system_running_is_a_note_not_drift() {
+        let mut s = status(None, false, "/nix/store/new");
+        s.running_system = Some("/nix/store/older".into());
+        let p = s.problems();
+        assert!(p.len() == 1 && p[0].contains("switched outside the broker"), "{p:?}");
+        s.earlier = Some(2);
+        assert!(s.problems().is_empty(), "{:?}", s.problems());
+        // The boot default is still drift.
+        s.next_boot = Some("/nix/store/other".into());
+        assert!(s.problems().iter().any(|p| p.contains("next boot")), "{:?}", s.problems());
     }
 }

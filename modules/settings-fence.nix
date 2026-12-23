@@ -49,6 +49,16 @@ rec {
     [ "torq" "packages" ]
     [ "torq" "cli" "package" ]
     [ "torq" "agent" "package" ]
+    # TorqOS's own programs and plumbing, set by its flake or its modules, never by a machine's tree (the audit of
+    # 2026-12-18, N6): the secrets daemon and TorqOS Settings as built; the projects' VMs' system, how it is evaluated,
+    # and the programs root's torq-project-prepare runs for a project (each a file in the store, no more).
+    [ "torq" "secrets" "package" ]
+    [ "torq" "desktop" "settingsPackage" ]
+    [ "torq" "agent" "guest" ]
+    [ "torq" "agent" "guestModules" ]
+    [ "torq" "agent" "microvmModule" ]
+    [ "torq" "agent" "nixosSystem" ]
+    [ "torq" "agent" "projectPrograms" ]
     # The model proxy's own (ADR-057): what it is built from, where it listens. The owner's settings for it
     # are `torq.agent.network.*`, which are the tree's.
     [ "torq" "modelProxy" ]

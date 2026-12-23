@@ -255,6 +255,15 @@ pkgs.testers.runNixOSTest {
         # The regression of ADR-053: it was refused as stale, so no change waiting for a person could land.
         machine.wait_until_succeeds(f"git -C {repo} cat-file -e HEAD:users/alice/desktop.json", timeout=150)
         moved = machine.succeed(f"git -C {repo} rev-parse HEAD").strip()
+        if moved == head:
+            # The applet saved before the proposal, so the loop above proposed on that save (on GitHub on
+            # 2026-12-22): the configuration is moved here instead, by a change to another file, approved by root.
+            machine.succeed("printf '%s\\n' '--- /dev/null' '+++ b/moved.nix' '@@ -0,0 +1 @@' '+{ }' > /tmp/moved.diff")
+            machine.succeed(f"torq-broker propose --actor user --base {head} --diff /tmp/moved.diff --reason moved")
+            last = json.loads(machine.succeed("torq-broker --json log --brief").splitlines()[-1])
+            assert last["kind"] == "proposal", last
+            machine.succeed(f"torq-broker apply {last['seq']} --approved-by root")
+            moved = machine.succeed(f"git -C {repo} rev-parse HEAD").strip()
         assert moved != head, moved
 
         # The right one, in the dialog: the change is made.

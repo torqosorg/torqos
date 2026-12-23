@@ -396,10 +396,18 @@ pkgs.testers.runNixOSTest {
         out = machine.fail("torqcli -c 'request system repair' 2>&1")
         assert "needs a person to approve it" in out, out
         machine.succeed("systemctl start torq-status && grep -q 'running system' /run/torq/drift")
-        # Back on the ledgered system, all is well again.
+        # Back on the ledgered system, but checked while an operation holds the broker's lock, as a commit or a
+        # repair does while it switches (KNOWN-GAPS 6zzzj): nothing compared, the earlier finding kept, and looked
+        # at again once the lock is free, without anyone starting the check.
+        machine.succeed("systemd-run --unit=hold-status-lock flock /var/lib/torq/state/broker.lock "
+                        "/run/current-system/sw/bin/sleep 600")
+        machine.wait_until_succeeds("systemctl is-active hold-status-lock")
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
         machine.succeed("systemctl start torq-status")
-        machine.succeed("test ! -e /run/torq/drift")
+        machine.succeed("journalctl -b -u torq-status | grep -q 'a broker operation is running'")
+        machine.succeed("grep -q 'running system' /run/torq/drift")
+        machine.succeed("systemctl stop hold-status-lock")
+        machine.wait_until_succeeds("test ! -e /run/torq/drift", timeout=120)
         out = machine.succeed("bash -ic true 2>&1")
         assert "not as its ledger says" not in out, out
 
@@ -480,6 +488,26 @@ pkgs.testers.runNixOSTest {
         assert running() == new_system
         machine.succeed(f"grep -q 'nightLight = true' {repo}/desktop.nix")
         assert last_entry()["kind"] == "confirmed"
+        machine.succeed("torq-broker status")
+
+    with subtest("started from an older boot entry: an earlier ledgered system runs, said and not drift"):
+        # A supported way to run TorqOS (the owner, 2026-12-21): the system init recorded runs again, the latest
+        # (night light) stays the boot default. Said in torqcli's words, no warning in a new shell, no repair.
+        machine.succeed("/run/booted-system/bin/switch-to-configuration test")
+        assert running() == booted
+        s = json.loads(machine.succeed("torq-broker --json status"))
+        assert s["ok"] and isinstance(s["earlier"], int) and s["problems"] == [], s
+        machine.succeed("systemctl start torq-status && test ! -e /run/torq/drift")
+        out = machine.succeed("torqcli -c 'show system alarms'")
+        assert "earlier configuration from its history" in out and "not as its history" not in out, out
+        out = machine.succeed("bash -ic true 2>&1")
+        assert "not as its ledger says" not in out, out
+        # A system no change recorded is drift as ever: the specialisation the guard subtest used.
+        machine.succeed("/run/booted-system/specialisation/noguard/bin/switch-to-configuration test")
+        s = json.loads(machine.fail("torq-broker --json status"))
+        assert s["earlier"] is None and any("switched outside the broker" in p for p in s["problems"]), s
+        machine.succeed(f"{new_system}/bin/switch-to-configuration test")
+        assert running() == new_system
         machine.succeed("torq-broker status")
 
     with subtest("a switch gives the machine the name its configuration says, at once"):

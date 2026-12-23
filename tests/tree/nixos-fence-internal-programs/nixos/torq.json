@@ -1,0 +1,1 @@
+{ "agent": { "projectPrograms": { "cloud-hypervisor": "/run/current-system/sw/bin/sh" } } }

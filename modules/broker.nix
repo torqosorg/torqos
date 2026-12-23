@@ -53,6 +53,23 @@ in
     '';
   };
 
+  # Whether an administrator types their password for a change to the machine (ADR-071): `set torq
+  # adminsNeedPassword false` in the tree (a system change, with the password, the last time it is asked). As sudo's
+  # wheelNeedsPassword: outside `torq.broker`, so a person's to choose, and never the agent's (no agent proposes a
+  # `torq` setting, modules/agent.nix).
+  options.torq.adminsNeedPassword = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = ''
+      Whether an administrator (a member of wheel) types their password, or approves in TorqOS Desktop's dialog,
+      for each change to the machine: a commit, a commit confirmed or at a time, a revert, `confirm`, `request system
+      repair`. Off, those are made at once, as `sudo` with NOPASSWD: any program running as an administrator can then
+      change the machine through the broker, still each change recorded in the ledger and undoable. Off or on, a
+      password is still asked to apply an agent's proposal (a person reads it and says yes), to let an agent use a
+      secret without asking, and to show or give a secret, a key or a password. Not an administrator: as before.
+    '';
+  };
+
   # Outside `torq.broker`, which the configuration tree may not reach: these are a person's to choose
   # (`set torq snapshots keep 20`), a system change, and never the agent's. What the broker runs for
   # them stays fenced.
@@ -309,8 +326,15 @@ in
           0)
             rm -f /run/torq/drift
             printf '%s\n' "$out" ;;
-          75)  # an operation is running, nothing compared: keep any earlier finding as it is
-            printf '%s\n' "$out" ;;
+          75)  # an operation is running, nothing compared: keep any earlier finding as it is, and look again
+            # in 30 s, until the operation is done. Without this, a commit or repair that puts the machine right
+            # (each runs this check mid-switch, while it holds the lock) left the earlier finding on every new
+            # shell until the timer's next run, up to 15 min later (KNOWN-GAPS 6zzzj). One look waits at a time:
+            # while it does, a second is not made (the name is taken), and the timer goes once it has fired.
+            printf '%s\n' "$out"
+            ${pkgs.systemd}/bin/systemd-run --quiet --no-block --unit=torq-status-again --on-active=30s \
+              --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no \
+              ${pkgs.systemd}/bin/systemctl start --no-block torq-status.service || true ;;
           *)
             { printf '%s\n' "$out" | grep '^PROBLEM' || printf 'PROBLEM: %s\n' "$out"; } > /run/torq/drift.new
             mv -f /run/torq/drift.new /run/torq/drift  # atomic: a shell never sees half of it
@@ -414,6 +438,8 @@ in
         # What evaluates a commit before its person answers (ADR-069), and which configuration it is.
         evaluate = cfg.evaluateCommand;
         configName = cfg.configName;
+        # Whether an administrator's change to the machine asks their password (ADR-071).
+        adminsNeedPassword = config.torq.adminsNeedPassword;
       };
      }
 

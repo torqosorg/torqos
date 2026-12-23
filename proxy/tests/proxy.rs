@@ -1083,13 +1083,16 @@ fn it_listens_only_on_the_socket_systemd_hands_over() {
     use torq_model_proxy::inherited;
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
-    assert!(inherited(Ok(Some(l)), port).is_ok());
+    // Kept open to the end: dropped, its port could be handed out again to `other` below, which would then be on
+    // the same port and be accepted (a flake seen on GitHub, PR #20, 2026-12-20).
+    let kept = inherited(Ok(Some(l)), port).unwrap();
     let none = inherited(Ok(None), 7801).unwrap_err();
     assert!(none.contains("never listens by itself"), "{none}");
     let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let e = inherited(Ok(Some(other)), port).unwrap_err();
     assert!(e.contains("not 127.0.0.1:"), "a socket on another port is refused: {e}");
     assert!(inherited(Err(std::io::Error::other("a datagram socket")), 7801).is_err());
+    drop(kept);
 }
 
 /// The local model, standing in (ADR-061): llama.cpp's server on a unix socket in `dir`, which writes down each

@@ -74,12 +74,17 @@ pkgs.testers.runNixOSTest {
         variables = os.path.join(tmp, f"{name}-vars.fd")
         shutil.copy("${pkgs.OVMF.variables}", variables)
         os.chmod(variables, 0o644)
-        return create_machine(" ".join([
+        m = create_machine(" ".join([
             "${qemu}", "-m 3072", "-smp 2", "-vga std", "-nic none",
             "-drive if=pflash,format=raw,unit=0,readonly=on,file=${pkgs.OVMF.firmware}",
             f"-drive if=pflash,format=raw,unit=1,file={variables}",
             *devices,
         ]), name=name)
+        # A machine made here is not one of the driver's, so it would not be stopped when the test
+        # fails: its QEMU went on running and the build hung until the timeout instead of failing.
+        # On the driver's list it is stopped at the end, as a node is (one already shut down is left).
+        machines_qemu.append(m)
+        return m
 
     # The disk to install to, started from second while the stick is in, first once it is not.
     def target(boot):

@@ -273,6 +273,18 @@ let
       }
     });
   '';
+  # Where an entry of /etc lands, as path segments: its `target` (its name by default), empty and `.` segments
+  # dropped, a `..` taking the one before it away.
+  etcLanding = e: lib.foldl' (acc: s: if s == ".." then lib.take (lib.length acc - 1) acc else acc ++ [ s ]) [ ]
+    (lib.filter (s: s != "" && s != ".") (lib.splitString "/" e.target));
+  # The entries of /etc that polkit would read before TorqOS's rule (a rules file whose name sorts first), or that
+  # would put a folder of their own where the rules are.
+  polkitBefore = lib.attrNames (lib.filterAttrs (n: e: n != polkitRuleFile && e.enable && (
+    let r = etcLanding e; in
+    r == [ "polkit-1" ] || r == [ "polkit-1" "rules.d" ]
+    || (lib.length r == 3 && lib.take 2 r == [ "polkit-1" "rules.d" ] && lib.hasSuffix ".rules" (lib.last r)
+        && lib.last r < baseNameOf polkitRuleFile)
+  )) config.environment.etc);
   # The seccomp filter of `torq agent run`'s sandbox, made when the system is built (modules/agent-socket-families.c).
   socketFamilies = pkgs.runCommandCC "torq-agent-socket-families.bpf" { buildInputs = [ pkgs.libseccomp ]; } ''
     $CC -O2 -Wall -Werror -o filter ${./agent-socket-families.c} -lseccomp
@@ -579,6 +591,13 @@ in
     assertions = [{
       assertion = config.environment.etc.${polkitRuleFile}.enable && config.environment.etc.${polkitRuleFile}.text == polkitRule;
       message = "environment.etc.\"${polkitRuleFile}\": polkit refuses every agent account (torq-agent-<person>) everything, by TorqOS's rule and no other text: an agent is never the person at the machine.";
+    }
+    {
+      # polkit reads its rules files in the order of their names, and the first rule that answers decides: a file
+      # in /etc whose name sorts before TorqOS's would answer for an agent first (the audit of 2026-12-18, N7). Where
+      # each entry lands, its `target` or its name, as /etc does: empty and `.` segments dropped, `..` climbing.
+      assertion = polkitBefore == [ ];
+      message = "environment.etc: ${lib.concatMapStringsSep ", " (n: "\"${n}\"") polkitBefore}: a polkit rules file whose name sorts before TorqOS's (${baseNameOf polkitRuleFile}), or a folder of its own where polkit's rules are, would answer for the agents first. Name a rules file so that it sorts after; put no folder there.";
     }]
     # No agent account lingers: lingering is how an account gets a user manager, whose units would be its own
     # to make, outside its service's control group, its sandbox and the fence check. Off, by NixOS (its

@@ -723,7 +723,7 @@ mod tests {
     fn question_mark_and_enter_agree_everywhere() {
         let s = schema();
         let sample = |p: &str| match p {
-            "<number>" | "<count>" | "<change>" | "<use>" | "<minutes>" | "<n>" => "1".to_string(),
+            "<number>" | "<count>" | "<change>" | "<changes>" | "<use>" | "<minutes>" | "<n>" => "1".to_string(),
             "<user>" => "dev".into(),
             "<time>" => "10:00".into(),
             "<file>" => "services/x.nix".into(),

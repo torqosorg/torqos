@@ -167,6 +167,9 @@
           assert evaluates { customCompile = true; touchpadGestures = true; };
           assert !(evaluates { touchpadGestures = true; });
           pkgs.runCommand "torq-cosmic-prebuilt" { } "touch $out";
+        # Claude Code as dev mode and the projects' VMs install it (nixpkgs' own, unfree, allowed by name): built, so a
+        # change in how nixpkgs packages it is found here, not by a machine that cannot update (KNOWN-GAPS 6zzzk).
+        claude-code = (self.lib.mkSystem { system = pkgs.stdenv.hostPlatform.system; modules = [ ./hosts/dev-vm { torq.unfree.packages = [ "claude-code" ]; } ]; }).pkgs.claude-code;
         # The boot menu is where an earlier configuration is chosen when the machine does not start: a timeout of 0
         # hides it, from any route (a .nix file included), and 1 or none does not (modules/base.nix, KNOWN-GAPS 6n).
         boot-menu = let

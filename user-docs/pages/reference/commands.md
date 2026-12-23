@@ -39,7 +39,7 @@ command can be abbreviated to a unique beginning, and `?` or `help` works anywhe
 | `request system apply <n>` | apply a proposal of the agent's, after showing what it does, whose agent proposed it and which of TorqOS's tools that agent used before proposing it (one that could cut you off is applied as a commit confirmed) |
 | `request system snapshot take` | take a snapshot of your data now (asks your password) |
 | `request system snapshot restore <n> <path>` | put a path back as it was before change `n` (asks your password) |
-| `request system snapshot delete <n>` | delete one snapshot; recorded first, and cannot be undone (asks your password) |
+| `request system snapshot delete <changes>` | delete snapshots: one (`13`), several (`13,15`) or the ones in a span (`13-22`); each recorded first, and cannot be undone (one password for them all) |
 | `request system pull` | load the configuration waiting on the remote into your candidate; nothing changes until you commit |
 | `request system remote key` | show this machine's key for the remote, to add to the repository as a deploy key |
 | `request system remote clear` | clear the remote's alarm after looking into it (recorded; raised again if still true) |

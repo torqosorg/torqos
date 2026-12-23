@@ -22,6 +22,10 @@ pkgs.testers.runNixOSTest {
     # The agents' accounts come from modules/agent.nix (ADR-041, ADR-051 3): dev's and sam's, so that
     # what this test checks is the socket's rules, not the agents' lists.
     torq.agent.people = [ "dev" "sam" ];
+    # A system setting an agent may propose, so that an agent's system proposal can be tried (ADR-071, below).
+    torq.agent.mayPropose.settings = [ "networking" ];
+    # The machine with `torq adminsNeedPassword false` (ADR-071), switched to by the last subtest.
+    specialisation.nopass.configuration.torq.adminsNeedPassword = false;
     # A rebuild that says a lot, as a real one does: every apply's answer and exit must still come
     # through a burst of the build's output (the third review of ADR-040).
     torq.broker.rebuildCommand = "seq 1 6000 >&2";
@@ -401,5 +405,36 @@ pkgs.testers.runNixOSTest {
             stack = machine.succeed(f"grep -E '^auth' /etc/pam.d/{svc}")
             assert "pam_faillock.so preauth dir=/run/torq/faillock deny=5 unlock_time=600" in stack and "authfail dir=/run/torq/faillock" in stack, (svc, stack)
             assert "pam_faillock.so required" not in stack.replace("  ", " "), stack
+
+    with subtest("torq adminsNeedPassword false: an administrator's change without a password; an agent's, a secret's still ask"):
+        wifi = lambda on: f"{{\"wireless\": {{\"enable\": {on}}}}}"
+        made = propose("dev", f"--- /dev/null\n+++ b/nixos/networking.json\n@@ -0,0 +1 @@\n+{wifi('false')}\n", "networking")
+        code, v = answer(ask("dev", {"args": ["--json", "apply", str(made["seq"])], "password": "Torq-sock-2210"}))
+        assert code == 0, (code, v)
+        flip = lambda a, b: f"--- a/nixos/networking.json\n+++ b/nixos/networking.json\n@@ -1 +1 @@\n-{wifi(a)}\n+{wifi(b)}\n"
+        # Before: the default asks.
+        p = propose("dev", flip("false", "true"), "wifi on")
+        code, v = answer(ask("dev", {"args": ["--json", "apply", str(p["seq"])]}))
+        assert code == 77 and "needs dev's password" in v["error"], (code, v)
+        machine.succeed("/run/current-system/specialisation/nopass/bin/switch-to-configuration test")
+        machine.succeed("jq -e '.adminsNeedPassword == false' /etc/torq/broker.json")
+        # The owner: applied at once, no password sent, on the record as theirs.
+        code, v = answer(ask("dev", {"args": ["--json", "apply", str(p["seq"])]}))
+        assert code == 0 and v["kind"] == "applied" and v["approved_by"] == "dev", (code, v)
+        # Not an administrator: refused as before.
+        p = propose("sam", flip("true", "false"), "wifi off")
+        code, v = answer(ask("sam", {"args": ["--json", "apply", str(p["seq"])]}))
+        assert code == 1 and "not an administrator" in v["error"], (code, v)
+        # An agent's system proposal: its person's password all the same.
+        a = propose("torq-agent-dev", flip("true", "false"), "the agent turns wifi off")
+        assert a["actor"] == "agent", a
+        code, v = answer(ask("dev", {"args": ["--json", "apply", str(a["seq"])]}))
+        assert code == 77 and "needs dev's password" in v["error"], (code, v)
+        # A secret's value, read back: the password all the same.
+        code, v = secret("dev", "show", "ci")
+        assert code == 77, (code, v)
+        # torqcli says so.
+        out = machine.succeed("su - dev -c 'torqcli -c \"show system alarms\"' 2>&1 || true")
+        assert "without their password" in out, out
   '';
 }

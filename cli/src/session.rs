@@ -89,7 +89,9 @@ pub trait Machine {
     fn acknowledge(&self, me: &str) -> Result<String>;
     /// `request system snapshot take` / `delete`: as `me`, with their password.
     fn snapshot_take(&self, me: &str) -> Result<String>;
-    fn snapshot_delete(&self, change: u64, me: &str) -> Result<String>;
+    fn snapshot_delete(&self, changes: &[u64], me: &str) -> Result<String>;
+    /// The changes whose snapshots are still here, as `show system snapshots` lists them.
+    fn snapshot_changes(&self) -> Result<Vec<u64>>;
     /// `show system snapshots`: the snapshots of the data still here.
     fn snapshots(&self) -> Result<String>;
     /// `request system snapshot restore`: put a path back (as `me`, with their password).
@@ -1452,6 +1454,27 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// The changes `request system snapshot delete` names (KNOWN-GAPS 6zzzl): a number as it is (the broker says
+    /// if it has no snapshot), a span the snapshots there are in it; in the order named, each once.
+    fn snapshots_named(&self, spans: &[(u64, u64)]) -> Result<Vec<u64>> {
+        let there = if spans.iter().any(|(a, b)| a != b) { self.machine.snapshot_changes()? } else { Vec::new() };
+        let mut out = Vec::new();
+        for &(a, b) in spans {
+            let mut found: Vec<u64> = if a == b { vec![a] } else { there.iter().copied().filter(|c| (a..=b).contains(c)).collect() };
+            // Lowest first, whatever order the list came in (the broker's is newest first).
+            found.sort_unstable();
+            if found.is_empty() {
+                bail!("no snapshot is from before a change from #{a} to #{b} (show system snapshots lists them)");
+            }
+            for c in found {
+                if !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     fn request(&mut self, r: syntax::Request) -> Result<String> {
         match r {
             syntax::Request::Repair => self.machine.repair(),
@@ -1526,7 +1549,10 @@ impl<'a> Session<'a> {
                 self.machine.secret_approval(&a)
             }
             syntax::Request::Restore { name, snapshot, path } => self.machine.restore_backup(&name, snapshot.as_deref(), &path, &self.me),
-            syntax::Request::SnapshotDelete { change } => self.machine.snapshot_delete(change, &self.me),
+            syntax::Request::SnapshotDelete { changes } => {
+                let changes = self.snapshots_named(&changes)?;
+                self.machine.snapshot_delete(&changes, &self.me)
+            }
             syntax::Request::Pull => self.pull(),
             syntax::Request::Update { all, detail } => {
                 let _detail = Detailed::on(self.machine, detail);
@@ -3189,8 +3215,11 @@ mod tests {
         fn snapshot_take(&self, me: &str) -> Result<String> {
             Ok(format!("taken for {me}\n"))
         }
-        fn snapshot_delete(&self, change: u64, me: &str) -> Result<String> {
-            Ok(format!("#{change} deleted for {me}\n"))
+        fn snapshot_delete(&self, changes: &[u64], me: &str) -> Result<String> {
+            Ok(format!("{} deleted for {me}\n", changes.iter().map(|c| format!("#{c}")).collect::<Vec<_>>().join(" ")))
+        }
+        fn snapshot_changes(&self) -> Result<Vec<u64>> {
+            Ok(vec![15, 13, 7, 5, 3]) // newest first, as the broker lists them
         }
         fn snapshots(&self) -> Result<String> {
             Ok("no snapshots\n".into())
@@ -4209,6 +4238,14 @@ mod tests {
         assert!(format!("{:#}", s.exec("show system ledger 0").unwrap_err()).contains("1 to 10000"));
         assert_eq!(s.exec("request system revert 7").unwrap(), "reverted 7 for dev\n");
         assert!(format!("{:#}", s.exec("request system revert x").unwrap_err()).contains("'x' is not a number (change numbers: 1, 2, …)"));
+        // Snapshots, several at once (KNOWN-GAPS 6zzzl): numbers as they are, a span the ones there are in it (the fake
+        // has 15, 13, 7, 5 and 3, newest first as the broker lists them), in the order named and a span lowest first, each once; a span with none, a backwards one, or a word, refused.
+        assert_eq!(s.exec("request system snapshot delete 13").unwrap(), "#13 deleted for dev\n");
+        assert_eq!(s.exec("request system snapshot delete #15,3-7,5").unwrap(), "#15 #3 #5 #7 deleted for dev\n");
+        assert_eq!(s.exec("request system snapshot delete 1-100").unwrap(), "#3 #5 #7 #13 #15 deleted for dev\n");
+        assert!(format!("{:#}", s.exec("request system snapshot delete 8-12").unwrap_err()).contains("no snapshot is from before a change from #8 to #12"));
+        assert!(format!("{:#}", s.exec("request system snapshot delete 7-3").unwrap_err()).contains("goes backwards"));
+        assert!(format!("{:#}", s.exec("request system snapshot delete 3,x").unwrap_err()).contains("'x' is not a change number"));
         s.exec("configure").unwrap();
         assert_eq!(s.exec("run request system revert 3").unwrap(), "reverted 3 for dev\n");
     }

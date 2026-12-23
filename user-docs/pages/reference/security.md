@@ -18,6 +18,8 @@
 - **One writer.** Only TorqOS's broker writes the machine's configuration. The configuration tree refuses a list of settings that would change the broker itself, but plain Nix files attached to the tree, and other settings that run code as root, can still change it: what stands there is an administrator reading and approving the change. A stray build of
   `/etc/nixos` (where stock NixOS keeps its configuration) is refused.
 - **A person approves.** A system change shows its comparison and needs a yes at a terminal (on a desktop, in a password dialog).
+  An administrator who would rather work as with `sudo` and no password can turn the password off for their own changes:
+  `set torq adminsNeedPassword false` (it is on unless you turn it off; see [Without a password](../guide/commit.md#without-a-password)).
 - **Nothing hidden.** Any Nix file in a change is shown as its raw diff before you approve it.
 - **Drift is visible.** Changes made around TorqOS (with `sudo`, for example) are reported by
   `show system alarms`, and `request system repair` puts the machine back.
@@ -52,7 +54,7 @@ files, not a backup of them: a failed disk takes them too. Machines installed on
 
 To change how they work: `set torq snapshots keep 20`, or `set torq snapshots enable false`, in configuration
 mode. `request system snapshot take` takes one now, before work you may think better of, and
-`request system snapshot delete <n>` removes one, for the room or for what is in it: that goes in the ledger
+`request system snapshot delete <changes>` removes some (`13`, `13,15` or `13-22`), for the room or for what is in them, with one password: each goes in the ledger
 first, and there is no undoing it.
 
 ## Your data, somewhere else
