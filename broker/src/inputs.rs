@@ -3,7 +3,9 @@
 //! hash of other source already in the store, and Nix builds that source. So each input the lock
 //! changes is fetched again by what names it (its `rev`), its hash recomputed and compared; and
 //! TorqOS's own releases are checked to be signed by the release key, here, as root, not only by the
-//! torqcli that wrote the lock. A folder (`path:`, dev mode only) is hashed again too.
+//! torqcli that wrote the lock. A folder (`path:`, dev mode only) is hashed again too; outside dev mode, a
+//! folder outside the store or an address of this machine's files is refused before anything is fetched
+//! (`refused`).
 
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -117,6 +119,41 @@ pub fn git_config(signers: &Path) -> Vec<String> {
     .collect()
 }
 
+/// The kinds of input a lock's `locked` can be (Nix writes no other: an `indirect` one is resolved before it is
+/// locked, through registries that root's could make a folder).
+const KINDS: [&str; 8] = ["github", "gitlab", "sourcehut", "git", "mercurial", "tarball", "file", "path"];
+
+/// Why a changed input may not be fetched again as root, or None where it may (the audit of 2026-12-18, L4): root
+/// fetching it copies into the store, which everyone reads, what root can read and its owner may not, before its
+/// hash is found not to match. A folder outside the Nix store (`path`), an address of this machine's files
+/// (`file:`, `git+file:`) or an address with no scheme, unless `dev` (`torq dev enable true`, where a `path:` source
+/// is the point; modules/dev.nix asserts the same of TorqOS's own); and a kind Nix does not lock, whatever `dev`
+/// says. A folder in the store is everyone's to read already (the images' own source is one): `canonical` is
+/// where a path leads, every link followed (`std::fs::canonicalize`; a test's own), None where it leads nowhere.
+pub fn refused(locked: &Value, dev: bool, canonical: &dyn Fn(&Path) -> Option<std::path::PathBuf>) -> Option<String> {
+    let kind = locked["type"].as_str().unwrap_or("");
+    if !KINDS.contains(&kind) {
+        return Some(format!("an input of a kind Nix does not lock ({kind:?})"));
+    }
+    if dev {
+        return None;
+    }
+    if kind == "path" {
+        let path = locked["path"].as_str().unwrap_or("");
+        let store = Path::new("/nix/store");
+        return match canonical(Path::new(path)) {
+            Some(p) if p.starts_with(store) && p != store => None,
+            _ => Some(format!("a folder of this machine's outside the Nix store ({path:?}), which only dev mode takes (`torq dev enable true`)")),
+        };
+    }
+    let url = locked["url"].as_str()?;
+    let scheme = url.split_once("://").map(|(s, _)| s.to_ascii_lowercase());
+    match scheme {
+        Some(s) if s != "file" && !s.ends_with("+file") => None,
+        _ => Some(format!("an address of this machine's files ({url:?}), which only dev mode takes (`torq dev enable true`)")),
+    }
+}
+
 /// A rev: forty hex digits.
 pub fn rev_ok(rev: &str) -> bool {
     rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())
@@ -173,6 +210,61 @@ mod tests {
         assert_eq!(mismatched(&c, &json!({})), ["torq"], "a folder not hashed again is not agreed");
         // A new machine's first lock: everything is new.
         assert_eq!(changed("", &old).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_folder_or_file_of_this_machines_is_refused_outside_dev_mode() {
+        // Where a path leads: the store's own entries lead into the store; `/nix/store/link` is a link out of it.
+        let canonical = |p: &Path| -> Option<std::path::PathBuf> {
+            match p.to_str()? {
+                "/nix/store/abc-source" | "/nix/store/abc-source/sub" => Some(p.into()),
+                "/nix/store/link" => Some("/root/secrets".into()),
+                "/nix/store/../root" => Some("/root".into()),
+                "/nix/store" | "/nix/store/" => Some("/nix/store".into()),
+                "/home/x/torq" => Some(p.into()),
+                _ => None,
+            }
+        };
+        let path = |p: &str| json!({ "type": "path", "path": p });
+        let at = |kind: &str, url: &str| json!({ "type": kind, "url": url });
+        // Allowed whatever dev mode says: a folder in the store, and what Nix fetches from elsewhere.
+        for ok in [
+            path("/nix/store/abc-source"),
+            path("/nix/store/abc-source/sub"),
+            json!({ "type": "github", "owner": "NixOS", "repo": "nixpkgs", "rev": "a".repeat(40) }),
+            at("git", "https://github.com/torqosorg/torqos-releases"),
+            at("git", "ssh://git@example.org/repo"),
+            at("tarball", "https://example.org/a.tar.gz"),
+            at("file", "https://example.org/a"),
+            at("mercurial", "https://example.org/hg"),
+        ] {
+            assert_eq!(refused(&ok, false, &canonical), None, "{ok}");
+            assert_eq!(refused(&ok, true, &canonical), None, "{ok}");
+        }
+        // Refused outside dev mode, taken in it.
+        for local in [
+            path("/home/x/torq"),
+            path("/root/.ssh"),
+            path("/nix/store/link"),
+            path("/nix/store/../root"),
+            path("/nix/store"),
+            path("relative"),
+            json!({ "type": "path" }),
+            at("file", "file:///root/.ssh/id_ed25519"),
+            at("tarball", "FILE:///root/a.tar.gz"),
+            at("git", "file:///root/repo"),
+            at("git", "git+file:///root/repo"),
+            at("git", "/root/repo"),
+            at("mercurial", "/root/hg"),
+        ] {
+            assert!(refused(&local, false, &canonical).is_some_and(|w| w.contains("dev mode")), "{local}");
+            assert_eq!(refused(&local, true, &canonical), None, "{local}");
+        }
+        // A kind Nix does not lock: refused in dev mode too.
+        for odd in [json!({ "type": "indirect", "id": "nixpkgs" }), json!({ "url": "https://example.org" }), json!({ "type": "Path", "path": "/root" })] {
+            assert!(refused(&odd, false, &canonical).is_some_and(|w| w.contains("kind")), "{odd}");
+            assert!(refused(&odd, true, &canonical).is_some(), "{odd}");
+        }
     }
 
     #[test]
