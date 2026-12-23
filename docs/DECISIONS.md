@@ -4549,7 +4549,7 @@ content at the next), and a proposal must be judged on what it does, not on what
      nothing bounds them yet but their own size (two disks of 64 GiB a project, sparse): KNOWN-GAPS 6zzzd. Nothing
      moves what a machine already kept under `/var/lib/torq-agent-<person>/projects` (the feature is unreleased): it
      is left there, the agent's own to read as before, until someone deletes it.
-- **Amended 2026-12-20 (the audit's L1, and what was found fixing it; `work/fence-missing`): the way back (3) is
+- **Amended 2026-12-20 (the audit's L1, and what was found fixing it; released in 0.5.7): the way back (3) is
   fenced whether or not the folder had what is fenced, and the folders those are in cannot be moved.**
   1. **What was wrong.** Only what was there when the VM started was bound read-only: a `.claude/settings.json`,
      `.mcp.json` or `.envrc` the folder did not have, the VM could make, and the person's own Claude Code or direnv
@@ -4572,7 +4572,7 @@ content at the next), and a proposal must be judged on what it does, not on what
      until the VM stops. A folder with no repository cannot be made one inside the VM: `git init` it first.
   4. **Not fenced:** a repository below the top that the person made (`sub/.git`), and what of `.git` git reads
      besides its settings and hooks (`commondir`, `modules/*/`): KNOWN-GAPS 6zzzf, L1.
-  5. **Every bind by descriptor, never by name (found by the review of 2026-12-20; in 0.5.0 to 0.5.2).**
+  5. **Every bind by descriptor, never by name (found by the review of 2026-12-20; in 0.5.0 to 0.5.6, fixed in 0.5.7).**
      `torq-project-prepare` opened the folder and each fenced entry with no link on the way and checked them, then
      gave them to mount(8) as `/proc/self/fd/<n>`. mount(8) turns that back into a path and looks it up again, the
      place it binds at too, links followed: someone who may write the folder (the person, or an agent it is shared

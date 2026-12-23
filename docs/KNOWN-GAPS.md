@@ -2538,7 +2538,7 @@ Its §5 lists claims without a test.
      that looks names up). Left open by the fix: with `torq agent journal true` the agent still reads the VM's
      unit's journal, the guest's serial console in it (6zzzd); the VMs' disks have no limit, old state is left in
      the agent's home, and one account serves all of a person's projects (6zzzd).
-   - **L1, low, fixed 2026-12-20 on `work/fence-missing` (ADR-062, amended):** the projects' fence on the way back
+   - **L1, low, fixed 2026-12-20, released in 0.5.7 (ADR-062, amended):** the projects' fence on the way back
      covered what was in the folder when the VM started; a `.git`, `.envrc`, `.mcp.json` or `.claude/settings.json`
      that did not exist could be made by the VM. Found fixing it, and fixed with it: the VM's account may write every
      folder of the person's in the project (`torq ai`'s ACL), so it could move `.git` or `.claude` away with the
@@ -2562,7 +2562,7 @@ Its §5 lists claims without a test.
      VM in a repository it shares. Fencing them by name cannot be done as for the rest (a `commondir` that is there
      changes what git does), so the fix is a decision: `.git` read-only to the VM, and commits made elsewhere, or a
      check of `.git` at the stop. A repository below the top that the person made (`sub/.git`) is not fenced either.
-   - **Found by the review of L1's fix, 2026-12-20, high, fixed on `work/fence-missing` (in 0.5.0 to 0.5.2):** root
+   - **Found by the review of L1's fix, 2026-12-20, high (in 0.5.0 to 0.5.6), fixed in 0.5.7:** root
      bound the project's folder and its fence with mount(8), given `/proc/self/fd/<n>`, which it turns back into a
      path and looks up again, the place too, links followed: what was checked was not what was bound. A person, or
      anyone who may write their folder, could swap an entry and a link while a project started and have their file
