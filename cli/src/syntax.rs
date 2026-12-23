@@ -137,6 +137,33 @@ pub enum Op {
     Help { topic: Vec<String> },
 }
 
+
+/// Change numbers as `request system snapshot delete` takes them (KNOWN-GAPS 6zzzl): `13`, `#13`, `13,15`, `13-22`,
+/// `3-9,22`. Each a span, first to last; one number, a span of one.
+pub fn spans(w: &str) -> Result<Vec<(u64, u64)>> {
+    let number = |s: &str| -> Result<u64> {
+        match s.strip_prefix('#').unwrap_or(s).parse::<u64>() {
+            Ok(n) if n >= 1 => Ok(n),
+            _ => anyhow::bail!("'{s}' is not a change number (as show system snapshots lists them: 13, 13,15 or 13-22)"),
+        }
+    };
+    let mut out = Vec::new();
+    for part in w.split(',') {
+        let span = match part.split_once('-') {
+            Some((a, b)) => (number(a)?, number(b)?),
+            None => (number(part)?, number(part)?),
+        };
+        if span.0 > span.1 {
+            anyhow::bail!("'{part}' goes backwards: the lower number first ({}-{})", span.1, span.0);
+        }
+        out.push(span);
+    }
+    if out.len() > 100 {
+        anyhow::bail!("{} numbers and spans: no more than 100 at once", out.len());
+    }
+    Ok(out)
+}
+
 /// `request system …`: what the machine is asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
@@ -153,8 +180,8 @@ pub enum Request {
     LedgerAcknowledge,
     /// A snapshot of the data now (ADR-038).
     SnapshotTake,
-    /// The snapshot of a change gone (ADR-038).
-    SnapshotDelete { change: u64 },
+    /// The snapshots of changes gone (ADR-038): numbers and spans of them, as `spans` reads them.
+    SnapshotDelete { changes: Vec<(u64, u64)> },
     /// Put a path back as it was before a change (ADR-038).
     RestoreData { change: u64, path: String },
     /// A declared backup's key, typed at the terminal and kept outside the configuration (ADR-038).
@@ -331,7 +358,7 @@ pub fn render(op: &Op) -> String {
             Request::SecretApproval(a) => format!("request system secret {}", a.line()),
             Request::Restore { name, snapshot: None, path } => format!("request system restore {} {path}", quote(name)),
             Request::Restore { name, snapshot: Some(s), path } => format!("request system restore {} {s} {path}", quote(name)),
-            Request::SnapshotDelete { change } => format!("request system snapshot delete {change}"),
+            Request::SnapshotDelete { changes } => format!("request system snapshot delete {}", changes.iter().map(|&(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") }).collect::<Vec<_>>().join(",")),
             Request::LedgerAcknowledge => "request system ledger acknowledge".into(),
             Request::RemoteKey => "request system remote key".into(),
             Request::DesktopSave => "request system desktop save".into(),
@@ -475,7 +502,8 @@ mod tests {
             (Mode::Operational, Op::Request(Request::Secret { name: "gh".into(), user: Some("dev".into()), act: crate::secrets::Act::Approve(torq_wire::secrets::Approve::EachUse) })),
             (Mode::Operational, Op::Request(Request::Restore { name: "nas".into(), snapshot: None, path: "/home/alice/a".into() })),
             (Mode::Operational, Op::Request(Request::Restore { name: "nas".into(), snapshot: Some("4bd1d0c5".into()), path: "/var/lib/pg".into() })),
-            (Mode::Operational, Op::Request(Request::SnapshotDelete { change: 12 })),
+            (Mode::Operational, Op::Request(Request::SnapshotDelete { changes: vec![(12, 12)] })),
+            (Mode::Operational, Op::Request(Request::SnapshotDelete { changes: vec![(3, 9), (12, 12), (15, 22)] })),
             (Mode::Operational, Op::Request(Request::LedgerAcknowledge)),
             (Mode::Operational, Op::Request(Request::RemoteKey)),
             (Mode::Operational, Op::Request(Request::DesktopSave)),

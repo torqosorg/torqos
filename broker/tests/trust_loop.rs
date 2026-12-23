@@ -2938,15 +2938,27 @@ fn a_snapshot_by_hand_and_one_deleted() {
     assert_eq!((e.body.kind.as_str(), e.body.approved_by.as_deref()), ("snapshot_taken", Some("casey")));
     let list = b.snapshots().unwrap();
     assert_eq!((list.len(), list[0].change), (1, e.body.seq));
-    let d = b.delete_snapshot(e.body.seq, "casey").unwrap();
+    let d = b.delete_snapshots(&[e.body.seq], "casey").unwrap().remove(0);
     assert_eq!(d.body.kind, "snapshot_deleted");
     assert!(b.snapshots().unwrap().is_empty());
-    assert!(format!("{:#}", b.delete_snapshot(e.body.seq, "casey").unwrap_err()).contains("already gone"));
-    assert!(format!("{:#}", b.delete_snapshot(1, "casey").unwrap_err()).contains("has no snapshot"));
+    assert!(format!("{:#}", b.delete_snapshots(&[e.body.seq], "casey").unwrap_err()).contains("already gone"));
+    assert!(format!("{:#}", b.delete_snapshots(&[1], "casey").unwrap_err()).contains("has no snapshot"));
+    // Several at once: each on the record, in the order named; all checked first, so one that cannot go
+    // (gone, none, named twice) deletes none of them.
+    let (x, y, z) = (b.snapshot_now("casey").unwrap(), b.snapshot_now("casey").unwrap(), b.snapshot_now("casey").unwrap());
+    let before = b.ledger.read_all().unwrap().len();
+    for bad in [vec![x.body.seq, 1], vec![x.body.seq, x.body.seq], vec![x.body.seq, e.body.seq], vec![]] {
+        assert!(b.delete_snapshots(&bad, "casey").is_err(), "{bad:?}");
+    }
+    assert_eq!((b.ledger.read_all().unwrap().len(), b.snapshots().unwrap().len()), (before, 3), "nothing deleted, nothing said");
+    let d = b.delete_snapshots(&[z.body.seq, x.body.seq], "casey").unwrap();
+    assert_eq!(d.iter().map(|d| d.body.data["change"].as_u64().unwrap()).collect::<Vec<_>>(), vec![z.body.seq, x.body.seq]);
+    assert!(d.iter().all(|d| d.body.kind == "snapshot_deleted" && d.body.approved_by.as_deref() == Some("casey")));
+    assert_eq!(b.snapshots().unwrap().iter().map(|s| s.change).collect::<Vec<_>>(), vec![y.body.seq]);
     // It will not go: what was said stands, and what happened is said after it.
     let keep = Broker::new(&repo, &state, "true").with_snapshots(format!("case {{action}} in take) mkdir {0}/{{label}} ;; delete) false ;; esac", snaps.display())).with_snapshot_dir(&snaps);
     let e = keep.snapshot_now("casey").unwrap();
-    assert!(keep.delete_snapshot(e.body.seq, "casey").is_err());
+    assert!(keep.delete_snapshots(&[e.body.seq], "casey").is_err());
     let all = keep.ledger.read_all().unwrap();
     let [.., said, failed] = all.as_slice() else { panic!() };
     assert_eq!((said.body.kind.as_str(), failed.body.kind.as_str()), ("snapshot_deleted", "snapshot_delete_failed"));
@@ -2959,7 +2971,7 @@ fn a_snapshot_by_hand_and_one_deleted() {
     // None here at all.
     let none = Broker::new(&repo, &state, "true");
     assert!(format!("{:#}", none.snapshot_now("casey").unwrap_err()).contains("does not take snapshots"));
-    assert!(format!("{:#}", none.delete_snapshot(e.body.seq, "casey").unwrap_err()).contains("does not take snapshots"));
+    assert!(format!("{:#}", none.delete_snapshots(&[e.body.seq], "casey").unwrap_err()).contains("does not take snapshots"));
 }
 
 /// The audit of M3, H1: a diff that is nothing to another's file at one commit and something at the

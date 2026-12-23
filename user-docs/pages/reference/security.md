@@ -54,7 +54,7 @@ files, not a backup of them: a failed disk takes them too. Machines installed on
 
 To change how they work: `set torq snapshots keep 20`, or `set torq snapshots enable false`, in configuration
 mode. `request system snapshot take` takes one now, before work you may think better of, and
-`request system snapshot delete <n>` removes one, for the room or for what is in it: that goes in the ledger
+`request system snapshot delete <changes>` removes some (`13`, `13,15` or `13-22`), for the room or for what is in them, with one password: each goes in the ledger
 first, and there is no undoing it.
 
 ## Your data, somewhere else

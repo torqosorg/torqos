@@ -357,8 +357,8 @@ the acceptance tests, each a VM test.
       deferred it). A machine trusts it from the first release that carries it.
 - [x] **A commit evaluates the configuration once** (ADR-069, released in v0.5.2, 2026-12-20), not in torqcli and again in the broker: the password first,
       then the broker's one evaluation, what it found, and "Commit?" (KNOWN-GAPS 6zzzg).
-- [ ] **Delete several snapshots at once** (the owner, 2026-12-22; KNOWN-GAPS 6zzzl): `request system snapshot delete`
-      takes more than one change number (and a range), with one password and one prompt for them all.
+- [x] **Delete several snapshots at once** (the owner, 2026-12-22, built the same day; KNOWN-GAPS 6zzzl): `request system snapshot delete`
+      takes several change numbers and spans (`13,15`, `13-22`), with one password for them all.
 
 ## After 0.3.0: in the next cycle
 
