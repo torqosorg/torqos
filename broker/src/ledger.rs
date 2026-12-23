@@ -75,6 +75,11 @@ impl Ledger {
         self.caller = caller;
     }
 
+    /// Who asked, as the kernel said: the socket's caller, None for root's own and sudo's.
+    pub fn caller(&self) -> Option<&str> {
+        self.caller.as_deref()
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

@@ -46,7 +46,7 @@ enum Cmd {
     Init,
     Setup,
     Password { user: String, hash_file: PathBuf, approved_by: String },
-    Propose { diff: PathBuf, reason: String, actor: Actor, tainted: bool, base: Option<String>, session: Option<String> },
+    Propose { diff: PathBuf, reason: String, actor: Actor, tainted: bool, base: Option<String>, session: Option<String>, limited: bool },
     SessionStart,
     SessionTaint { id: String, source: String },
     SessionShow { id: String },
@@ -169,6 +169,7 @@ fn command_line() -> clap::Command {
                 .arg(flag("tainted", "The change was made from untrusted content (web, email, downloads): the one who applies it is asked to confirm that. An agent's proposal is always marked so."))
                 .arg(Arg::new("base").long("base").help("The commit this change was prepared against: refused if the configuration has moved on."))
                 .arg(Arg::new("session").long("session").help("The agent's session (session-start): the proposal's entry carries what the session reported reading."))
+                .arg(flag("waiting-limited", "The socket's, for a person who is no administrator: refused while 20 of their proposals wait (KNOWN-GAPS 6zf)."))
                 .arg(agent()),
         )
         .subcommand(Command::new("session-start").about("The agent starts a session (ADR-042): its record kept by the broker (ledgered in the proposals that cite it); its id printed.").arg(agent()))
@@ -298,6 +299,7 @@ fn parse_cli() -> Cli {
             tainted: sub.get_flag("tainted"),
             base: s(sub, "base"),
             session: s(sub, "session"),
+            limited: sub.get_flag("waiting-limited"),
         },
         "show" => Cmd::Show { seq: seq(sub).unwrap_or_default() },
         "session-start" => Cmd::SessionStart,
@@ -686,10 +688,13 @@ fn run(mut cli: Cli, via: Option<String>, caller: Option<String>) -> Result<()> 
             }
             println!("set up: change #{} (commit {})", e.body.seq, e.body.data["commit"].as_str().unwrap_or_default());
         }
-        Cmd::Propose { diff, reason, actor, tainted, base, session } => {
+        Cmd::Propose { diff, reason, actor, tainted, base, session, limited } => {
             // A person's proposal is no agent's, whatever it says (the socket adds --agent only with --actor agent).
             if actor == Actor::User && cli.agent.is_some() {
                 anyhow::bail!("refused: --agent goes with --actor agent");
+            }
+            if limited {
+                b.person_may_propose()?;
             }
             let e = b.propose_in(base.as_deref(), &diff, &reason, actor, tainted, session.as_deref())?;
             if json {

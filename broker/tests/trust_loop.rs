@@ -4307,3 +4307,29 @@ fn an_earlier_ledgered_system_running_is_a_note_not_drift() {
     assert_eq!(s.earlier, None);
     assert!(s.problems().iter().any(|p| p.contains("switched outside the broker")), "{:?}", s.problems());
 }
+
+/// A person who is no administrator leaves at most PERSON_WAITING_MAX proposals waiting (KNOWN-GAPS 6zf): the socket
+/// says whose they are (the ledger's caller), and one declined, or applied, makes room. Another's do not count.
+#[test]
+fn a_persons_waiting_proposals_are_limited() {
+    let (dir, mut b) = setup("true");
+    let d = write_diff(dir.path(), "nl.diff", NIGHT_LIGHT);
+    b.ledger.set_via(Some("socket".into()), Some("sam".into()));
+    let mut seqs = vec![];
+    for _ in 0..torq_broker::PERSON_WAITING_MAX {
+        b.person_may_propose().unwrap();
+        seqs.push(b.propose(&d, "waits", Actor::User, false).unwrap().body.seq);
+    }
+    let err = format!("{:#}", b.person_may_propose().unwrap_err());
+    assert!(err.contains("20 of your proposals") && err.contains("decline"), "{err}");
+    // Another person's count is their own.
+    b.ledger.set_via(Some("socket".into()), Some("alex".into()));
+    b.person_may_propose().unwrap();
+    // One declined: room for one more.
+    b.ledger.set_via(Some("socket".into()), Some("sam".into()));
+    torq_broker::at::Scheduler::new(&b, "true", "true").decline(seqs[0], "sam").unwrap();
+    b.person_may_propose().unwrap();
+    // Root's own (no caller): not counted.
+    b.ledger.set_via(None, None);
+    b.person_may_propose().unwrap();
+}
