@@ -2673,7 +2673,7 @@ Its §5 lists claims without a test.
    and the check `claude-code` builds it. Also seen there: the broker's refusal printed the rebuild command, cut
    short, and not the build's own error, and the error is not kept anywhere a person can read it: open.
 
-6zzzl. **Snapshots were deleted one at a time (the owner, 2026-12-22; built the same day, PR #34).** `request system snapshot delete <n>` takes
+6zzzl. **Snapshots were deleted one at a time (the owner, 2026-12-22; built the same day, PR #34; released in v0.5.6, 2026-12-23).** `request system snapshot delete <n>` takes
    one change number. Freeing the room several hold (rogertorq, 2026-12-22: five of the day's held 43 GB of deleted
    coverage files) means one command, and one password, for each; `set torq snapshots keep` only ever drops the
    oldest. Now `request system snapshot delete 13,15` or `13-22` (a span: the snapshots there are in it) deletes them
