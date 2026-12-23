@@ -415,7 +415,8 @@ impl std::fmt::Display for NotValid {
             None => f.write_str(&pkg::explain_check_error(&self.why)),
             Some(what) if what == crate::nixerr::NO_DAEMON => write!(
                 f,
-                "Not checked: {what} ({}). Your change is kept. Nix admits administrators only, so if you are not one, `commit check` and `commit at` cannot check it as you; `commit` can: TorqOS checks it then, and shows what it found before it lands.",
+                // The advice first: an error is said in 300 characters, and Nix's own words are long.
+                "Not checked: Nix admits administrators only, so if you are not one, `commit check` and `commit at` cannot check your change as you; `commit` can: TorqOS checks it then, and shows what it found before it lands. Your change is kept. ({what}: {})",
                 self.why
             ),
             Some(what) => write!(f, "Not checked, so not committed: {what} ({}). Your change is kept.", self.why),

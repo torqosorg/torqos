@@ -105,5 +105,8 @@ mod tests {
         assert!(full.starts_with("Not checked, so not committed: ") && full.ends_with("Your change is kept."), "{full}");
         let refused = said("cannot open connection to remote store 'daemon'", Some(crate::nixerr::NO_DAEMON));
         assert!(refused.starts_with("Not checked: ") && refused.contains("Your change is kept.") && refused.contains("`commit` can"), "{refused}");
+        // Said in 300 characters (shell.rs `describe`): the advice survives a long reason from Nix (agent-check (e)).
+        let long = said(&format!("cannot open connection to remote store 'daemon': {}", "x".repeat(400)), Some(crate::nixerr::NO_DAEMON));
+        assert!(crate::history::one_line(&format!("commit check: {long}"), 300).contains("before it lands"), "{long}");
     }
 }
