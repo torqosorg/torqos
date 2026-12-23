@@ -2671,7 +2671,11 @@ Its §5 lists claims without a test.
    unsupported format"), the broker undid the commit, and the machine stayed where it was. Nothing built a dev-mode
    system or the projects' Claude Code, so no check saw it. Now both use nixpkgs' own Claude Code, the pin is gone,
    and the check `claude-code` builds it. Also seen there: the broker's refusal printed the rebuild command, cut
-   short, and not the build's own error, and the error is not kept anywhere a person can read it: open.
+   short, and not the build's own error, and the error is not kept anywhere a person can read it: fixed after
+   0.5.6 (PR #38): a failed rebuild says why, to the person and in the history's `apply_failed` entry: the services
+   that would not start in the new system, or Nix's first error with its reason and the failed build's last line,
+   store paths by their names (`why_rebuild_failed`, broker/src/lib.rs; `a_failed_rebuild_says_which_service`).
+   Seen again on 2026-12-23: the netstacks runner on rogertorq, whose token had expired, failed every switch.
 
 6zzzl. **Snapshots were deleted one at a time (the owner, 2026-12-22; built the same day, PR #34; released in v0.5.6, 2026-12-23).** `request system snapshot delete <n>` takes
    one change number. Freeing the room several hold (rogertorq, 2026-12-22: five of the day's held 43 GB of deleted
