@@ -1996,7 +1996,10 @@ Its §5 lists claims without a test.
      their change, and the daemon admits only root, the administrators and `torq-check`: "cannot open
      connection to remote store". The VM test records it (`nix store info` as a non-administrator fails). Not
      changed here: it needs its own decision (their commit checked by the broker's checker too, or the people
-     the configuration declares admitted to the daemon).
+     the configuration declares admitted to the daemon). **Resolved by ADR-069 (v0.5.2):** a commit is evaluated
+     once, by the broker, as root, so such a person commits their own settings; `tests/agent-check.nix` (e), where
+     bob, refused at the daemon, commits his own packages (2026-12-23, PR #39). Still theirs to run as themselves,
+     and so refused (read from the code, not tested): `commit check` and `commit at`, which evaluate in their own torqcli.
    - **`torq-check` may talk to the Nix daemon.** Allowed, not trusted; what that gives, what bounds it and
      what does not is ADR-056 5 and item 6zzw.
    - **A `path:` source under a home** (a development machine) is hidden from the checker (`ProtectHome`): the
