@@ -288,6 +288,50 @@ const SSH_KEPT: &str = "ssh-head.json";
 /// pipe open for good, and the broker must not wait on that with its lock held.
 const STDERR_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Why a rebuild failed, as a person can read it (KNOWN-GAPS 6zzzk), from what it wrote on stderr: the services
+/// that would not start in the new system (switch-to-configuration's "the following units failed"), or Nix's first
+/// error with its reason and the last line the failed build printed. Store paths are given by their names only.
+/// None: neither is there, and the command is said instead.
+fn why_rebuild_failed(stderr: &str) -> Option<String> {
+    let short = |s: &str| -> String {
+        let mut out = String::new();
+        let mut rest = s;
+        while let Some(at) = rest.find("/nix/store/") {
+            out.push_str(&rest[..at]);
+            let after = &rest[at + "/nix/store/".len()..];
+            let hashed = after.len() > 33 && after.as_bytes()[32] == b'-' && after[..32].bytes().all(|b| b.is_ascii_alphanumeric());
+            rest = if hashed { &after[33..] } else { after };
+        }
+        out.push_str(rest);
+        out.chars().filter(|c| !c.is_control()).take(400).collect()
+    };
+    let lines: Vec<&str> = stderr.lines().collect();
+    let failed: Vec<&str> = lines.iter().filter_map(|l| l.trim().strip_prefix("warning: the following units failed: ")).collect();
+    if !failed.is_empty() {
+        return Some(short(&format!("these services failed to start in the new system: {}", failed.join(", "))));
+    }
+    let first = lines.iter().position(|l| l.starts_with("error:"))?;
+    let mut said = lines[first].to_string();
+    let mut last_log = None;
+    for l in &lines[first + 1..] {
+        let Some(t) = l.strip_prefix("       ") else { break };
+        match t.strip_prefix("> ") {
+            Some(log) if !log.trim().is_empty() => last_log = Some(log.trim()),
+            Some(_) => {}
+            None if t.starts_with("Reason:") => {
+                said.push(' ');
+                said.push_str(t.trim());
+            }
+            None => {}
+        }
+    }
+    if let Some(log) = last_log {
+        said.push_str(" Its last line: ");
+        said.push_str(log);
+    }
+    Some(short(&said))
+}
+
 /// Whether one line of Nix's says that a database of its own, under `within` ("(in '<cache>/"), is damaged, and that
 /// this ended it: Nix names the file in its SQLite errors, so the store's own database (/nix/var/nix/db) is never
 /// taken for a cache, and a fault Nix reports as "error (ignored)" and carries on past is not the build's failure.
@@ -3094,7 +3138,10 @@ impl Broker {
             Ok(c)
         })?;
         if !out.status.success() {
-            bail!("rebuild command failed ({}): {cmd}", out.status);
+            match why_rebuild_failed(&String::from_utf8_lossy(&out.stderr)) {
+                Some(why) => bail!("rebuild failed ({}): {why}", out.status),
+                None => bail!("rebuild command failed ({}): {cmd}", out.status),
+            }
         }
         Ok(())
     }
@@ -4041,6 +4088,26 @@ impl Broker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rebuild that failed says why, in words a person can read (KNOWN-GAPS 6zzzk): what rogertorq printed on
+    /// 2026-12-22 and 2026-12-23, when it said only the command, cut short.
+    #[test]
+    fn a_failed_rebuild_says_why() {
+        let switch = "activating the configuration...\nsetting up /etc...\nreloading user units for cwdavis...\nwarning: the following units failed: github-runner-netstacks-enterprise.service\n\n× github-runner-netstacks-enterprise.service - GitHub Actions runner\n";
+        assert_eq!(why_rebuild_failed(switch).as_deref(), Some("these services failed to start in the new system: github-runner-netstacks-enterprise.service"));
+        let build = "building '/nix/store/zkl0cvrcah3vkvyymg67s8zf5pscxvg7-claude-code-2.1.316.drv'...\nerror: Cannot build '/nix/store/zkl0cvrcah3vkvyymg67s8zf5pscxvg7-claude-code-2.1.316.drv'.\n       Reason: builder failed with exit code 1.\n       Output paths:\n         /nix/store/p7dqdxyid6r7q0vhh42bz2sgvabcfc6d-claude-code-2.1.316\n       Last 3 log lines:\n       > Running phase: installPhase\n       > zstd: /nix/store/6qkhv94ycfvw4lqm98znkng5anhxw26g-claude: unsupported format\n       >\n       For full logs, run:\n         nix log /nix/store/zkl0cvrcah3vkvyymg67s8zf5pscxvg7-claude-code-2.1.316.drv\nerror: Cannot build '/nix/store/0ngam2mcfz3439ddkiagc0lgq6x5h9nm-nixos-system-rogertorq.drv'.\n       Reason: 1 dependency failed.\n";
+        assert_eq!(
+            why_rebuild_failed(build).as_deref(),
+            Some("error: Cannot build 'claude-code-2.1.316.drv'. Reason: builder failed with exit code 1. Its last line: zstd: claude: unsupported format")
+        );
+        // Older Nix's words, and an evaluation's error: the first error, as it is.
+        let older = "error: builder for '/nix/store/zkl0cvrcah3vkvyymg67s8zf5pscxvg7-x.drv' failed with exit code 2;\n       last 1 log lines:\n       > make: *** No rule\n       For full logs, run 'nix log /nix/store/zkl0cvrcah3vkvyymg67s8zf5pscxvg7-x.drv'.\n";
+        assert_eq!(why_rebuild_failed(older).as_deref(), Some("error: builder for 'x.drv' failed with exit code 2; Its last line: make: *** No rule"));
+        assert_eq!(why_rebuild_failed("error: attribute 'foo' missing\n").as_deref(), Some("error: attribute 'foo' missing"));
+        // Nothing to go on: the caller says the command.
+        assert_eq!(why_rebuild_failed("Killed\n"), None);
+        assert_eq!(why_rebuild_failed(""), None);
+    }
 
     /// A template is filled in one pass: a value is quoted and never read again for a placeholder, whatever it holds;
     /// each placeholder is filled wherever it is, and a brace that is no placeholder (the shell's `${…}`) is kept.

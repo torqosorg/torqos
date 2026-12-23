@@ -125,6 +125,22 @@ fn failed_rebuild_restores_previous_system() {
     assert_eq!(last.body.data["restored"], true);
 }
 
+/// What stopped it is said, to the person and in the history, not the command (KNOWN-GAPS 6zzzk: rogertorq,
+/// 2026-12-23, where a service of the new system would not start and only the command was said, cut short).
+#[test]
+fn a_failed_rebuild_says_which_service() {
+    let rebuild = "if grep -q true {repo}/desktop.nix; then echo 'warning: the following units failed: runner.service' >&2; exit 4; fi";
+    let (dir, b) = setup(rebuild);
+    let d = write_diff(dir.path(), "nl.diff", NIGHT_LIGHT);
+    let p = b.propose(&d, "a service will not start", Actor::User, false).unwrap();
+    let err = format!("{:#}", b.apply(p.body.seq, "casey", false).unwrap_err());
+    let said = "these services failed to start in the new system: runner.service";
+    assert!(err.contains(said) && !err.contains("grep"), "{err}");
+    let last = b.ledger.read_all().unwrap().pop().unwrap();
+    assert_eq!(last.body.kind, "apply_failed");
+    assert!(last.body.data["error"].as_str().unwrap().contains(said), "{}", last.body.data["error"]);
+}
+
 #[test]
 fn failed_revert_is_ledgered_and_restored() {
     let dir = tempfile::tempdir().unwrap();
