@@ -8,7 +8,8 @@
 //! configuration: the broker's to write, the person's alone to change), its folder inside their home as the
 //! accounts say it; the folder opened from `/` with no link anywhere on its path (openat2, RESOLVE_NO_SYMLINKS),
 //! and that open folder checked: a directory, the person's own. What is bound is that open folder, by its
-//! descriptor, not its path: a path changed between the check and the bind (a link put in its place by anyone who
+//! descriptor, not its path (the kernel's own calls, `bind`; not mount(8), which looks a path up again): a path
+//! changed between the check and the bind (a link put in its place by anyone who
 //! may write the folder above it, an agent among them where that folder was shared with it) binds nothing but what
 //! was checked. It is bound at /run/torq-project/<person>/<project>/folder (root's alone: 0700 above it), with its
 //! path beside it (`path`), and nosuid, nodev; the VM's unit, as the account of the person's projects, sees that place at
@@ -23,6 +24,7 @@
 
 use anyhow::{bail, Context, Result};
 use rustix::fs::{Mode, OFlags, ResolveFlags};
+use rustix::mount::{mount_change, mount_remount, move_mount, open_tree, MountFlags, MountPropagationFlags, MoveMountFlags, OpenTreeFlags};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
@@ -48,13 +50,12 @@ fn run(args: &[String]) -> Result<()> {
     if !torq_wire::projects::name_ok(project) || !person_ok(person) {
         bail!("{person} {project}: not a person and a project");
     }
-    let mount = program("TORQ_MOUNT")?;
     let umount = program("TORQ_UMOUNT")?;
     let session = Path::new(SESSIONS).join(person).join(project);
     let place = Path::new(RUN).join(person).join(project);
     match act.as_str() {
         // A start that fails part-way leaves nothing bound behind it.
-        "start" => start(person, project, &place, &mount, &umount).and_then(|()| session_folder(person, &session)).inspect_err(|_| {
+        "start" => start(person, project, &place, &umount).and_then(|()| session_folder(person, &session)).inspect_err(|_| {
             let _ = stop(person, &place, &umount).and(remove(&session));
         }),
         "stop" => stop(person, &place, &umount).and(remove(&session)),
@@ -62,7 +63,7 @@ fn run(args: &[String]) -> Result<()> {
     }
 }
 
-fn start(person: &str, project: &str, place: &Path, mount: &Path, umount: &Path) -> Result<()> {
+fn start(person: &str, project: &str, place: &Path, umount: &Path) -> Result<()> {
     let passwd = std::fs::read_to_string("/etc/passwd").context("reading /etc/passwd")?;
     let (uid, gid, home) = account(&passwd, person).with_context(|| format!("{person} is not a person of this machine"))?;
     let file = Path::new(CONFIG).join("users").join(person).join(torq_wire::projects::FILE);
@@ -72,8 +73,7 @@ fn start(person: &str, project: &str, place: &Path, mount: &Path, umount: &Path)
     // Opened from the root, no link on the way (a link anywhere is refused, not followed), and checked as opened.
     let root = rustix::fs::open("/", OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).context("opening /")?;
     let rel = p.folder.trim_start_matches('/');
-    // Not CLOEXEC: `mount` is given it, by its number, as /proc/self/fd/<n>.
-    let fd = rustix::fs::openat2(&root, rel, OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW, Mode::empty(), ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS | ResolveFlags::NO_XDEV)
+    let fd = rustix::fs::openat2(&root, rel, OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty(), ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS | ResolveFlags::NO_XDEV)
         .with_context(|| format!("{}: not a folder reached without a link on its way, on one file system", p.folder))?;
     let st = rustix::fs::fstat(&fd).with_context(|| format!("looking at {}", p.folder))?;
     if st.st_uid != uid {
@@ -86,21 +86,19 @@ fn start(person: &str, project: &str, place: &Path, mount: &Path, umount: &Path)
     std::fs::DirBuilder::new().mode(0o755).create(place)?;
     std::fs::DirBuilder::new().mode(0o755).create(&folder)?;
     std::fs::write(place.join("path"), &p.folder)?;
-    let source = format!("/proc/self/fd/{}", fd.as_raw_fd());
-    sh(Command::new(mount).arg("--bind").arg(&source).arg(&folder))?;
-    sh(Command::new(mount).args(["-o", "remount,bind,nosuid,nodev"]).arg(&folder))?;
-    // Its own: a bind of a shared mount (systemd makes / one) is that mount's peer, and what is mounted in it below
-    // would be mounted in the person's own folder too (the fence's binds read-only there as well, and the folders
-    // bound over themselves crossed when the folder is opened again). Found by tests/agent-projects.nix, 2026-12-20.
-    sh(Command::new(mount).arg("--make-private").arg(&folder))?;
+    // Root's own place (0700 above it): no one else's to change.
+    let place_at = rustix::fs::open(&folder, OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).context("opening the place it is bound at")?;
+    let bound = bind(&fd, &place_at, MountFlags::NOSUID | MountFlags::NODEV).with_context(|| format!("binding {}", p.folder))?;
     // The way back fenced (ADR-062 3): what of the folder the person's own programs run from, read-only to the VM,
     // each opened from the folder as checked (no link on its way, none at its end: one there is refused, and said),
-    // and bound read-only over itself. virtiofsd serves it as the host has it: writing it, removing it or moving it
-    // fails in the guest, its root's own unmount there included (tried by hand on the check host, 2026-12-01).
+    // and bound read-only over its own place in the bound folder (opened there the same way). virtiofsd serves it as
+    // the host has it: writing it, removing it or moving it fails in the guest, its root's own unmount there included
+    // (tried by hand on the check host, 2026-12-01).
     // In three steps (the audit of 2026-12-18, L1, and what was found fixing it):
     // 1. Each that is not there is made, the person's own (`make_missing`), so that the VM cannot make it: a
     //    file or a folder that says nothing (`standin`); where the folder has no `.git`, an empty `.git`, fenced whole.
-    //    What was made is written down (`made`) and taken away again at the stop, where it is still as made.
+    //    What was made is written down (`made`) as it is made, and taken away again at the stop, where it is still
+    //    as made.
     // 2. Each folder a fenced entry is in (`.git`, `.claude`) bound over itself, writable: a mount point, so the VM
     //    can neither move it away with what is fenced in it nor put a folder of its own, or of the person's, in its
     //    place. Before the entries: a bind over a folder hides the binds already in it.
@@ -116,20 +114,33 @@ fn start(person: &str, project: &str, place: &Path, mount: &Path, umount: &Path)
     parents.dedup();
     for dir in parents {
         let ro = whole.iter().any(|w| w == dir);
-        let at = fence_opened(&fd, dir, &p.folder)?;
-        sh(Command::new(mount).args(["-o", if ro { "bind,ro" } else { "bind,nosuid,nodev" }]).arg(format!("/proc/self/fd/{}", at.as_raw_fd())).arg(folder.join(dir)))?;
+        let flags = if ro { MountFlags::RDONLY | MountFlags::NOSUID | MountFlags::NODEV } else { MountFlags::NOSUID | MountFlags::NODEV };
+        bind(&fence_opened(&fd, dir, &p.folder, true)?, &fence_opened(&bound, dir, &p.folder, false)?, flags).with_context(|| format!("binding {}/{dir}", p.folder))?;
     }
-    // A bind takes its propagation from its source, not from where it is put: the folders just bound are peers of the
-    // person's own file system again, and the entries bound in them would be mounted in the person's own folder too.
-    // Found by tests/agent-projects.nix, 2026-12-20 (/home/alice/My Code/web/.git/config read-only to alice).
-    sh(Command::new(mount).arg("--make-rprivate").arg(&folder))?;
     for rel in fenced.iter().filter(|r| !whole.iter().any(|w| r.starts_with(&format!("{w}/")))) {
-        let at = fence_opened(&fd, rel, &p.folder)?;
-        sh(Command::new(mount).args(["-o", "bind,ro"]).arg(format!("/proc/self/fd/{}", at.as_raw_fd())).arg(folder.join(rel)))?;
+        let flags = MountFlags::RDONLY | MountFlags::NOSUID | MountFlags::NODEV;
+        bind(&fence_opened(&fd, rel, &p.folder, true)?, &fence_opened(&bound, rel, &p.folder, false)?, flags).with_context(|| format!("binding {}/{rel}", p.folder))?;
     }
-    // The entries too: nothing mounted in them later reaches the person's folder, nor anything mounted there them.
-    sh(Command::new(mount).arg("--make-rprivate").arg(&folder))?;
     Ok(())
+}
+
+/// `what` (opened and checked) bound at `at` (opened and checked), by the kernel's own calls on the two descriptors
+/// (open_tree, move_mount), never by a name; then made private and remounted with `flags`, again by the new mount's
+/// own descriptor. Not by mount(8): given `/proc/self/fd/<n>`, it turns that back into a path and looks the path up
+/// again, links followed, the place's too, so what it bound, and where, was whatever the names were by then: a
+/// person, or anyone who may write their folder, could swap an entry for a link while a project started and have
+/// root bind it over a file of the system's (found by the review of 2026-12-20; shown with util-linux 2.42).
+/// Private: a bind takes its propagation from its source, the person's home, a peer of `/` (systemd makes it
+/// shared), so what is mounted in it would be mounted in the person's own folder too (found by
+/// tests/agent-projects.nix, 2026-12-20: their `.git/config` read-only to them while the VM ran).
+fn bind(what: &impl AsFd, at: &impl AsFd, flags: MountFlags) -> Result<std::os::fd::OwnedFd> {
+    let tree = open_tree(what, "", OpenTreeFlags::OPEN_TREE_CLONE | OpenTreeFlags::OPEN_TREE_CLOEXEC | OpenTreeFlags::AT_EMPTY_PATH).context("open_tree")?;
+    move_mount(&tree, "", at, "", MoveMountFlags::MOVE_MOUNT_F_EMPTY_PATH | MoveMountFlags::MOVE_MOUNT_T_EMPTY_PATH).context("move_mount")?;
+    // The new mount, by its descriptor: a /proc/self/fd/<n> the kernel itself resolves, to that very mount.
+    let itself = format!("/proc/self/fd/{}", tree.as_raw_fd());
+    mount_change(itself.as_str(), MountPropagationFlags::PRIVATE).context("making it private")?;
+    mount_remount(itself.as_str(), MountFlags::BIND | flags, "").context("remounting it")?;
+    Ok(tree)
 }
 
 /// Each fenced entry the folder does not have, made (`make_missing`), each made `record`ed as it is made (so that a
@@ -145,19 +156,25 @@ fn make_all_missing(folder: &impl AsFd, uid: u32, gid: u32, record: &mut dyn FnM
             Err(rustix::io::Errno::NOENT) => {}
             Err(e) => bail!("{rel}: {e} (a link on its way, or another file system)"),
         }
-        let new = make_missing(folder, rel, uid, gid).with_context(|| format!("{rel}: not there, and not made in its place"))?;
+        // Written down whether or not all of it was made: what was is taken away at the stop.
+        let mut new = vec![];
+        let made = make_missing(folder, rel, uid, gid, &mut new);
+        record(&new)?;
+        made.with_context(|| format!("{rel}: not there, and not made in its place"))?;
         if new == [".git"] {
             whole.push(".git".to_string());
         }
-        record(&new)?;
     }
     Ok(whole)
 }
 
-/// A fenced entry, or a folder one is in, opened from the folder to be bound: no link on its way, none at its end
+/// A fenced entry, or a folder one is in, opened from the folder to be bound (`one_mount`: on its one file system),
+/// or its place in the bound folder (the mounts of `.git` and `.claude` crossed): no link on its way, none at its end
 /// (one there is refused, and said), a file or a folder.
-fn fence_opened(folder: &impl AsFd, rel: &str, shown: &str) -> Result<std::os::fd::OwnedFd> {
-    let at = rustix::fs::openat2(folder, rel, OFlags::PATH | OFlags::NOFOLLOW, Mode::empty(), ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS | ResolveFlags::BENEATH | ResolveFlags::NO_XDEV)
+fn fence_opened(folder: &impl AsFd, rel: &str, shown: &str, one_mount: bool) -> Result<std::os::fd::OwnedFd> {
+    let resolve = ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS | ResolveFlags::BENEATH;
+    let resolve = if one_mount { resolve | ResolveFlags::NO_XDEV } else { resolve };
+    let at = rustix::fs::openat2(folder, rel, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty(), resolve)
         .map_err(|e| anyhow::anyhow!("{shown}/{rel}: not fenced ({e}): a link there, or another file system; the project is not started"))?;
     let kind = rustix::fs::FileType::from_raw_mode(rustix::fs::fstat(&at)?.st_mode);
     if kind == rustix::fs::FileType::Symlink {
@@ -184,11 +201,10 @@ fn standin(rel: &str) -> Option<&'static [u8]> {
 /// A fenced entry `rel` the folder does not have, made in its place (`standin`), the person's own (`uid`, `gid`), with
 /// the folder it is in where that is not there either (`.claude`); each opened from the folder, no link on the way,
 /// made only where nothing is (a race with the person meets something there, and fails). What was made, its parent
-/// first. Where `rel` is in a `.git` that is not there, the empty `.git` alone, to be fenced whole: the folder is no
+/// first, each written down in `made` as it is made. Where `rel` is in a `.git` that is not there, the empty `.git` alone, to be fenced whole: the folder is no
 /// repository, and the VM makes none there (nor moves a folder of the person's into the name, which their git would
 /// take as their own).
-fn make_missing(folder: &impl AsFd, rel: &str, uid: u32, gid: u32) -> Result<Vec<String>> {
-    let mut made = vec![];
+fn make_missing(folder: &impl AsFd, rel: &str, uid: u32, gid: u32, made: &mut Vec<String>) -> Result<()> {
     let (dir, name) = match rel.rsplit_once('/') {
         Some((dir, name)) => (Some(dir), name),
         None => (None, rel),
@@ -198,38 +214,41 @@ fn make_missing(folder: &impl AsFd, rel: &str, uid: u32, gid: u32) -> Result<Vec
         Some(dir) => Some(match beneath(folder, dir, OFlags::PATH | OFlags::DIRECTORY) {
             Ok(d) => d,
             Err(rustix::io::Errno::NOENT) if dir == ".git" => {
-                make_folder(folder, dir, uid, gid)?;
-                return Ok(vec![dir.to_string()]);
+                make_folder(folder, dir, uid, gid, made, dir)?;
+                return Ok(());
             }
-            Err(rustix::io::Errno::NOENT) => {
-                make_folder(folder, dir, uid, gid)?;
-                made.push(dir.to_string());
-                beneath(folder, dir, OFlags::PATH | OFlags::DIRECTORY).with_context(|| format!("opening {dir}, made"))?
-            }
+            Err(rustix::io::Errno::NOENT) => make_folder(folder, dir, uid, gid, made, dir)?,
             Err(e) => bail!("{dir}: {e}"),
         }),
     };
     let at = parent.as_ref().map(|p| p.as_fd()).unwrap_or(folder.as_fd());
     match standin(rel) {
-        None => make_folder(&at, name, uid, gid)?,
+        None => drop(make_folder(&at, name, uid, gid, made, rel)?),
         Some(text) => {
             let file = rustix::fs::openat(at, name, OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::from_raw_mode(0o666))
                 .with_context(|| format!("making {rel}"))?;
+            made.push(rel.to_string());
             let mut file = std::fs::File::from(file);
             std::os::unix::fs::fchown(&file, Some(uid), Some(gid))?;
             std::io::Write::write_all(&mut file, text)?;
         }
     }
-    made.push(rel.to_string());
-    Ok(made)
+    Ok(())
 }
 
-/// A folder `name` made in `at`, where nothing is, and given to `uid` and `gid`.
-fn make_folder(at: &impl AsFd, name: &str, uid: u32, gid: u32) -> Result<()> {
-    rustix::fs::mkdirat(at, name, Mode::from_raw_mode(0o777)).with_context(|| format!("making {name}"))?;
-    let made = beneath(at, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC).with_context(|| format!("opening {name}, made"))?;
-    std::os::unix::fs::fchown(&made, Some(uid), Some(gid))?;
-    Ok(())
+/// A folder `name` made in `at`, where nothing is (`rel` written down in `made` once it is), given to `uid` and
+/// `gid`, and opened. Opened again by its name, so checked to be still its maker's (root's), as made: another writer of the folder
+/// may have put one of its own in its place meanwhile (a folder of git's, with its settings), which root would
+/// otherwise give to the person (the review of 2026-12-20).
+fn make_folder(at: &impl AsFd, name: &str, uid: u32, gid: u32, made: &mut Vec<String>, rel: &str) -> Result<std::os::fd::OwnedFd> {
+    rustix::fs::mkdirat(at, name, Mode::from_raw_mode(0o755)).with_context(|| format!("making {name}"))?;
+    made.push(rel.to_string());
+    let opened = beneath(at, name, OFlags::RDONLY | OFlags::DIRECTORY).with_context(|| format!("opening {name}, made"))?;
+    if rustix::fs::fstat(&opened)?.st_uid != rustix::process::geteuid().as_raw() {
+        bail!("{rel}: another folder was put in the place of the one made; the project is not started");
+    }
+    std::os::unix::fs::fchown(&opened, Some(uid), Some(gid))?;
+    Ok(opened)
 }
 
 /// `rel` opened beneath `at`: no link on its way or at its end, not above `at`, on one file system.
@@ -252,13 +271,15 @@ fn unmake(folder: &impl AsFd, made: &[&str], uid: u32) -> Result<()> {
             Err(e) => bail!("{rel}: {e}"),
         };
         let at = parent.as_ref().map(|p| p.as_fd()).unwrap_or(folder.as_fd());
-        let opened = match beneath(&at, name, OFlags::RDONLY) {
+        // Not blocking: a FIFO put at the name would hold the stop (and every start after it) until it times out.
+        let opened = match beneath(&at, name, OFlags::RDONLY | OFlags::NONBLOCK) {
             Ok(f) => f,
             Err(rustix::io::Errno::NOENT) => continue,
             Err(e) => bail!("{rel}: {e}"),
         };
         let st = rustix::fs::fstat(&opened)?;
-        if st.st_uid != uid {
+        // (Root's: made, and not yet given to the person when a start was cut short.)
+        if st.st_uid != uid && st.st_uid != 0 {
             continue;
         }
         match rustix::fs::FileType::from_raw_mode(st.st_mode) {
@@ -521,11 +542,11 @@ mod tests {
         std::os::unix::fs::symlink(elsewhere.path(), t.path().join(".claude")).unwrap();
         let fd = rustix::fs::open(t.path(), OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).unwrap();
         let (uid, gid) = (rustix::process::getuid().as_raw(), rustix::process::getgid().as_raw());
-        assert!(make_missing(&fd, ".claude/settings.json", uid, gid).is_err());
+        assert!(make_missing(&fd, ".claude/settings.json", uid, gid, &mut vec![]).is_err());
         assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0, "nothing made where the link leads");
         // Nor where something is already: made only where nothing is.
         std::fs::write(t.path().join(".envrc"), "x").unwrap();
-        assert!(make_missing(&fd, ".envrc", uid, gid).is_err());
+        assert!(make_missing(&fd, ".envrc", uid, gid, &mut vec![]).is_err());
         assert_eq!(std::fs::read_to_string(t.path().join(".envrc")).unwrap(), "x");
     }
 }

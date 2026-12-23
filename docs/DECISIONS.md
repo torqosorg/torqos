@@ -4572,6 +4572,16 @@ content at the next), and a proposal must be judged on what it does, not on what
      until the VM stops. A folder with no repository cannot be made one inside the VM: `git init` it first.
   4. **Not fenced:** a repository below the top that the person made (`sub/.git`), and what of `.git` git reads
      besides its settings and hooks (`commondir`, `modules/*/`): KNOWN-GAPS 6zzzf, L1.
+  5. **Every bind by descriptor, never by name (found by the review of 2026-12-20; in 0.5.0 to 0.5.2).**
+     `torq-project-prepare` opened the folder and each fenced entry with no link on the way and checked them, then
+     gave them to mount(8) as `/proc/self/fd/<n>`. mount(8) turns that back into a path and looks it up again, the
+     place it binds at too, links followed: someone who may write the folder (the person, or an agent it is shared
+     with) could swap an entry for a link while a project started and have root bind a file of theirs over one of
+     the system's, a way to root. It now binds with the kernel's own calls on the descriptors (`open_tree`,
+     `move_mount`, then each new mount made private and remounted by its own descriptor), and runs no mount(8).
+     Also from that review: a folder root makes for a missing entry is checked to be still its own before it is
+     given to the person (another writer could have put a repository of its own in its place), what is made is
+     written down as it is made, and the stop opens what it takes away without blocking.
 
 ## ADR-063 — AI services on people's own accounts (dropped)
 - **Status:** proposed 2026-11-30; **dropped 2026-12-10** by the owner.

@@ -2562,6 +2562,20 @@ Its §5 lists claims without a test.
      VM in a repository it shares. Fencing them by name cannot be done as for the rest (a `commondir` that is there
      changes what git does), so the fix is a decision: `.git` read-only to the VM, and commits made elsewhere, or a
      check of `.git` at the stop. A repository below the top that the person made (`sub/.git`) is not fenced either.
+   - **Found by the review of L1's fix, 2026-12-20, high, fixed on `work/fence-missing` (in 0.5.0 to 0.5.2):** root
+     bound the project's folder and its fence with mount(8), given `/proc/self/fd/<n>`, which it turns back into a
+     path and looks up again, the place too, links followed: what was checked was not what was bound. A person, or
+     anyone who may write their folder, could swap an entry and a link while a project started and have their file
+     bound over a file of the system's: a way to root for a person who is no administrator. Now bound by the
+     kernel's own calls on the descriptors (`open_tree`, `move_mount`; ADR-062 amended, 5). **Shown, 2026-12-20 on
+     the check host:** `checks.agent-projects` has alice swap her `.envrc` and a link to a file of root's while the
+     project is started 40 times, and checks root's file is never covered. With the fix it passed (all 40 starts
+     ran); with the old `torq-project-prepare` and the same test it failed there, root's file found covered (most
+     of its starts were cut by systemd's start limit, and the swap still got through). The mechanism was also
+     shown by hand (util-linux 2.42, `LIBMOUNT_DEBUG`: `/proc/self/fd/3` looked up again as a path, a link at the
+     place followed). Unit tests pass. Fixed with
+     it, from the same review: a folder made for a missing entry is checked to be still root's before it is given to
+     the person; what is made is written down as it is made; the stop opens what it takes away without blocking.
    - **L2, low, fixed 2026-12-20 on `work/sign-in` (ADR-057, amended):** `platform.claude.com` is allowed unlisted only
      to the projects' VMs where Claude Code is a harness, no longer to every agent; an agent reaches it where the
      owner lists it. A Claude Code run with `torq agent run` that renews its sign-in there now needs the host listed.

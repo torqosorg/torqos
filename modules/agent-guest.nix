@@ -214,7 +214,6 @@ in
       TORQ_VIRTIOFSD = lib.getExe pkgs.virtiofsd;
       TORQ_CLOUD_HYPERVISOR = "${pkgs.cloud-hypervisor}/bin/cloud-hypervisor";
       TORQ_MKFS_EXT4 = "${pkgs.e2fsprogs}/bin/mkfs.ext4";
-      TORQ_MOUNT = "${pkgs.util-linux}/bin/mount";
       TORQ_UMOUNT = "${pkgs.util-linux}/bin/umount";
       TORQ_SSH_KEYGEN = "${pkgs.openssh}/bin/ssh-keygen";
       TORQ_SETFACL = "${pkgs.acl}/bin/setfacl";

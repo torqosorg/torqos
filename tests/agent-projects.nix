@@ -103,7 +103,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed("mkdir -p /var/lib/torq/config/users/alice /var/lib/torq/config/users/bob")
     machine.succeed("echo '{}' > /var/lib/torq/config/users/bob/projects.json")
     machine.succeed(f"""cat > {projects} <<'EOF'
-    {{"web.folder": "/home/alice/My Code/web", "linked.folder": "/home/alice/linked", "link.folder": "/home/alice/link", "theirs.folder": "/home/alice/theirs", "gone.folder": "/home/alice/gone", "fresh.folder": "/home/alice/fresh"}}
+    {{"web.folder": "/home/alice/My Code/web", "linked.folder": "/home/alice/linked", "link.folder": "/home/alice/link", "theirs.folder": "/home/alice/theirs", "gone.folder": "/home/alice/gone", "fresh.folder": "/home/alice/fresh", "race.folder": "/home/alice/race"}}
     EOF""")
     # alice's folder, beside what is hers alone. Nothing gives it to anyone yet: `torq ai` does, below.
     machine.succeed("su - alice -c 'mkdir -p \"/home/alice/My Code/web\" ~/.ssh && echo code > \"/home/alice/My Code/web/main.rs\" && echo key > ~/.ssh/id && chmod 700 ~/.ssh'")
@@ -361,5 +361,22 @@ pkgs.testers.runNixOSTest {
         refused("torq-project-alice@linked.service", "/home/alice/linked/.vscode: a link, so it cannot be fenced")
         machine.fail("findmnt /run/torq-project/alice/linked/folder")
         machine.fail("test -e /run/torq-project/alice/link")
+
+    with subtest("a link swapped in while the project starts: nothing of the system's is bound over (the review of 2026-12-20)"):
+        # alice swaps her .envrc and a link to a file of root's, over and over, while root binds the fence. What is
+        # bound is what was checked, by its descriptor, so root's file is never covered; with mount(8), which looks
+        # the names up again and follows links, alice's .envrc was bound over it.
+        machine.succeed("echo root > /etc/torq-race && chmod 644 /etc/torq-race")
+        machine.succeed("su - alice -c 'mkdir -p ~/race/.git && echo mine > ~/race/.envrc && ln -s /etc/torq-race ~/race/.swap'")
+        machine.succeed("su - alice -c 'sh -c \"while :; do ${pkgs.coreutils}/bin/mv --exchange ~/race/.envrc ~/race/.swap; done\" >/dev/null 2>&1 & echo $! > /tmp/race.pid'")
+        started = 0
+        for _ in range(40):
+            status, _ = machine.execute("systemctl start torq-project-prepare-alice@race.service")
+            started += status == 0
+            machine.execute("systemctl stop torq-project-prepare-alice@race.service")
+        machine.succeed("kill $(cat /tmp/race.pid)")
+        machine.fail("findmnt /etc/torq-race")
+        assert machine.succeed("cat /etc/torq-race").strip() == "root"
+        assert started > 0, "no start got past the swaps"
   '';
 }

@@ -43,7 +43,7 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # A tool program's whole process group stopped at its bounds; a record never written through a link.
-rustix = { version = "1.1.6", features = ["fs", "net", "process"] }
+rustix = { version = "1.1.6", features = ["fs", "mount", "net", "process"] }
 # The words of the agent service's socket (ADR-044, ADR-051 3), shared with torqcli.
 torq-wire = { path = "../wire" }
 # torq-agent-scope: Landlock and seccomp through maintained crates, no unsafe code here.
