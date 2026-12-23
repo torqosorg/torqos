@@ -1,6 +1,6 @@
 [package]
 name = "torq-model-proxy"
-version = "0.5.6"
+version = "0.5.7"
 edition = "2021"
 rust-version = "1.89"
 description = "TorqOS's model proxy: every request an agent makes of its model passes here and is recorded, and the sites an agent may reach are decided here (ADR-057)"
