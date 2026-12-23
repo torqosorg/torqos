@@ -250,6 +250,13 @@ pub fn without_password(g: Gate, who: &Caller, cmd: &str, change: Option<&Change
     }
 }
 
+/// Whether `gate` let `cmd` through as the caller's own change, with no password: then the broker is told
+/// (`--own-settings`) not to finish an operation cut short in their name (KNOWN-GAPS 6zf). `gate`'s own answer,
+/// before `without_password`: an administrator let through by `torq.adminsNeedPassword false` may reconcile.
+pub fn own_settings(gate: &Gate, cmd: &str) -> bool {
+    matches!(gate, Gate::Open) && matches!(cmd, "apply" | "revert")
+}
+
 /// Whether change `c` is wholly within `name`'s own folder of the configuration: theirs to make.
 pub fn theirs(name: &str, c: &Change) -> bool {
     c.tier <= Tier::User && !c.files.is_empty() && c.files.iter().all(|f| own(name, f))
@@ -485,6 +492,12 @@ mod tests {
         }
         assert_eq!(gate(&who(1001), "apply", Some(&mine), None), Gate::Open);
         assert_eq!(gate(&who(1001), "revert", Some(&mine), None), Gate::Open);
+        // Theirs, no password: an operation cut short is not finished in their name (KNOWN-GAPS 6zf).
+        for cmd in ["apply", "revert"] {
+            assert!(own_settings(&gate(&who(1001), cmd, Some(&mine), None), cmd), "{cmd}");
+        }
+        assert!(!own_settings(&gate(&who(1000), "apply", Some(&mine), None), "apply"), "sam's, with viper's password: an administrator's");
+        assert!(!own_settings(&Gate::Open, "reconcile") && !own_settings(&Gate::Open, "decline"));
         // Someone else's are not: an administrator, with their password; anyone else, refused (6a).
         let theirs = change(Tier::User, &["users/viper/packages.json"]);
         assert!(matches!(gate(&who(1001), "apply", Some(&theirs), None), Gate::Refused(_)));

@@ -38,6 +38,8 @@ struct Cli {
     system_profile: Option<PathBuf>,
     /// The agent account a request is for (ADR-051 3): the socket adds it, from the kernel's answer.
     agent: Option<String>,
+    /// A change of the person's own, approved without a password: no reconcile in their name (KNOWN-GAPS 6zf).
+    own_settings: bool,
     json: bool,
     cmd: Cmd,
 }
@@ -109,6 +111,7 @@ fn command_line() -> clap::Command {
     let by = || Arg::new("approved-by").long("approved-by").required(true);
     let seq = || Arg::new("seq").required(true).value_parser(value_parser!(u64));
     let agent = || Arg::new("agent").long("agent").help("The agent account this is for (torq-agent-<person>; the socket adds it, from the kernel's answer): its proposals and sessions are judged by the person it serves.");
+    let own_settings = || Arg::new("own-settings").long("own-settings").action(ArgAction::SetTrue).help("The socket's, for a change wholly in the person's own folder, approved without a password: an operation cut short is left for an administrator to finish, not finished in their name (KNOWN-GAPS 6zf).");
     Command::new("torq-broker")
         .version(env!("CARGO_PKG_VERSION"))
         .about("TorqOS change broker — the only writer of the system config repo.")
@@ -186,6 +189,7 @@ fn command_line() -> clap::Command {
                 .about("Approve and apply a proposal: commit, rebuild, ledger.")
                 .arg(seq())
                 .arg(by())
+                .arg(own_settings())
                 .arg(Arg::new("confirm-tainted").long("confirm-tainted").action(ArgAction::SetTrue).help("The one applying it has read it: needed for a proposal the ledger marks tainted (every one of an agent's, and one made from untrusted text)."))
                 .arg(Arg::new("confirm").long("confirm").value_name("MINUTES").value_parser(value_parser!(u32)).help(
                     "Commit confirmed: activate without making it the boot default, and roll it back unless `confirm` runs within this many minutes (a reboot rolls it back too).",
@@ -213,7 +217,7 @@ fn command_line() -> clap::Command {
         .subcommand(Command::new("decline").about("Decline a waiting proposal (ADR-051, amended): ledgered as declined, never applied after by any path; a commit scheduled for it is cancelled.").arg(seq()).arg(by()))
         .subcommand(Command::new("scheduled").about("The commits scheduled and waiting for their time."))
         .subcommand(Command::new("resume-scheduled").about("At boot: arm again the timers of commits scheduled before the restart; refuse those whose time passed meanwhile."))
-        .subcommand(Command::new("revert").about("Undo one applied change: a new commit that reverts it, rebuild, ledger.").arg(seq()).arg(by()))
+        .subcommand(Command::new("revert").about("Undo one applied change: a new commit that reverts it, rebuild, ledger.").arg(seq()).arg(by()).arg(own_settings()))
         .subcommand(
             Command::new("reconcile")
                 .about("Finish an apply or revert whose broker died: discard its unledgered commit, reset to the last ledgered config, rebuild, and ledger it. apply and revert do this first on their own.")
@@ -373,6 +377,7 @@ fn parse_cli() -> Cli {
         current_system: p(&m, "current-system"),
         system_profile: p(&m, "system-profile"),
         agent: sub.try_get_one::<String>("agent").ok().flatten().cloned(),
+        own_settings: sub.try_get_one::<bool>("own-settings").ok().flatten().copied().unwrap_or(false),
         json: m.get_flag("json"),
         cmd,
     }
@@ -481,6 +486,7 @@ fn run(mut cli: Cli, via: Option<String>, caller: Option<String>) -> Result<()> 
         .with_check(&s.check, torq_broker::check::WAIT, torq_broker::check::TURN)
         .with_evaluate(&s.evaluate, &s.config_name, "/nix/store")
         .as_agent(cli.agent.as_deref())
+        .reconciling(!cli.own_settings)
         .with_remote(s.remote.as_deref())
         .with_nix_cache(s.home.join(".cache/nix"))
         // On a real machine the rollback uses the old system's own commands (its etc/torq/broker.json).

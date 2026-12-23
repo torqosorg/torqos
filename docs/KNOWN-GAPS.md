@@ -868,11 +868,18 @@ Its §5 lists claims without a test.
    - **Proposals are not limited.** A person (or the agent) can propose as often, and as large
      (8 MiB a request), as they like, and every proposal stays in the hash-chained ledger for good:
      a ledger, and disk, that only grow. Wants a limit of open proposals per account and a rate.
-   - **`status` holds the broker lock** while it checks the whole ledger: anyone looping it can
-     make others' changes wait and fail as busy (3 s). Check before taking the lock.
-   - **An own-folder `apply` first runs `reconcile`**, which can finish an interrupted setup or
+   - **`status` held the broker lock** while it checked the whole ledger: anyone looping it could
+     make others' changes wait and fail as busy (3 s). Fixed 2026-12-23: it checks first, outside the
+     lock, then takes it only to see that nothing moved meanwhile (the ledger's length, an operation's
+     `pending.json`, HEAD, the running and next-boot systems); if something did, it checks again, under it.
+   - **An own-folder `apply` first ran `reconcile`**, which can finish an interrupted setup or
      roll back an interrupted commit confirmed — ledgered as approved by that person, though
-     `reconcile` itself is an administrator's. It only restores the ledgered state.
+     `reconcile` itself is an administrator's. Fixed 2026-12-23: an `apply` or `revert` the socket lets
+     through without a password, as a person's own, carries `--own-settings`, and an operation cut short is
+     then refused ("finishing it is an administrator's", `request system repair`), nothing changed
+     (`an_own_settings_apply_leaves_an_interruption_to_an_administrator`). A setup cut short after its switch
+     is still finished, ledgered as no one's. Not covered: a `commit at` of a person's own runs later as the
+     broker, and reconciles then, in their name.
    - **`via` is what the broker was told.** A wheel member may `sudo TORQ_VIA=socket …`, and `su -`
      sets no SUDO_UID: `via` and `caller` are evidence only for entries a non-root caller made over
      the socket; root can write anything.

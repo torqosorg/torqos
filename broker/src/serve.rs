@@ -219,6 +219,8 @@ fn answer(reply: &Reply) -> std::result::Result<i32, Refusal> {
 
     let cmd = if confirmed { "apply-confirmed" } else { name };
     let gate = socket::gate(&who, cmd, change.as_ref(), user.as_deref());
+    // A change of their own, no password asked: an operation cut short is not finished in their name (KNOWN-GAPS 6zf).
+    let own_settings = socket::own_settings(&gate, name);
     // An administrator's change to the machine without their password, where the configuration says so (ADR-071).
     let gate = socket::without_password(gate, &who, cmd, change.as_ref(), settings.admins_need_password);
     // A caller that has gone is not one the password path may be reached by: it could be anyone's (the review).
@@ -256,6 +258,10 @@ fn answer(reply: &Reply) -> std::result::Result<i32, Refusal> {
     drop(req);
     // `apply --ask`: the broker asks its question on this connection, and reads the answer from it (ADR-069).
     let asks = name == "apply" && sub.try_get_one::<bool>("ask").ok().flatten().copied().unwrap_or(false);
+    let mut args = args;
+    if own_settings {
+        args.push("--own-settings".into());
+    }
     Ok(run(reply, &who, &args, asks))
 }
 
