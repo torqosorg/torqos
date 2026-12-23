@@ -200,6 +200,15 @@ pkgs.testers.runNixOSTest {
         assert again == drv, (again, drv)
         machine.fail(f"git -C {repo} rev-parse -q --verify refs/torq/prepared")
 
+    with subtest("(e) a person who is no administrator, refused at the Nix daemon, commits their own settings"):
+        # bob is in no group the daemon admits (`allowed-users`): what is evaluated is the broker's to evaluate.
+        out = machine.fail("su - bob -c 'nix-store -q --hash /run/current-system' 2>&1")
+        n = len(entries(machine))
+        code, out = run_as(machine, "bob", "torqcli -c 'configure; set users bob packages jq; commit'")
+        print(out)
+        assert code == 0 and "commit complete" in out, (code, out)
+        assert [e["kind"] for e in entries(machine)[n:]] == ["proposal", "applied"], entries(machine)[n:]
+
     set_up(unchecked)
 
     with subtest("(c) where the checker cannot reach the daemon, the same proposal is recorded as not checked, and both are told"):
