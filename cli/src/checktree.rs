@@ -104,6 +104,6 @@ mod tests {
         let full = said("writing to file: No space left on device", Some(crate::nixerr::NO_SPACE));
         assert!(full.starts_with("Not checked, so not committed: ") && full.ends_with("Your change is kept."), "{full}");
         let refused = said("cannot open connection to remote store 'daemon'", Some(crate::nixerr::NO_DAEMON));
-        assert!(refused.contains("Your change is kept.") && refused.ends_with("ask an administrator to commit it."), "{refused}");
+        assert!(refused.starts_with("Not checked: ") && refused.contains("Your change is kept.") && refused.contains("`commit` can"), "{refused}");
     }
 }

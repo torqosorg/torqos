@@ -2009,7 +2009,10 @@ Its §5 lists claims without a test.
      the configuration declares admitted to the daemon). **Resolved by ADR-069 (v0.5.2):** a commit is evaluated
      once, by the broker, as root, so such a person commits their own settings; `tests/agent-check.nix` (e), where
      bob, refused at the daemon, commits his own packages (2026-12-23, PR #39). Still theirs to run as themselves,
-     and so refused (read from the code, not tested): `commit check` and `commit at`, which evaluate in their own torqcli.
+     and so refused: `commit check` and `commit at`, which evaluate in their own torqcli (`commit check`: (e) too).
+     What they are told says so since 2026-12-23 (it said "ask an administrator to commit it", no longer needed): that
+     `commit` checks it for them. Open: those two checked by the broker too (a check that ledgers nothing, bounded
+     as `torq-check`'s, ADR-056), its own decision.
    - **`torq-check` may talk to the Nix daemon.** Allowed, not trusted; what that gives, what bounds it and
      what does not is ADR-056 5 and item 6zzw.
    - **A `path:` source under a home** (a development machine) is hidden from the checker (`ProtectHome`): the
