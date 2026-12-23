@@ -42,6 +42,9 @@ let
     cp "$lockPath" $out/flake.lock
     cp ${../hosts/image/hardware-configuration.nix} $out/hardware-configuration.nix
     printf '{"user": "alice"}\n' > $out/nixos/torq.json
+    # bob, a person who is no administrator (part (e)): an account of the configuration's, as `set users users bob
+    # isNormalUser true` writes it.
+    printf '{"users": {"bob": {"isNormalUser": true}}}\n' > $out/nixos/users.json
     sed -i -e 's|system = "aarch64-linux";|system = "${pkgs.stdenv.hostPlatform.system}";|' \
       -e 's|torq.url = "[^"]*";|torq.url = "path:${src.outPath}";|' $out/flake.nix
     grep -q 'path:/nix/store/' $out/flake.nix
