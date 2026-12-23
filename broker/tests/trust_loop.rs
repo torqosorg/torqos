@@ -398,6 +398,32 @@ fn crash_mid_apply_is_reconciled_by_next_operation() {
     b.ledger.verify().unwrap();
 }
 
+/// A change of a person's own, approved without a password (the socket's `--own-settings`), does not
+/// finish an operation cut short: that rebuilds and is ledgered as whoever ran it, an administrator's
+/// (KNOWN-GAPS 6zf). Refused, nothing changed; an administrator's next operation finishes it as before.
+#[test]
+fn an_own_settings_apply_leaves_an_interruption_to_an_administrator() {
+    let (dir, b) = setup("true");
+    let d = write_diff(dir.path(), "nl.diff", NIGHT_LIGHT);
+    let p = b.propose(&d, "Night light", Actor::User, false).unwrap();
+    assert_killed(&run_cli(dir.path(), CRASH, &["apply", &p.body.seq.to_string(), "--approved-by", "casey"]));
+    let orphan = b.repo.head().unwrap();
+    let entries = b.ledger.read_all().unwrap().len();
+
+    let out = run_cli(dir.path(), "true", &["apply", &p.body.seq.to_string(), "--approved-by", "sam", "--own-settings"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("cut short") && err.contains("administrator"), "{out:?}");
+    let out = run_cli(dir.path(), "true", &["revert", "1", "--approved-by", "sam", "--own-settings"]);
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("cut short"), "{out:?}");
+    assert_eq!(b.repo.head().unwrap(), orphan, "nothing was reset");
+    assert_eq!(b.ledger.read_all().unwrap().len(), entries, "nothing was ledgered in sam's name");
+
+    b.apply(p.body.seq, "casey", false).unwrap();
+    let kinds: Vec<_> = b.ledger.read_all().unwrap().iter().map(|e| e.body.kind.clone()).collect();
+    assert_eq!(kinds, ["init", "proposal", "interrupted", "applied"]);
+    b.ledger.verify().unwrap();
+}
+
 #[test]
 fn crash_mid_revert_is_reconciled_by_next_operation() {
     let tmp = tempfile::tempdir().unwrap();

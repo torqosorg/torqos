@@ -90,6 +90,9 @@ pub struct Broker {
     nix_cache: Option<PathBuf>,
     /// The agent account this run acts for (ADR-051 3; `--agent`): None, a person or the machine.
     agent: Option<String>,
+    /// Whether an operation cut short is finished here (`reconcile`) before this one: not for a change of a
+    /// person's own approved without a password, which leaves it to an administrator (KNOWN-GAPS 6zf).
+    reconciles: bool,
     /// The backups the configuration declares, and where their keys are (ADR-038, backup.rs).
     backup: backup::Backups,
     /// Where the values of the secrets are, and what encrypts them (ADR-052, secrets.rs).
@@ -878,6 +881,7 @@ impl Broker {
             releases_file: PathBuf::from(torq_wire::releases::FILE),
             nix_cache: None,
             agent: None,
+            reconciles: true,
             backup: backup::Backups::default(),
             secrets: secrets::Store::default(),
             ask_wait: std::time::Duration::from_secs(ask::WAIT_SECONDS),
@@ -1541,6 +1545,12 @@ impl Broker {
         self
     }
 
+    /// `false`: an operation cut short is refused, not finished, by this run (the socket's `--own-settings`).
+    pub fn reconciling(mut self, reconciles: bool) -> Self {
+        self.reconciles = reconciles;
+        self
+    }
+
     /// The agent account this run acts for, and the person it serves; refused if it names none, or one
     /// the broker's map does not.
     pub fn acting_agent(&self) -> Result<(&str, &str)> {
@@ -1668,18 +1678,40 @@ impl Broker {
         data
     }
 
-    /// Compare the machine with its ledger. Read-only, but under the lock: during an operation the
-    /// comparison would be meaningless, so it reports `busy` instead.
+    /// Compare the machine with its ledger. Read-only. During an operation the comparison would be
+    /// meaningless, so it reports `busy` instead.
     pub fn status(&self) -> Result<Status> {
+        // The checks first, outside the lock: they read the whole ledger and history, and someone
+        // looping `status` must not hold the lock most of the time, making others' changes wait and
+        // fail as busy (KNOWN-GAPS 6zf). Then the lock, briefly: what the checks read has not moved,
+        // or they ran beside an operation and are made again, under it.
+        let before = self.moment();
+        let unlocked = self.facts(None)?;
         // Waiting as an operation does: a stream of quick ones (refused proposals, say) must not make
         // every check "busy" and so silent (the audit of M3, M1). Busy means a real operation.
         let lock = match Lock::acquire(&self.state_dir) {
-            Ok(l) => Some(l),
-            Err(e) if e.downcast_ref::<Busy>().is_some() => None,
+            Ok(l) => l,
+            Err(e) if e.downcast_ref::<Busy>().is_some() => return self.facts(Some(Lock::busy(&self.state_dir))),
             Err(e) => return Err(e),
         };
-        let busy = lock.is_none().then(|| Lock::busy(&self.state_dir));
-        self.facts(busy)
+        if self.moment() == before {
+            return Ok(unlocked);
+        }
+        let s = self.facts(None);
+        drop(lock);
+        s
+    }
+
+    /// What an operation changes that `status` reads: the ledger's length, an operation's
+    /// `pending.json`, the configuration's HEAD, the running system and the next boot's.
+    fn moment(&self) -> (Option<u64>, bool, Option<String>, Option<String>, Option<String>) {
+        (
+            fs::metadata(self.ledger.path()).ok().map(|m| m.len()),
+            self.pending_path().exists(),
+            self.repo.head().ok(),
+            self.running_system(),
+            self.next_boot(),
+        )
     }
 
     /// Each change the ledger says was made, against the repository's commit for it: there, approved
@@ -3029,6 +3061,16 @@ impl Broker {
             self.clear_pending()?;
             return Ok(None);
         }
+        // Finishing it rebuilds, or rolls a commit back, and is ledgered as the one who ran it: an
+        // administrator's (`reconcile`, `repair`), not done in the name of a person changing only their own
+        // settings without a password (KNOWN-GAPS 6zf).
+        if !self.reconciles {
+            bail!(
+                "refused: an earlier change to the machine ({}) was cut short, and finishing it is an administrator's \
+                 (`request system repair`); nothing was changed",
+                p.op
+            );
+        }
         // Fails open if systemctl is unavailable: broker rebuilds are covered by the lock anyway.
         if switch_running() {
             bail!("a system switch ({SWITCH_UNIT}) is still running; wait for it to finish, then retry");
@@ -4231,6 +4273,25 @@ mod tests {
         // One that looks like an SSH signature is fetched the same way and goes on to git's check, which refuses it.
         let err = format!("{:#}", b.release_signed(src.to_str().unwrap(), &ssh).unwrap_err());
         assert!(err.contains("not signed by the TorqOS release key") && !err.contains("no SSH signature"), "{err}");
+    }
+
+    /// `status` checks outside the lock and keeps what it found only if this has not moved: each
+    /// thing an operation leaves behind moves it (KNOWN-GAPS 6zf).
+    #[test]
+    fn an_operation_moves_the_moment_status_compares() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        let b = Broker::new(tmp.path().join("repo"), &state, "true");
+        let start = b.moment();
+        assert_eq!(b.moment(), start, "nothing happened");
+        fs::write(b.pending_path(), "{}").unwrap();
+        let pending = b.moment();
+        assert_ne!(pending, start, "an operation's pending.json");
+        fs::remove_file(b.pending_path()).unwrap();
+        assert_eq!(b.moment(), start);
+        fs::write(b.ledger.path(), "{}\n").unwrap();
+        assert_ne!(b.moment(), start, "an entry in the ledger");
     }
 
     fn status(pending: Option<PendingConfirm>, overdue: bool, next_boot: &str) -> Status {
