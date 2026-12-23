@@ -3760,6 +3760,8 @@ content at the next), and a proposal must be judged on what it does, not on what
   torqcli; one who is no administrator is refused at the daemon as an agent is (open, below).
 - **Open:** a person who is not an administrator cannot commit their own packages on a real machine for the
   same reason (their torqcli's `nix eval` is refused): not changed here, on the open list (KNOWN-GAPS 6zzv).
+  *Since ADR-069 (v0.5.2) the broker evaluates a commit, so they can: `tests/agent-check.nix` (e), 2026-12-23;
+  `commit check` and `commit at` still evaluate as the person.*
 
 ## ADR-057 — The model proxy, its record, and the agents' closed network
 - **Status:** accepted and built, 2026-11-16 (on `main` since its full check passed at ac18d2b, 2026-11-17; the first half of phase 3 of

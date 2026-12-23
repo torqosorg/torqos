@@ -42,6 +42,9 @@ let
     cp "$lockPath" $out/flake.lock
     cp ${../hosts/image/hardware-configuration.nix} $out/hardware-configuration.nix
     printf '{"user": "alice"}\n' > $out/nixos/torq.json
+    # bob, a person who is no administrator (part (e)): an account of the configuration's, as `set users users bob
+    # isNormalUser true` writes it.
+    printf '{"users": {"bob": {"isNormalUser": true}}}\n' > $out/nixos/users.json
     sed -i -e 's|system = "aarch64-linux";|system = "${pkgs.stdenv.hostPlatform.system}";|' \
       -e 's|torq.url = "[^"]*";|torq.url = "path:${src.outPath}";|' $out/flake.nix
     grep -q 'path:/nix/store/' $out/flake.nix
@@ -199,6 +202,15 @@ pkgs.testers.runNixOSTest {
         again = machine.succeed(f"nix eval --raw 'git+file://{repo}?rev={head}#nixosConfigurations.torq.config.system.build.toplevel.drvPath'").strip()
         assert again == drv, (again, drv)
         machine.fail(f"git -C {repo} rev-parse -q --verify refs/torq/prepared")
+
+    with subtest("(e) a person who is no administrator, refused at the Nix daemon, commits their own settings"):
+        # bob is in no group the daemon admits (`allowed-users`): what is evaluated is the broker's to evaluate.
+        out = machine.fail("su - bob -c 'nix-store -q --hash /run/current-system' 2>&1")
+        n = len(entries(machine))
+        code, out = run_as(machine, "bob", "torqcli -c 'configure; set users bob packages jq; commit'")
+        print(out)
+        assert code == 0 and "commit complete" in out, (code, out)
+        assert [e["kind"] for e in entries(machine)[n:]] == ["proposal", "applied"], entries(machine)[n:]
 
     set_up(unchecked)
 

@@ -247,7 +247,9 @@ removed since phase 2; the agent as it is now (ADR-055) is unreleased.
   torqcli evaluates nothing: the broker has each proposal checked first by `torq --check-tree`, as the locked
   account `torq-check` in a unit of its own (ADR-056, KNOWN-GAPS 6zzv; found on the laptop on 2026-11-16,
   where no agent could propose; `tests/agent-check.nix` evaluates a real configuration in a VM; not yet seen
-  on the laptop). A person who is no administrator is refused at the daemon too, so cannot commit: open.
+  on the laptop). A person who is no administrator is refused at the daemon too, yet commits their own settings, since the
+  broker evaluates a commit (ADR-069; `tests/agent-check.nix` (e)); their `commit check` and `commit at`, which
+  evaluate as them, are refused (read from the code, not tested): open.
   Each use of a secret by an agent asks its
   person, unless the secret's rule says `without-asking` or a grant of that one secret covers it (ADR-052,
   amended 2026-11-16: two words, one kind of grant; a person reads no word about taint or sessions for it).
