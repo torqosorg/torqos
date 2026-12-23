@@ -1460,7 +1460,9 @@ impl<'a> Session<'a> {
         let there = if spans.iter().any(|(a, b)| a != b) { self.machine.snapshot_changes()? } else { Vec::new() };
         let mut out = Vec::new();
         for &(a, b) in spans {
-            let found: Vec<u64> = if a == b { vec![a] } else { there.iter().copied().filter(|c| (a..=b).contains(c)).collect() };
+            let mut found: Vec<u64> = if a == b { vec![a] } else { there.iter().copied().filter(|c| (a..=b).contains(c)).collect() };
+            // Lowest first, whatever order the list came in (the broker's is newest first).
+            found.sort_unstable();
             if found.is_empty() {
                 bail!("no snapshot is from before a change from #{a} to #{b} (show system snapshots lists them)");
             }
@@ -3217,7 +3219,7 @@ mod tests {
             Ok(format!("{} deleted for {me}\n", changes.iter().map(|c| format!("#{c}")).collect::<Vec<_>>().join(" ")))
         }
         fn snapshot_changes(&self) -> Result<Vec<u64>> {
-            Ok(vec![3, 5, 7, 13, 15])
+            Ok(vec![15, 13, 7, 5, 3]) // newest first, as the broker lists them
         }
         fn snapshots(&self) -> Result<String> {
             Ok("no snapshots\n".into())
@@ -4237,7 +4239,7 @@ mod tests {
         assert_eq!(s.exec("request system revert 7").unwrap(), "reverted 7 for dev\n");
         assert!(format!("{:#}", s.exec("request system revert x").unwrap_err()).contains("'x' is not a number (change numbers: 1, 2, …)"));
         // Snapshots, several at once (KNOWN-GAPS 6zzzl): numbers as they are, a span the ones there are in it (the fake
-        // has 3, 5, 7, 13 and 15), in the order named, each once; a span with none, a backwards one, or a word, refused.
+        // has 15, 13, 7, 5 and 3, newest first as the broker lists them), in the order named and a span lowest first, each once; a span with none, a backwards one, or a word, refused.
         assert_eq!(s.exec("request system snapshot delete 13").unwrap(), "#13 deleted for dev\n");
         assert_eq!(s.exec("request system snapshot delete #15,3-7,5").unwrap(), "#15 #3 #5 #7 deleted for dev\n");
         assert_eq!(s.exec("request system snapshot delete 1-100").unwrap(), "#3 #5 #7 #13 #15 deleted for dev\n");
