@@ -297,6 +297,8 @@ pub fn with_identity(args: &[String], cmd: &str, who: &Caller, diff: Option<&str
             match &who.agent_for {
                 // Which agent: the broker judges its proposal by the person it serves (ADR-051 3).
                 Some(_) => a.extend(["--actor".into(), "agent".into(), "--agent".into(), who.name.clone()]),
+                // A person who is no administrator: their waiting proposals limited (KNOWN-GAPS 6zf).
+                None if !who.admin => a.extend(["--actor".into(), "user".into(), "--waiting-limited".into()]),
                 None => a.extend(["--actor".into(), "user".into()]),
             }
             a.extend(["--diff".into(), diff.context("a proposal needs its diff, in the request")?.into()]);
@@ -436,6 +438,9 @@ mod tests {
         assert!(matches!(gate(&pat, "session-start", None, None), Gate::Refused(_)));
         let p = with_identity(&["propose".into(), "--base=c".into()], "propose", &pat, Some("/run/d"), None, None).unwrap();
         assert!(p.contains(&"user".to_string()) && !p.contains(&"--agent".to_string()), "{p:?}");
+        // A person who is no administrator: their waiting proposals limited; an administrator's not (KNOWN-GAPS 6zf).
+        let limited = |uid| with_identity(&["propose".into(), "--base=c".into()], "propose", &who(uid), Some("/run/d"), None, None).unwrap().contains(&"--waiting-limited".to_string());
+        assert!(limited(1001) && !limited(1000));
         // With no map at all (an older broker.json), nothing is an agent.
         assert_eq!(caller(990, PASSWD, GROUP, &crate::agent::Limits::default()).unwrap().agent_for, None);
         // Each agent's identity is its own account, as the kernel says.

@@ -865,9 +865,12 @@ Its §5 lists claims without a test.
    `torq.security.passwordLockout`, the same count in the same root-only directory). Open:
    - **The agent as a DynamicUser** (ai.nix's plan) would not be in /etc/passwd, which the broker
      reads to name its caller: the agent's account (M3's next item) is a static system user.
-   - **Proposals are not limited.** A person (or the agent) can propose as often, and as large
-     (8 MiB a request), as they like, and every proposal stays in the hash-chained ledger for good:
-     a ledger, and disk, that only grow. Wants a limit of open proposals per account and a rate.
+   - **Proposals were not limited** (a person, or the agent, could propose as often and as large, 8 MiB a request,
+     as they liked, each kept in the ledger for good). Limited since: an agent leaves at most 20 waiting and has at
+     most 30 refusals an hour on the record (`AGENT_WAITING_MAX`, `AGENT_REFUSALS_AN_HOUR`, ADR-051 3); a person who is
+     no administrator at most 20 waiting (`PERSON_WAITING_MAX`, 2026-12-23: the socket adds `--waiting-limited`, and
+     `a_persons_waiting_proposals_are_limited`). An administrator's are not limited: their own machine. Not limited
+     still: how often anyone proposes and has it applied at once (a person's own commits), each a commit too.
    - **`status` held the broker lock** while it checked the whole ledger: anyone looping it could
      make others' changes wait and fail as busy (3 s). Fixed 2026-12-23: it checks first, outside the
      lock, then takes it only to see that nothing moved meanwhile (the ledger's length, an operation's

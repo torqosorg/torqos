@@ -249,6 +249,8 @@ pub const AGENT_WAITING_MAX: usize = 20;
 /// How many of the agent's newest proposals not yet applied are judged for the waiting count.
 pub const AGENT_WAITING_LOOK: usize = 100;
 pub const AGENT_REFUSALS_AN_HOUR: usize = 30;
+/// How many proposals a person who is no administrator may leave waiting (KNOWN-GAPS 6zf).
+pub const PERSON_WAITING_MAX: usize = 20;
 
 /// How often the rollback of an unconfirmed commit may fail to take before it is ledgered as not
 /// restored (below the timer's 60 tries, so the timer's own runs reach it).
@@ -2285,6 +2287,28 @@ impl Broker {
             Some(why) => Err(why),
             None => Ok(agent::cuts_off(&touched)),
         })
+    }
+
+    /// A person who is no administrator may leave at most `PERSON_WAITING_MAX` of their proposals waiting (KNOWN-GAPS
+    /// 6zf): each stays in the ledger for good, as large as a request may be (8 MiB), and only an administrator applies
+    /// another's change to the machine. Done is applied or declined, as for an agent's; a person declines their own.
+    /// Whose they are is the kernel's word, as the socket gave it (`Ledger::caller`): without one, nothing is counted.
+    pub fn person_may_propose(&self) -> Result<()> {
+        let Some(me) = self.ledger.caller() else { return Ok(()) };
+        let entries = self.ledger.read_all()?;
+        let done: std::collections::HashSet<u64> = entries
+            .iter()
+            .filter(|e| matches!(e.body.kind.as_str(), "applied" | "declined"))
+            .filter_map(|e| e.body.data["proposal"].as_u64())
+            .collect();
+        let mine = entries
+            .iter()
+            .filter(|p| p.body.kind == "proposal" && p.body.actor == "user" && p.body.data["caller"].as_str() == Some(me) && !done.contains(&p.body.seq))
+            .count();
+        if mine >= PERSON_WAITING_MAX {
+            bail!("refused: {mine} of your proposals are neither applied nor declined (at most {PERSON_WAITING_MAX}): decline those of your own that will not be applied (request system decline <n>), or ask an administrator to apply or decline them");
+        }
+        Ok(())
     }
 
     pub fn propose(&self, diff_path: &Path, reason: &str, actor: Actor, tainted: bool) -> Result<Entry> {
