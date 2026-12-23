@@ -2664,7 +2664,7 @@ Its §5 lists claims without a test.
    to go without starting the check again). And the laptop's state itself is supported since ADR-070: started from an
    older boot entry, an earlier ledgered system runs; that is said, not reported as drift.
 
-6zzzk. **A machine in dev mode could not update to any 0.5.x (found on rogertorq, 2026-12-22; the fix is for v0.5.5).**
+6zzzk. **A machine in dev mode could not update to any 0.5.x (found on rogertorq, 2026-12-22; fixed in v0.5.5, PR #31).**
    Dev mode pinned Claude Code by a release manifest of TorqOS's own (`modules/claude-code-manifest.json`, 2.1.316,
    the download a plain binary), and the projects' VMs used the same pin. nixpkgs of 2026-12-16 (in every 0.5.x)
    unpacks Claude Code's download with zstd and is itself newer (2.1.347), so the pinned build failed ("zstd:
