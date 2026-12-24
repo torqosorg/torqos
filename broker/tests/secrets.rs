@@ -916,6 +916,14 @@ fn an_answer_in_the_last_moment_is_still_collected() {
 /// once, saying so, and on the record as a refusal.
 #[test]
 fn an_agent_asks_at_most_thirty_times_an_hour_across_its_sessions() {
+    // The count is by the hour of the clock and starts again when it turns (`ask.rs`, on purpose): run across a
+    // turn, the 31st is a new hour's first (CI, 2026-12-24 at 02:00:00). So not within an hour's last 30 seconds.
+    use chrono::Timelike;
+    let t = chrono::Utc::now();
+    let now = t.minute() * 60 + t.second();
+    if now >= 3600 - 30 {
+        std::thread::sleep(std::time::Duration::from_secs(u64::from(3600 - now) + 1));
+    }
     let a = Asked::new();
     // Each asked, and denied at once: what is counted is the asking.
     let asked = |u: &Use| -> Result<(), String> {
