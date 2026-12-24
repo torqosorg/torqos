@@ -4493,7 +4493,7 @@ content at the next), and a proposal must be judged on what it does, not on what
      path; host `/nix/store` read-only under a writable overlay; its own writable disk counted in the agent's home limit
      (ADR-060; no longer, since the amendment of 2026-12-18 below); root inside the VM so project tooling and dev
      shells build inside the VM rather than on the host's Nix daemon.
-  3. **The way back is fenced:** files that host programs execute from the folder (`.git/config`, `.git/hooks`,
+  3. **The way back is fenced** (amended 2026-12-20, below): files that host programs execute from the folder (`.git/config`, `.git/hooks`,
      `.envrc`, `.vscode`, `.idea`, `.claude/settings*.json`) are read-only to the VM.
   4. **Recorded network through the proxy:** each VM's one way out is its project socket on `torq-model-proxy`
      (web allowed by default, every site recorded under the project's name; `torq agent projects web false` narrows it).
@@ -4549,6 +4549,39 @@ content at the next), and a proposal must be judged on what it does, not on what
      nothing bounds them yet but their own size (two disks of 64 GiB a project, sparse): KNOWN-GAPS 6zzzd. Nothing
      moves what a machine already kept under `/var/lib/torq-agent-<person>/projects` (the feature is unreleased): it
      is left there, the agent's own to read as before, until someone deletes it.
+- **Amended 2026-12-20 (the audit's L1, and what was found fixing it; released in 0.5.7): the way back (3) is
+  fenced whether or not the folder had what is fenced, and the folders those are in cannot be moved.**
+  1. **What was wrong.** Only what was there when the VM started was bound read-only: a `.claude/settings.json`,
+     `.mcp.json` or `.envrc` the folder did not have, the VM could make, and the person's own Claude Code or direnv
+     would later read it. And since `torq ai` lets the projects' account write every folder of the person's in the
+     project (its ACL), the VM could move `.git` or `.claude` away with the read-only entries in it and put a folder
+     of its own in its place, or move a folder of the person's into the name `.git` of a folder that had none (one
+     the person's git takes as theirs).
+  2. **Now** `torq-project-prepare` makes each fenced entry that is missing before the VM starts, the person's own
+     and saying nothing (`{}` for Claude Code's settings, `{"mcpServers": {}}`, a `#` remark for `.envrc` and
+     `.git/config`, empty folders); where the folder has no `.git`, an empty `.git`, read-only as a whole, so the VM
+     makes no repository at the top of the folder (a repository below it is the VM's own, which the person's git
+     refuses as not theirs: `safe.directory`). Each folder a fenced entry is in (`.git`, `.claude`) is bound over itself,
+     writable, so it is a mount point: it cannot be moved, removed or replaced, and git in the VM still works. What was
+     made is written down beside the bind and taken away at the stop where it is still as made; one the person changed
+     or put something in is theirs, and kept. Every bind of the folder's is private, the folder's own and those in it
+     (a bind takes its propagation from its source, the home's shared mount): before, the fence's binds were mounted
+     in the person's own folder too while the VM ran.
+  3. **What it costs.** While a project's VM runs, the person sees those few entries in their folder (an empty
+     `.git` is no repository to their git, which looks further up); a direnv user is told the `.envrc` is blocked
+     until the VM stops. A folder with no repository cannot be made one inside the VM: `git init` it first.
+  4. **Not fenced:** a repository below the top that the person made (`sub/.git`), and what of `.git` git reads
+     besides its settings and hooks (`commondir`, `modules/*/`): KNOWN-GAPS 6zzzf, L1.
+  5. **Every bind by descriptor, never by name (found by the review of 2026-12-20; in 0.5.0 to 0.5.6, fixed in 0.5.7).**
+     `torq-project-prepare` opened the folder and each fenced entry with no link on the way and checked them, then
+     gave them to mount(8) as `/proc/self/fd/<n>`. mount(8) turns that back into a path and looks it up again, the
+     place it binds at too, links followed: someone who may write the folder (the person, or an agent it is shared
+     with) could swap an entry for a link while a project started and have root bind a file of theirs over one of
+     the system's, a way to root. It now binds with the kernel's own calls on the descriptors (`open_tree`,
+     `move_mount`, then each new mount made private and remounted by its own descriptor), and runs no mount(8).
+     Also from that review: a folder root makes for a missing entry is checked to be still its own before it is
+     given to the person (another writer could have put a repository of its own in its place), what is made is
+     written down as it is made, and the stop opens what it takes away without blocking.
 
 ## ADR-063 — AI services on people's own accounts (dropped)
 - **Status:** proposed 2026-11-30; **dropped 2026-12-10** by the owner.

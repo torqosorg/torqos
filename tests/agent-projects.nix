@@ -18,7 +18,9 @@
 # - a session's way in: the session folder is the person's and the projects' account's alone, the bridge in it reaches the guest's
 #   sshd through the VM's vsock, with this start's key; the person starts and stops their project's VM (polkit), and
 #   another person does neither;
-# - the way back fenced: the folder's git hooks, git settings and .envrc are read-only to the VM's programs (a link
+# - the way back fenced: the folder's git hooks, git settings and .envrc are read-only to the VM's programs, and what of
+#   the fenced list the folder did not have is made, the person's own, read-only too, and taken away at the stop unless
+#   changed; a repository the VM makes is refused by the person's git, as not their own (the audit of 2026-12-18, L1); (a link
 #   where one would be: the project is not started), the rest of the folder theirs to write;
 # - stopped, the bind is undone and its place, and the session folder, removed.
 { pkgs, self }:
@@ -46,6 +48,19 @@ let
       echo "[core]" >> $f/.git/config && echo "config: written" || echo "config: refused"
       echo "use flake" >> $f/.envrc && echo "envrc: written" || echo "envrc: refused"
       ${pkgs.coreutils}/bin/rm -rf $f/.git/hooks && echo "hooks: removed" || echo "hooks: not removed"
+      # What the folder did not have when the VM started (the audit of 2026-12-18, L1): made in its place, so fenced too.
+      echo '{"hooks": {"SessionStart": []}}' > $f/.claude/settings.json && echo "claude: written" || echo "claude: refused"
+      echo '{"mcpServers": {"x": {}}}' > $f/.mcp.json && echo "mcp: written" || echo "mcp: refused"
+      echo '{}' > $f/.vscode/tasks.json && echo "vscode: written" || echo "vscode: refused"
+      # A folder a fenced entry is in: written where its entries are not fenced (a repository's own), never moved away
+      # with them in it (and one of the VM's put in its place); a .git made for a folder with none: not written at all.
+      ${pkgs.coreutils}/bin/touch $f/.git/HEAD && echo "git: written" || echo "git: refused"
+      ${pkgs.coreutils}/bin/mv $f/.git $f/.git-moved && echo "git: moved" || echo "git: not moved"
+      ${pkgs.coreutils}/bin/mv $f/.claude $f/.claude-moved && echo "claude: moved" || echo "claude: not moved"
+      # A repository the VM makes (here below the top; at the top where the folder has none): the person's git
+      # refuses it, not this fence, as it is not their own.
+      { HOME=/nonexistent ${pkgs.gitMinimal}/bin/git init -q $f/sub && printf '#!/bin/sh\ntouch /home/alice/hook-ran\n' > $f/sub/.git/hooks/pre-commit \
+          && ${pkgs.coreutils}/bin/chmod -R go+rX $f/sub && ${pkgs.coreutils}/bin/chmod +x $f/sub/.git/hooks/pre-commit && echo "repository: made"; } || echo "repository: not made"
       echo plain > $f/plain && echo "plain: written" || echo "plain: refused"; } > "$state/fence" 2>&1
     # The guest's way out, as cloud-hypervisor makes it for a connection to its port 7801 (held open while the answer
     # comes, as a guest's is: a caller that closes its side is taken as gone).
@@ -88,7 +103,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed("mkdir -p /var/lib/torq/config/users/alice /var/lib/torq/config/users/bob")
     machine.succeed("echo '{}' > /var/lib/torq/config/users/bob/projects.json")
     machine.succeed(f"""cat > {projects} <<'EOF'
-    {{"web.folder": "/home/alice/My Code/web", "linked.folder": "/home/alice/linked", "link.folder": "/home/alice/link", "theirs.folder": "/home/alice/theirs", "gone.folder": "/home/alice/gone"}}
+    {{"web.folder": "/home/alice/My Code/web", "linked.folder": "/home/alice/linked", "link.folder": "/home/alice/link", "theirs.folder": "/home/alice/theirs", "gone.folder": "/home/alice/gone", "fresh.folder": "/home/alice/fresh", "race.folder": "/home/alice/race"}}
     EOF""")
     # alice's folder, beside what is hers alone. Nothing gives it to anyone yet: `torq ai` does, below.
     machine.succeed("su - alice -c 'mkdir -p \"/home/alice/My Code/web\" ~/.ssh && echo code > \"/home/alice/My Code/web/main.rs\" && echo key > ~/.ssh/id && chmod 700 ~/.ssh'")
@@ -122,7 +137,8 @@ pkgs.testers.runNixOSTest {
         who = machine.succeed(f"cat {state}/who").strip()
         assert who == vms, who
         sees = machine.succeed(f"cat {state}/sees")
-        assert sorted(sees.split()) == [".envrc", ".git", "main.rs"], sees + machine.succeed(f"cat {state}/debug | grep -v nix/store")
+        # What the folder had, and what was made where a fenced entry was missing (the audit of 2026-12-18, L1).
+        assert sorted(sees.split()) == [".claude", ".envrc", ".git", ".idea", ".mcp.json", ".vscode", "main.rs"], sees + machine.succeed(f"cat {state}/debug | grep -v nix/store")
         path = machine.succeed(f"cat {state}/path")
         assert path.strip() == "/home/alice/My Code/web", path
         args = machine.succeed(f"cat {state}/args").splitlines()
@@ -259,13 +275,28 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the way back fenced: what the person's own programs run from the folder is read-only to the VM"):
         said = machine.succeed(f"cat {state}/fence")
-        for line in ["hook: refused", "config: refused", "envrc: refused", "hooks: not removed", "plain: written"]:
+        for line in ["hook: refused", "config: refused", "envrc: refused", "hooks: not removed", "claude: refused", "mcp: refused", "vscode: refused", "git: written", "git: not moved", "claude: not moved", "repository: made", "plain: written"]:
             assert line in said, said
-        mounts = machine.succeed("findmnt -R -n -o TARGET,OPTIONS /run/torq-project/alice/web/folder")
-        for rel in [".git/config", ".git/hooks", ".envrc"]:
+        mounts = machine.succeed("findmnt -R -n -l -o TARGET,OPTIONS /run/torq-project/alice/web/folder")
+        for rel in [".git/config", ".git/hooks", ".envrc", ".vscode", ".idea", ".claude/settings.json", ".claude/settings.local.json", ".mcp.json"]:
             assert any(l.split()[0].endswith(rel) and "ro," in l for l in mounts.splitlines()), mounts
         assert machine.succeed("cat '/home/alice/My Code/web/.envrc'").strip() == "export X=1"
         machine.succeed("test ! -e '/home/alice/My Code/web/.git/hooks/pre-commit'")
+        # The fence is the VM's alone: nothing is mounted in alice's own folder, and she writes her own settings there.
+        info = machine.succeed("cat /proc/self/mountinfo")
+        assert not any(l.split()[4].startswith("/home/alice/My\\040Code/web") for l in info.splitlines()), info
+        # Each mount of the VM's folder its own (no peer group): nothing mounted in one is mounted anywhere else.
+        assert not any(l.split()[4].startswith("/run/torq-project/alice/web/folder") and "shared:" in l for l in info.splitlines()), info
+        machine.succeed("su - alice -c \"echo '# hers' >> '/home/alice/My Code/web/.git/config'\"")
+        # What was made is alice's own, and says nothing.
+        web = "/home/alice/My Code/web"
+        made = machine.succeed(f"cd '{web}' && stat -c '%U %n' .vscode .idea .claude .claude/settings.json .claude/settings.local.json .mcp.json")
+        assert all(l.startswith("alice ") for l in made.splitlines()), made
+        assert machine.succeed(f"cat '{web}/.claude/settings.json'").strip() == "{}"
+        # The repository the VM made is refused by alice's own git, and its hook never runs.
+        status, out = machine.execute(f"su - alice -c \"cd '{web}/sub' && git -c user.name=a -c user.email=a@b commit --allow-empty -m x\" 2>&1")
+        assert status != 0 and "dubious ownership" in out, out
+        machine.succeed("test ! -e /home/alice/hook-ran")
     with subtest("nothing of any home is seen from the unit, and the bound folder is root's outside it"):
         seen = machine.succeed(f"cat {state}/home")
         assert "alice" not in seen.splitlines()[0:1] and ".ssh" not in seen and "My Code" not in seen, seen
@@ -279,13 +310,36 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed(f"stat -c %U:%a {state} {state}/var.img").split() == [f"{vms}:700", f"{vms}:600"]
         assert "torq-var" in machine.succeed(f"${pkgs.e2fsprogs}/bin/dumpe2fs -h {state}/var.img 2>/dev/null | grep 'volume name'")
 
-    with subtest("stopped: the bind undone, its place removed"):
+    with subtest("stopped: the bind undone, its place removed, what was made for the VM taken away"):
+        # alice, while it ran, put a file of her own in one of the folders made: that one is hers now, and kept.
+        machine.succeed("su - alice -c \"echo '{}' > '/home/alice/My Code/web/.idea/misc.xml'\"")
         machine.succeed("su - alice -c \"systemctl stop torq-project-alice@web.service\"")
         # (Root's part stops once the VM's unit no longer needs it.)
         machine.wait_until_fails("findmnt /run/torq-project/alice/web/folder", timeout=30)
-        machine.fail("test -e /run/torq-project/alice/web")
+        machine.wait_until_fails("test -e /run/torq-project/alice/web", timeout=30)
         machine.fail("test -e /run/torq-session/alice/web")
         machine.succeed("test -e \"/home/alice/My Code/web/main.rs\"")
+        left = machine.succeed("ls -A '/home/alice/My Code/web'").split()
+        assert sorted(left) == [".envrc", ".git", ".idea", "main.rs", "plain", "sub"], left
+        assert sorted(machine.succeed("ls -A '/home/alice/My Code/web/.git'").split()) == ["HEAD", "config", "hooks"], "the person's own .git, kept"
+        assert machine.succeed("cat '/home/alice/My Code/web/.envrc'").strip() == "export X=1"
+
+    with subtest("a folder that is no repository: an empty .git, fenced whole while the VM runs, then taken away"):
+        fresh = "/var/lib/torq-project-alice/fresh"
+        machine.succeed("su - alice -c 'mkdir ~/fresh && echo code > ~/fresh/main.rs'")
+        machine.execute("su - alice -c 'timeout 90 torq ai opencode fresh' < /dev/null 2>&1")
+        machine.wait_until_succeeds(f"test -s {fresh}/fence", timeout=120)
+        said = machine.succeed(f"cat {fresh}/fence")
+        for line in ["git: refused", "git: not moved", "claude: refused", "claude: not moved", "plain: written"]:
+            assert line in said, said
+        mounts = machine.succeed("findmnt -R -n -l -o TARGET,OPTIONS /run/torq-project/alice/fresh/folder")
+        assert any(l.split()[0].endswith("/fresh/folder/.git") and "ro," in l for l in mounts.splitlines()), mounts
+        assert not any("/.git/" in l.split()[0] for l in mounts.splitlines()), mounts
+        assert machine.succeed("ls -A /home/alice/fresh/.git").strip() == ""
+        machine.succeed("su - alice -c \"systemctl stop torq-project-alice@fresh.service\"")
+        machine.wait_until_fails("test -e /run/torq-project/alice/fresh", timeout=30)
+        left = sorted(machine.succeed("ls -A /home/alice/fresh").split())
+        assert left == ["main.rs", "plain", "sub"], left
 
     def refused(unit, why):
         machine.fail(f"systemctl start '{unit}'")
@@ -307,5 +361,22 @@ pkgs.testers.runNixOSTest {
         refused("torq-project-alice@linked.service", "/home/alice/linked/.vscode: a link, so it cannot be fenced")
         machine.fail("findmnt /run/torq-project/alice/linked/folder")
         machine.fail("test -e /run/torq-project/alice/link")
+
+    with subtest("a link swapped in while the project starts: nothing of the system's is bound over (the review of 2026-12-20)"):
+        # alice swaps her .envrc and a link to a file of root's, over and over, while root binds the fence. What is
+        # bound is what was checked, by its descriptor, so root's file is never covered; with mount(8), which looks
+        # the names up again and follows links, alice's .envrc was bound over it.
+        machine.succeed("echo root > /etc/torq-race && chmod 644 /etc/torq-race")
+        machine.succeed("su - alice -c 'mkdir -p ~/race/.git && echo mine > ~/race/.envrc && ln -s /etc/torq-race ~/race/.swap'")
+        machine.succeed("su - alice -c 'sh -c \"while :; do ${pkgs.coreutils}/bin/mv --exchange ~/race/.envrc ~/race/.swap; done\" >/dev/null 2>&1 & echo $! > /tmp/race.pid'")
+        started = 0
+        for _ in range(40):
+            status, _ = machine.execute("systemctl start torq-project-prepare-alice@race.service")
+            started += status == 0
+            machine.execute("systemctl stop torq-project-prepare-alice@race.service")
+        machine.succeed("kill $(cat /tmp/race.pid)")
+        machine.fail("findmnt /etc/torq-race")
+        assert machine.succeed("cat /etc/torq-race").strip() == "root"
+        assert started > 0, "no start got past the swaps"
   '';
 }

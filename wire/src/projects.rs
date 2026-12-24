@@ -11,8 +11,10 @@ pub const FILE: &str = "projects.json";
 
 /// What in a project's folder the person's own programs run, or are told to run, from the folder: git's hooks and its
 /// settings (`core.hooksPath`, `core.fsmonitor`, filters), direnv's, the editors', and Claude Code's (its settings and
-/// its MCP servers). Each that is there is read-only to the project's VM (ADR-062 3, torq-project-prepare): the agent
-/// works in the folder, and nothing it writes there is run as the person by their own next `git commit` or `cd`.
+/// its MCP servers). Each is read-only to the project's VM (ADR-062 3, torq-project-prepare), made empty first where it is not there,
+/// and the folders they are in cannot be moved (ADR-062, amended 2026-12-20): the agent
+/// works in the folder, and nothing it writes there is run as the person by their own next `git commit` or `cd` (but
+/// what else of `.git` git reads, `commondir` and `modules`, is not fenced: KNOWN-GAPS 6zzzf, L1).
 pub const FENCED: &[&str] = &[".git/config", ".git/hooks", ".envrc", ".vscode", ".idea", ".claude/settings.json", ".claude/settings.local.json", ".mcp.json"];
 
 /// The most projects one person has, and the longest folder a project names.

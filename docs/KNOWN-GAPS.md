@@ -2538,8 +2538,44 @@ Its §5 lists claims without a test.
      that looks names up). Left open by the fix: with `torq agent journal true` the agent still reads the VM's
      unit's journal, the guest's serial console in it (6zzzd); the VMs' disks have no limit, old state is left in
      the agent's home, and one account serves all of a person's projects (6zzzd).
-   - **L1, low, open:** the projects' fence on the way back covers what was in the folder when the VM started; a
-     `.git`, `.envrc`, `.mcp.json` or `.claude/settings.json` that did not exist can be made by the VM.
+   - **L1, low, fixed 2026-12-20, released in 0.5.7 (ADR-062, amended):** the projects' fence on the way back
+     covered what was in the folder when the VM started; a `.git`, `.envrc`, `.mcp.json` or `.claude/settings.json`
+     that did not exist could be made by the VM. Found fixing it, and fixed with it: the VM's account may write every
+     folder of the person's in the project (`torq ai`'s ACL), so it could move `.git` or `.claude` away with the
+     read-only entries in it and put its own in their place, or move a folder of the person's into a missing `.git`.
+     `torq-project-prepare` now makes each missing entry, the person's own and saying nothing (a missing `.git` empty
+     and read-only whole), binds the folders they are in over themselves so they cannot be moved, and takes away at the
+     stop what it made and nobody changed. Also found, by the VM test: the folder's bind was a peer of the home's
+     mount (systemd makes / shared), so each read-only bind of the fence was mounted in the person's own folder too
+     while the VM ran (their `.git/config` read-only to them); making the folder's bind private was not enough, as
+     the binds of `.git` and `.claude` in it took the home's propagation from their source again: every bind of the
+     folder's is now private, which the test checks (no peer group, nothing mounted at the person's folder). **Shown** by `checks.agent-projects` (the VM's programs as its stand-in runs
+     them): the made entries refused, `.git` and `.claude` not moved, a `.git` made empty for a folder with none
+     not written, all of it gone after the stop but what the person changed; a repository the VM makes below the
+     top refused by the person's git ("dubious ownership"), its hook not run; and by the unit tests of
+     `torq-project-prepare` (what is made, what is taken away, no link followed). Each guard taken out once: without
+     the folders bound over themselves the VM moved `.git` and `.claude` away, and with the old
+     `torq-project-prepare` the missing entries were not there to fence, and without the last `--make-rprivate` the
+     test failed on the fence's peer group. **Open, found by reading and not
+     tried:** git reads more of `.git` than its settings and hooks: a `commondir` file there names another folder whose
+     `config` and `hooks` git then uses, and `.git/modules/<name>/` holds a submodule's own; both are writable to the
+     VM in a repository it shares. Fencing them by name cannot be done as for the rest (a `commondir` that is there
+     changes what git does), so the fix is a decision: `.git` read-only to the VM, and commits made elsewhere, or a
+     check of `.git` at the stop. A repository below the top that the person made (`sub/.git`) is not fenced either.
+   - **Found by the review of L1's fix, 2026-12-20, high (in 0.5.0 to 0.5.6), fixed in 0.5.7:** root
+     bound the project's folder and its fence with mount(8), given `/proc/self/fd/<n>`, which it turns back into a
+     path and looks up again, the place too, links followed: what was checked was not what was bound. A person, or
+     anyone who may write their folder, could swap an entry and a link while a project started and have their file
+     bound over a file of the system's: a way to root for a person who is no administrator. Now bound by the
+     kernel's own calls on the descriptors (`open_tree`, `move_mount`; ADR-062 amended, 5). **Shown, 2026-12-20 on
+     the check host:** `checks.agent-projects` has alice swap her `.envrc` and a link to a file of root's while the
+     project is started 40 times, and checks root's file is never covered. With the fix it passed (all 40 starts
+     ran); with the old `torq-project-prepare` and the same test it failed there, root's file found covered (most
+     of its starts were cut by systemd's start limit, and the swap still got through). The mechanism was also
+     shown by hand (util-linux 2.42, `LIBMOUNT_DEBUG`: `/proc/self/fd/3` looked up again as a path, a link at the
+     place followed). Unit tests pass. Fixed with
+     it, from the same review: a folder made for a missing entry is checked to be still root's before it is given to
+     the person; what is made is written down as it is made; the stop opens what it takes away without blocking.
    - **L2, low, fixed 2026-12-20 on `work/sign-in` (ADR-057, amended):** `platform.claude.com` is allowed unlisted only
      to the projects' VMs where Claude Code is a harness, no longer to every agent; an agent reaches it where the
      owner lists it. A Claude Code run with `torq agent run` that renews its sign-in there now needs the host listed.

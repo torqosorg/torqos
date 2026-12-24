@@ -1,6 +1,6 @@
 [package]
 name = "torq-agent"
-version = "0.5.6"
+version = "0.5.7"
 edition = "2021"
 description = "TorqOS agent (unprivileged, run as a person's agent account, torq-agent-<person>): the agent's service, the bridge to the person's engine; and torq-mcp, TorqOS's tools for it: reading the machine, and a change proposed, never applied"
 license = "Apache-2.0"
@@ -43,7 +43,7 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # A tool program's whole process group stopped at its bounds; a record never written through a link.
-rustix = { version = "1.1.6", features = ["fs", "net", "process"] }
+rustix = { version = "1.1.6", features = ["fs", "mount", "net", "process"] }
 # The words of the agent service's socket (ADR-044, ADR-051 3), shared with torqcli.
 torq-wire = { path = "../wire" }
 # torq-agent-scope: Landlock and seccomp through maintained crates, no unsafe code here.
