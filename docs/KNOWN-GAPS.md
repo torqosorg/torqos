@@ -868,16 +868,16 @@ Its §5 lists claims without a test.
    - **Proposals were not limited** (a person, or the agent, could propose as often and as large, 8 MiB a request,
      as they liked, each kept in the ledger for good). Limited since: an agent leaves at most 20 waiting and has at
      most 30 refusals an hour on the record (`AGENT_WAITING_MAX`, `AGENT_REFUSALS_AN_HOUR`, ADR-051 3); a person who is
-     no administrator at most 20 waiting (`PERSON_WAITING_MAX`, 2026-12-23: the socket adds `--waiting-limited`, and
+     no administrator at most 20 waiting (`PERSON_WAITING_MAX`, 2026-12-23, released in v0.5.7: the socket adds `--waiting-limited`, and
      `a_persons_waiting_proposals_are_limited`). An administrator's are not limited: their own machine. Not limited
      still: how often anyone proposes and has it applied at once (a person's own commits), each a commit too.
    - **`status` held the broker lock** while it checked the whole ledger: anyone looping it could
-     make others' changes wait and fail as busy (3 s). Fixed 2026-12-23: it checks first, outside the
+     make others' changes wait and fail as busy (3 s). Fixed 2026-12-23, released in v0.5.7: it checks first, outside the
      lock, then takes it only to see that nothing moved meanwhile (the ledger's length, an operation's
      `pending.json`, HEAD, the running and next-boot systems); if something did, it checks again, under it.
    - **An own-folder `apply` first ran `reconcile`**, which can finish an interrupted setup or
      roll back an interrupted commit confirmed — ledgered as approved by that person, though
-     `reconcile` itself is an administrator's. Fixed 2026-12-23: an `apply` or `revert` the socket lets
+     `reconcile` itself is an administrator's. Fixed 2026-12-23, released in v0.5.7: an `apply` or `revert` the socket lets
      through without a password, as a person's own, carries `--own-settings`, and an operation cut short is
      then refused ("finishing it is an administrator's", `request system repair`), nothing changed
      (`an_own_settings_apply_leaves_an_interruption_to_an_administrator`). A setup cut short after its switch
@@ -2593,7 +2593,7 @@ Its §5 lists claims without a test.
      could not be fetched. It now stops the release when the releases repository cannot be asked, when `stable` is
      there and cannot be fetched, or when its version cannot be read. Nothing tests the workflow: the change is
      read and linted, and is first run by the next release.
-   - **L4, low, fixed 2026-12-20 on `work/local-inputs`:** the broker fetched a changed lock's inputs again as root,
+   - **L4, low, fixed 2026-12-20 (PR #19), released in v0.5.7:** the broker fetched a changed lock's inputs again as root,
      whatever their kind (an administrator's approved change was needed first), so a lock naming `path:/root/…` or a
      `file:` address had root copy what it can read into the store, which everyone reads, before the hash was found
      not to match. Outside dev mode (`dev.enable` in the commit's own `nixos/torq.json`) a changed input that is a
@@ -2735,8 +2735,8 @@ Its §5 lists claims without a test.
    unsupported format"), the broker undid the commit, and the machine stayed where it was. Nothing built a dev-mode
    system or the projects' Claude Code, so no check saw it. Now both use nixpkgs' own Claude Code, the pin is gone,
    and the check `claude-code` builds it. Also seen there: the broker's refusal printed the rebuild command, cut
-   short, and not the build's own error, and the error is not kept anywhere a person can read it: fixed after
-   0.5.6 (PR #38): a failed rebuild says why, to the person and in the history's `apply_failed` entry: the services
+   short, and not the build's own error, and the error is not kept anywhere a person can read it: fixed in
+   v0.5.7 (PR #38): a failed rebuild says why, to the person and in the history's `apply_failed` entry: the services
    that would not start in the new system, or Nix's first error with its reason and the failed build's last line,
    store paths by their names (`why_rebuild_failed`, broker/src/lib.rs; `a_failed_rebuild_says_which_service`).
    Seen again on 2026-12-23: the netstacks runner on rogertorq, whose token had expired, failed every switch.
