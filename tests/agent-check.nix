@@ -211,6 +211,12 @@ pkgs.testers.runNixOSTest {
         print(out)
         assert code == 0 and "commit complete" in out, (code, out)
         assert [e["kind"] for e in entries(machine)[n:]] == ["proposal", "applied"], entries(machine)[n:]
+        # `commit check` still evaluates as bob, and the daemon refuses him: he is told so, and that `commit` checks it.
+        n = len(entries(machine))
+        code, out = run_as(machine, "bob", "torqcli -c 'configure; set users bob packages tmux; commit check'")
+        print(out)
+        assert code != 0 and "Not checked:" in out and "`commit` can" in out, (code, out)
+        assert len(entries(machine)) == n, "a check ledgers nothing"
 
     set_up(unchecked)
 
